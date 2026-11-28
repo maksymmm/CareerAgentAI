@@ -121,18 +121,18 @@ def test_duplicate_candidate_message_approval_is_fenced_across_runtime_instances
     provider_entered = Event()
     release_provider = Event()
     provider_calls = []
-    approval_path = f"/v1/candidate/runs/{RUN_ID}/approval"
-    status_path = f"/v1/candidate/runs/{RUN_ID}/status"
-
     try:
         started = first_runtime.start(request, run_id=RUN_ID)
         assert started.phase is CareerLoopPhase.APPLICATION_APPROVAL
+        run_id = started.run_id
+        approval_path = f"/v1/candidate/runs/{run_id}/approval"
+        status_path = f"/v1/candidate/runs/{run_id}/status"
 
         (prompt_status, _), application_prompt = _request(first_runtime, approval_path)
         assert prompt_status == "200 OK"
         application_submission = {
             "schema_version": 1,
-            "run_id": RUN_ID,
+            "run_id": run_id,
             "state_version": application_prompt["state_version"],
             "action_fingerprint": application_prompt["action_fingerprint"],
             "decision": "approve",
@@ -145,7 +145,7 @@ def test_duplicate_candidate_message_approval_is_fenced_across_runtime_instances
         )
         assert application_status[0] == "200 OK"
         assert application_result == {
-            "run_id": RUN_ID,
+            "run_id": run_id,
             "phase": CareerLoopPhase.MESSAGE_APPROVAL.value,
         }
 
@@ -156,7 +156,7 @@ def test_duplicate_candidate_message_approval_is_fenced_across_runtime_instances
         assert "message" in message_prompt["title"].casefold()
         message_submission = {
             "schema_version": 1,
-            "run_id": RUN_ID,
+            "run_id": run_id,
             "state_version": message_prompt["state_version"],
             "action_fingerprint": message_prompt["action_fingerprint"],
             "decision": "approve",
@@ -203,7 +203,7 @@ def test_duplicate_candidate_message_approval_is_fenced_across_runtime_instances
 
         assert first_status[0] == "200 OK"
         assert first_result == {
-            "run_id": RUN_ID,
+            "run_id": run_id,
             "phase": CareerLoopPhase.COMPLETE.value,
         }
         assert len(provider_calls) == 1
@@ -224,7 +224,7 @@ def test_duplicate_candidate_message_approval_is_fenced_across_runtime_instances
 
     database = SQLiteDatabase(database_path)
     try:
-        state = SQLiteCareerLoopRepository(database).get(RUN_ID)
+        state = SQLiteCareerLoopRepository(database).get(run_id)
         assert state is not None
         assert state.phase is CareerLoopPhase.COMPLETE
     finally:
