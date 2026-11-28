@@ -1603,3 +1603,14 @@ with no network provider or production credential.
 Next: exercise a browser-reloaded interview reconciliation against a scripted
 calendar timeout-after-effect, then verify durable provider evidence from a second
 runtime without replaying the calendar effect.
+
+Candidate mailbox timeout-after-effect recovery: a Chromium acceptance now drives the
+authenticated candidate runtime through application and message approval with a
+scripted SQLite communication outcome. The mailbox commits one outbound delivery and
+returns TIMEOUT_AFTER_EFFECT. After the first runtime closes, a separate provider
+instance confirms PRESENT evidence; a second runtime and fresh browser session restore
+the version-bound reconciliation and complete the run. Assertions require one attempt,
+one delivery, zero replays, and no second-runtime send-plan invocation. ADR 0068 records
+the local sandbox contract; this is not a real mailbox or power-loss durability claim.
+Next: prove the same restart/reconciliation contract for application submission and
+reject stale or foreign provider evidence before any terminal workflow transition.
