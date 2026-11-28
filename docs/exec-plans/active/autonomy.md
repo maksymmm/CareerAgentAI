@@ -1638,3 +1638,18 @@ before marking its ledger row succeeded; the regression injects the terminal-wri
 failure, advances the event version without changing the visible target, and verifies
 one sandbox effect, zero replays, and a still-pending reconciliation. Next: exact-head
 full CI and independent code/security review, then continue candidate workflow hardening.
+
+
+Candidate interview-decline cross-runtime recovery: two independent authenticated
+candidate API instances now share one temporary file-backed SQLite database. The
+first sandbox calendar provider commits a decline effect and returns
+TIMEOUT_AFTER_EFFECT while a duplicate approval reaches the second instance. The
+second instance cannot invoke its provider outcome plan; it restores the exact
+owner/event/source-version pending intent, reconciles independent PRESENT evidence
+with explicit candidate attestation, and returns the durable winner for an exact
+retry. The acceptance requires one provider attempt, one decline effect, zero
+replays, one succeeded operation, and the exact version-plus-one declined event.
+Both WSGI instances run in one process with independent request-local SQLite
+connections; no separate-process or power-loss claim is made. ADR 0073 records the
+boundary. Next: extend the same candidate decline flow with a fresh-browser restart
+acceptance that proves stale attestation is discarded before evidence reconciliation.
