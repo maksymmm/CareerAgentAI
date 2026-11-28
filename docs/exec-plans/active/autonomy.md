@@ -1588,5 +1588,16 @@ fractional/negative values, non-finite JSON constants and values above the stora
 range return sanitized 400 responses without reaching a provider resolver. OpenAPI
 publishes the same bound; HTTP regressions cover all three reconciliation routes,
 including the maximum accepted value. No provider I/O or durable mutation is added.
-Next: finish durable recovery for pending candidate interview actions, including
-owner-scoped intent discovery after browser reload and version-bound reconciliation.
+Delivered durable pending interview reconciliation discovery: authenticated
+GET /v1/candidate/runs/{run_id}/interview-reconciliation now projects only the
+owned pending action's title, employer, local date/time, timezone, instruction and
+state version from an existing read-only SQLite connection. Ownership is checked
+before payload decoding; internal operation/event/provider IDs and private loop state
+are omitted. The candidate dashboard restores this context after browser reload and
+requires an exact version match with the preceding status snapshot before enabling
+attestation. The existing POST resolver still fences the durable version before
+recording independently verified evidence. HTTP, projection, privacy, missing-storage,
+stale-version and Chromium reload regressions cover the boundary; no provider I/O or
+calendar mutation is added.
+Next: prove browser-reloaded interview reconciliation against an actual sandbox
+provider timeout-after-effect and restart, including one durable effect and no replay.

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from math import isfinite
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
 
 from career_agent_ai.application.career.autonomous_loop_models import (
@@ -785,6 +787,116 @@ class SQLiteCandidateRunStatusProjection:
         if row is None or row[0] != owner:
             raise KeyError("Unknown autonomous career loop for this user.")
         return self._status_from_row(identifier, row, owner=owner)
+
+    def get_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Return only the owned pending interview intent needed after a browser reload."""
+        identifier = SQLiteCareerLoopRepository._identifier(run_id, "run_id")
+        owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
+        row = self._database.connection.execute(
+            """
+            SELECT owner_user_id, payload_json, version
+            FROM autonomous_career_loops
+            WHERE run_id = ?
+            """,
+            (identifier,),
+        ).fetchone()
+        if row is None or row[0] != owner:
+            # Check trusted owner metadata before decoding any private payload.
+            raise KeyError("Unknown autonomous career loop for this user.")
+
+        status = self._status_from_row(identifier, row, owner=owner)
+        empty = {
+            "schema_version": 1,
+            "run_id": identifier,
+            "state_version": status["state_version"],
+            "pending": False,
+        }
+        if status["phase"] != CareerLoopPhase.INTERVIEW_RECONCILIATION.value:
+            return empty
+
+        def reject_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Persisted interview intent contains duplicate fields.")
+                result[key] = value
+            return result
+
+        try:
+            payload = json.loads(
+                row[1],
+                object_pairs_hook=reject_duplicate_pairs,
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError(f"Invalid JSON constant: {token}.")
+                ),
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("Persisted interview intent is malformed.") from exc
+        action = payload.get("pending_human_action") if isinstance(payload, dict) else None
+        if not isinstance(action, dict) or action.get("kind") != "reconcile_interview_response":
+            raise ValueError("Persisted interview reconciliation action is missing or malformed.")
+        title = action.get("title")
+        details = action.get("details")
+        if not isinstance(details, dict):
+            raise ValueError("Persisted interview reconciliation details are malformed.")
+
+        def safe_text(value: Any, field: str, maximum: int) -> str:
+            if (
+                not isinstance(value, str)
+                or not value
+                or value != value.strip()
+                or len(value) > maximum
+                or any(
+                    ord(character) < 32
+                    or ord(character) == 127
+                    or 0xD800 <= ord(character) <= 0xDFFF
+                    for character in value
+                )
+            ):
+                raise ValueError(f"Persisted interview intent {field} is malformed.")
+            return value
+
+        for field in ("operation_id", "event_id"):
+            value = details.get(field)
+            if SQLiteCareerLoopRepository._identifier(value, field) != value:
+                raise ValueError(f"Persisted interview intent {field} is malformed.")
+
+        employer = safe_text(details.get("employer"), "employer", 500)
+        local_date = safe_text(details.get("local_date"), "local_date", 10)
+        local_start_time = safe_text(details.get("local_start_time"), "local_start_time", 15)
+        timezone_name = safe_text(details.get("timezone"), "timezone", 100)
+        instruction = safe_text(details.get("instruction"), "instruction", 1_000)
+        title = safe_text(title, "title", 200)
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", local_date):
+            raise ValueError("Persisted interview intent local_date is malformed.")
+        if not re.fullmatch(
+            r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?",
+            local_start_time,
+        ):
+            raise ValueError("Persisted interview intent local_start_time is malformed.")
+        try:
+            datetime.fromisoformat(f"{local_date}T00:00:00")
+            datetime.fromisoformat(f"2000-01-01T{local_start_time}")
+            ZoneInfo(timezone_name)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("Persisted interview intent date, time, or timezone is malformed.") from exc
+
+        # Deliberately omit operation_id, event_id, provider IDs, and private payload.
+        return {
+            "schema_version": 1,
+            "run_id": identifier,
+            "state_version": status["state_version"],
+            "pending": True,
+            "action_kind": "reconcile_interview_response",
+            "title": title,
+            "employer": employer,
+            "local_date": local_date,
+            "local_start_time": local_start_time,
+            "timezone": timezone_name,
+            "instruction": instruction,
+        }
 
     @staticmethod
     def _status_from_row(identifier: str, row: tuple[Any, ...], *, owner: str) -> dict[str, Any]:
