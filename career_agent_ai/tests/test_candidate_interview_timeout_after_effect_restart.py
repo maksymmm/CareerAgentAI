@@ -8,6 +8,7 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import pytest
 
+from career_agent_ai.application.api import CandidateApprovalWSGIApp
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
     CareerLoopRequest,
@@ -145,7 +146,8 @@ def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_re
 ):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     database_path = tmp_path / "candidate-interview-timeout-restart.sqlite"
-    run_id = "candidate-interview-timeout-restart"
+    client_run_id = "candidate-interview-timeout-restart"
+    run_id = CandidateApprovalWSGIApp._owner_scoped_run_id(OWNER, client_run_id)
     _seed_interview(database_path, run_id)
 
     first_plan_calls = []
@@ -156,7 +158,8 @@ def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_re
 
     first_runtime = _runtime(database_path, timeout_after_effect)
     try:
-        started = first_runtime.start(_request(), run_id=run_id)
+        started = first_runtime.start(_request(), run_id=client_run_id)
+        assert started.run_id == run_id
         assert started.phase == CareerLoopPhase.APPLICATION_APPROVAL
         assert _approve(first_runtime, run_id) == CareerLoopPhase.MESSAGE_APPROVAL
         assert _approve(first_runtime, run_id) == CareerLoopPhase.INTERVIEW_APPROVAL
