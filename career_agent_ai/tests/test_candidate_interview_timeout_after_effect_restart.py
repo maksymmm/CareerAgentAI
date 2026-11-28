@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from threading import Thread
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import pytest
 
-from career_agent_ai.application.career.approval_contract import CandidateApprovalSubmission
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
     CareerLoopRequest,
@@ -106,18 +106,38 @@ def _runtime(database_path, calendar_plan):
     )
 
 
-def _approve(runtime, run_id: str):
-    prompt = runtime.get_candidate_approval_prompt(run_id, user_id=OWNER)
-    submission = CandidateApprovalSubmission.from_mapping(
-        {
-            "schema_version": 1,
-            "run_id": prompt.run_id,
-            "state_version": prompt.state_version,
-            "action_fingerprint": prompt.action_fingerprint,
-            "decision": "approve",
-        }
+def _wsgi_request(app, method: str, path: str, payload=None):
+    statuses = []
+    encoded = b"" if payload is None else json.dumps(payload).encode("utf-8")
+    environ = {
+        "REQUEST_METHOD": method,
+        "PATH_INFO": path,
+        "QUERY_STRING": "",
+        "HTTP_AUTHORIZATION": "Bearer valid",
+        "CONTENT_LENGTH": str(len(encoded)),
+        "CONTENT_TYPE": "application/json",
+        "wsgi.input": BytesIO(encoded),
+    }
+    body = b"".join(
+        app(environ, lambda status, headers: statuses.append((status, headers)))
     )
-    return runtime.resume_candidate_submission(user_id=OWNER, submission=submission)
+    return statuses[0][0], json.loads(body)
+
+
+def _approve(runtime, run_id: str) -> CareerLoopPhase:
+    path = f"/v1/candidate/runs/{run_id}/approval"
+    status, prompt = _wsgi_request(runtime, "GET", path)
+    assert status == "200 OK"
+    submission = {
+        "schema_version": 1,
+        "run_id": prompt["run_id"],
+        "state_version": prompt["state_version"],
+        "action_fingerprint": prompt["action_fingerprint"],
+        "decision": "approve",
+    }
+    status, result = _wsgi_request(runtime, "POST", path, submission)
+    assert status == "200 OK"
+    return CareerLoopPhase(result["phase"])
 
 
 def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_replay(
@@ -138,10 +158,9 @@ def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_re
     try:
         started = first_runtime.start(_request(), run_id=run_id)
         assert started.phase == CareerLoopPhase.APPLICATION_APPROVAL
-        assert _approve(first_runtime, run_id).phase == CareerLoopPhase.MESSAGE_APPROVAL
-        assert _approve(first_runtime, run_id).phase == CareerLoopPhase.INTERVIEW_APPROVAL
-        ambiguous = _approve(first_runtime, run_id)
-        assert ambiguous.phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+        assert _approve(first_runtime, run_id) == CareerLoopPhase.MESSAGE_APPROVAL
+        assert _approve(first_runtime, run_id) == CareerLoopPhase.INTERVIEW_APPROVAL
+        assert _approve(first_runtime, run_id) == CareerLoopPhase.INTERVIEW_RECONCILIATION
     finally:
         first_runtime.close()
 
