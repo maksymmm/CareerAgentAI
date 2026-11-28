@@ -159,7 +159,16 @@ _HTML = r"""<!doctype html>
     <p id="application-history-state" role="status"></p>
     <h3 id="application-history-title" class="visually-hidden">Application history</h3>
     <pre id="application-history" role="region" aria-labelledby="application-history-title" aria-busy="false"></pre>
-    <p class="muted">Read-only tracker snapshots; this list cannot approve or submit applications.</p>
+    <fieldset id="employer-withdrawal-panel" disabled aria-busy="false">
+      <legend>Employer-side application withdrawal (sandbox)</legend>
+      <p id="employer-withdrawal-state" role="status">Select an eligible application and inspect its current state before considering a separate employer-side withdrawal.</p>
+      <label class="attestation"><input id="confirm-employer-withdrawal" type="checkbox" disabled> I explicitly approve the employer-side withdrawal for the selected application version.</label>
+      <div class="actions">
+        <button id="withdraw-employer" type="button" disabled>Confirm employer-side withdrawal</button>
+      </div>
+      <p class="muted">This is separate from a tracker-only status change. It invokes only the local no-network SQLite sandbox provider; it does not contact an employer. A stale version or unconfirmed provider result requires a fresh read and explicit approval.</p>
+    </fieldset>
+    <p class="muted">Application snapshots and history are read-only. Employer-side withdrawal is a separate, explicitly approved sandbox action above.</p>
   </section>
   <section aria-labelledby="schedule-title">
     <h2 id="schedule-title" tabindex="-1">My interviews and events</h2>
@@ -418,6 +427,8 @@ _HTML = r"""<!doctype html>
     let applicationVersionFloorId = null;
     let applicationVersionFloor = null;
     let applicationHistoryGeneration = 0;
+    let selectedApplicationStatus = null;
+    let employerWithdrawalInFlight = false;
     function clearApplicationHistory() {
       applicationHistoryGeneration += 1;
       byId('application-history').setAttribute('aria-busy', 'false');
@@ -430,7 +441,14 @@ _HTML = r"""<!doctype html>
       clearApplicationHistory();
       selectedApplicationId = null;
       selectedApplicationVersion = null;
+      selectedApplicationStatus = null;
       byId('load-application-history').disabled = true;
+      byId('employer-withdrawal-panel').disabled = true;
+      byId('employer-withdrawal-panel').setAttribute('aria-busy', 'false');
+      byId('confirm-employer-withdrawal').checked = false;
+      byId('confirm-employer-withdrawal').disabled = true;
+      byId('withdraw-employer').disabled = true;
+      byId('employer-withdrawal-state').textContent = '';
       applicationDetailGeneration += 1;
       byId('application-detail').setAttribute('aria-busy', 'false');
       byId('application-detail').textContent = '';
@@ -468,9 +486,18 @@ _HTML = r"""<!doctype html>
         byId('application-detail-state').textContent = 'Read-only application detail.';
         selectedApplicationId = applicationId;
         selectedApplicationVersion = item.state_version;
+        selectedApplicationStatus = item.status;
         applicationVersionFloorId = applicationId;
         applicationVersionFloor = item.state_version;
         byId('load-application-history').disabled = false;
+        const employerWithdrawable = ['applied', 'interview', 'offer'].includes(item.status);
+        byId('employer-withdrawal-panel').disabled = !employerWithdrawable;
+        byId('confirm-employer-withdrawal').checked = false;
+        byId('confirm-employer-withdrawal').disabled = !employerWithdrawable;
+        byId('withdraw-employer').disabled = true;
+        byId('employer-withdrawal-state').textContent = employerWithdrawable
+          ? 'Eligible application status. The server still requires a durable provider-backed submission and the exact displayed version.'
+          : 'Employer-side withdrawal is unavailable for this application status.';
       } catch (error) {
         if (generation === applicationDetailGeneration) {
           clearApplicationDetail();
@@ -512,9 +539,24 @@ _HTML = r"""<!doctype html>
                 Date.parse(item.occurred_at) >= Date.parse(history.items[index - 1].occurred_at))))) {
           throw new Error('Invalid application history.');
         }
+        const applicationVersionAdvanced = selectedApplicationVersion !== null &&
+          history.state_version > selectedApplicationVersion;
         selectedApplicationVersion = history.state_version;
         applicationVersionFloorId = applicationId;
         applicationVersionFloor = history.state_version;
+        if (applicationVersionAdvanced) {
+          // A checkbox attestation belongs to the exact detail version the
+          // candidate inspected. A newer history version invalidates it.
+          selectedApplicationStatus = null;
+          byId('employer-withdrawal-panel').disabled = true;
+          byId('confirm-employer-withdrawal').checked = false;
+          byId('confirm-employer-withdrawal').disabled = true;
+          byId('withdraw-employer').disabled = true;
+          byId('application-detail-state').textContent =
+            'A newer application version was observed in history. Reload application detail before any action.';
+          byId('employer-withdrawal-state').textContent =
+            'A newer version was observed after the detail was displayed. Reload the application detail and explicitly approve that version.';
+        }
         const snapshot = {schema_version: 1, application_id: applicationId, state_version: history.state_version,
           items: history.items.map(item => ({sequence: item.sequence, from_status: item.from_status,
             to_status: item.to_status, occurred_at: item.occurred_at}))};
@@ -536,6 +578,95 @@ _HTML = r"""<!doctype html>
     }
     byId('load-application-history').addEventListener(
       'click', () => guarded(loadApplicationHistory, true));
+    byId('confirm-employer-withdrawal').addEventListener('change', () => {
+      const eligible = selectedApplicationId !== null &&
+        Number.isSafeInteger(selectedApplicationVersion) &&
+        ['applied', 'interview', 'offer'].includes(selectedApplicationStatus);
+      byId('withdraw-employer').disabled = employerWithdrawalInFlight ||
+        !eligible || !byId('confirm-employer-withdrawal').checked;
+    });
+    async function withdrawEmployerApplication() {
+      if (employerWithdrawalInFlight) return;
+      const applicationId = selectedApplicationId;
+      const stateVersion = selectedApplicationVersion;
+      if (applicationId === null || !Number.isSafeInteger(stateVersion) ||
+          !['applied', 'interview', 'offer'].includes(selectedApplicationStatus) ||
+          !byId('confirm-employer-withdrawal').checked) {
+        throw new Error('Select an eligible application and explicitly confirm employer-side withdrawal.');
+      }
+      employerWithdrawalInFlight = true;
+      let providerConfirmed = false;
+      byId('employer-withdrawal-panel').setAttribute('aria-busy', 'true');
+      byId('confirm-employer-withdrawal').disabled = true;
+      byId('withdraw-employer').disabled = true;
+      byId('list-applications').disabled = true;
+      byId('next-applications').disabled = true;
+      byId('application-status').disabled = true;
+      byId('load-application-history').disabled = true;
+      byId('owned-applications').querySelectorAll('button').forEach(button => {
+        button.disabled = true;
+      });
+      byId('employer-withdrawal-state').textContent =
+        'Submitting the explicitly approved sandbox withdrawal…';
+      try {
+        const result = await call('/v1/candidate/application/withdraw-employer', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            schema_version: 1,
+            application_id: applicationId,
+            state_version: stateVersion,
+            confirm_employer_withdrawal: true,
+          }),
+        }, 'Employer-side withdrawal request failed.', true);
+        const responseFields = [
+          'application_id', 'status', 'state_version', 'updated_at', 'provider_status',
+        ];
+        if (!result || typeof result !== 'object' || Array.isArray(result) ||
+            Object.keys(result).length !== responseFields.length ||
+            !responseFields.every(field => Object.hasOwn(result, field)) ||
+            result.application_id !== applicationId ||
+            result.status !== 'withdrawn' ||
+            result.state_version !== stateVersion + 1 ||
+            typeof result.updated_at !== 'string' || result.updated_at.length > 64 ||
+            !Number.isFinite(Date.parse(result.updated_at)) ||
+            result.provider_status !== 'confirmed') {
+          throw new Error('Invalid employer-side withdrawal response.');
+        }
+        providerConfirmed = true;
+        await loadApplications();
+        byId('applications-state').textContent =
+          'Employer-side withdrawal confirmed by the sandbox provider. Review the refreshed application status.';
+      } catch (error) {
+        clearApplications();
+        byId('application-detail-state').textContent =
+          providerConfirmed
+            ? 'The provider confirmed withdrawal, but the refreshed tracker could not be loaded. Reload before taking further action.'
+            : 'Employer-side withdrawal was not confirmed. Reload the application tracker before taking any further action.';
+        byId('employer-withdrawal-state').textContent =
+          providerConfirmed
+            ? 'Provider confirmation was received. Refresh the application list to verify the durable tracker state.'
+            : error.status === 409
+              ? 'The application version or provider evidence changed. No automatic retry was made; reload and review the current application before another explicit request.'
+              : 'The provider result may be uncertain. No automatic retry was made; reload the application tracker and reconcile before acting again.';
+        byId('applications-state').textContent =
+          providerConfirmed
+            ? 'Withdrawal was confirmed, but the tracker refresh failed. Load the application list again.'
+            : 'Withdrawal was not confirmed. Reload the application list and review the current version.';
+        throw error;
+      } finally {
+        employerWithdrawalInFlight = false;
+        byId('employer-withdrawal-panel').setAttribute('aria-busy', 'false');
+        byId('application-status').disabled = false;
+        byId('list-applications').disabled = false;
+        byId('next-applications').disabled = nextApplicationCursor === null;
+        byId('owned-applications').querySelectorAll('button').forEach(button => {
+          button.disabled = false;
+        });
+      }
+    }
+    byId('withdraw-employer').addEventListener(
+      'click', () => guarded(withdrawEmployerApplication, true));
     function clearApplications() {
       clearApplicationDetail();
       applicationVersionFloorId = null;
