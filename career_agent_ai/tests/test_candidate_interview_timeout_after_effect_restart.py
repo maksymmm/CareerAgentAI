@@ -187,7 +187,10 @@ def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_re
         return SandboxCalendarOutcome.SUCCESS
 
     second_runtime = _runtime(database_path, unexpected_replay)
-    recovered_status = second_runtime.get_candidate_run_status(run_id, user_id=OWNER)
+    recovered_status_code, recovered_status = _wsgi_request(
+        second_runtime, "GET", f"/v1/candidate/runs/{run_id}/status"
+    )
+    assert recovered_status_code == "200 OK"
     assert recovered_status["phase"] == CareerLoopPhase.INTERVIEW_RECONCILIATION.value
     assert recovered_status["state_version"] == observed_version
     evidence_database = SQLiteDatabase(str(database_path))
