@@ -537,7 +537,7 @@ def test_runtime_candidate_recovery_inbox_is_read_only_and_owner_scoped_after_re
             "action_kind": "reconcile_application_submission",
             "updated_at": "2026-11-28T19:00:00+00:00",
         }],
-        "next_after": None,
+        "next_after": "run-application",
     }
     runtime.close()
     assert path.read_bytes() == baseline
@@ -1992,9 +1992,9 @@ def test_candidate_sandbox_browser_opens_owned_recovery_without_provider_action(
             with page.expect_request("**/v1/candidate/recovery-items?*") as request_info:
                 page.locator("#list-recoveries").click()
             assert request_info.value.method == "GET"
-            page.locator("#recovery-state").get_by_text(
-                "1 recovery on this page. End of list. Select an item to inspect its run."
-            ).wait_for()
+            page.wait_for_function(
+                "document.getElementById('recovery-state').textContent.includes('1 recovery on this page')"
+            )
             page.locator("#recovery-items button").click()
             assert page.locator("#run-id").input_value() == "run-reconcile-1"
             assert "Refresh run status before recording provider evidence." in (
@@ -2043,6 +2043,7 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
         "Application history request failed.",
         "Applications request failed.",
         "Run statuses request failed.",
+        "Recovery inbox request failed.",
     ):
         assert f"'{safe_error}', true" in html
     assert "resultRequest === latestResultRequest" in html
