@@ -15,6 +15,7 @@ from career_agent_ai.application.career.autonomous_loop_models import (
     HumanActionEvent,
     HumanActionKind,
     candidate_snapshot_sha256,
+    validate_loop_identifier,
 )
 from career_agent_ai.application.career.autonomous_loop_repository import CareerLoopConflictError
 from career_agent_ai.application.jobs.adaptive_job_ranker import AdaptiveJobRanker
@@ -780,7 +781,7 @@ class SQLiteCandidateRunStatusProjection:
         cursor = (
             ""
             if after is None
-            else SQLiteCareerLoopRepository._identifier(after, "after")
+            else validate_loop_identifier(after, "after", maximum=200)
         )
         expected_kinds = {
             CareerLoopPhase.APPLICATION_RECONCILIATION: HumanActionKind.RECONCILE_APPLICATION_SUBMISSION,
@@ -831,7 +832,7 @@ class SQLiteCandidateRunStatusProjection:
         if row[1] != owner:
             raise KeyError("Unknown autonomous career loop for this user.")
         try:
-            run_id = SQLiteCareerLoopRepository._identifier(row[0], "run_id")
+            run_id = validate_loop_identifier(row[0], "run_id", maximum=200)
             phase = CareerLoopPhase(row[2])
             payload = json.loads(
                 row[3],
