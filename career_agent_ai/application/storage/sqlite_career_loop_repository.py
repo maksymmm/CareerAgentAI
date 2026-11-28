@@ -778,11 +778,12 @@ class SQLiteCandidateRunStatusProjection:
         owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
-        cursor = (
-            ""
-            if after is None
-            else validate_loop_identifier(after, "after", maximum=200)
-        )
+        if after is None:
+            cursor = ""
+        else:
+            cursor = validate_loop_identifier(after, "after", maximum=200)
+            if cursor != after:
+                raise ValueError("after must be a canonical run identifier")
         expected_kinds = {
             CareerLoopPhase.APPLICATION_RECONCILIATION: HumanActionKind.RECONCILE_APPLICATION_SUBMISSION,
             CareerLoopPhase.MESSAGE_RECONCILIATION: HumanActionKind.RECONCILE_MESSAGE_DELIVERY,
