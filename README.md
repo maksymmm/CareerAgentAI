@@ -1041,3 +1041,16 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+## Candidate application timeout-after-effect recovery
+
+The Chromium acceptance test_candidate_application_timeout_after_effect_restart.py
+drives the authenticated candidate runtime through explicit application approval.
+The SQLite sandbox submission provider commits one application effect and returns
+TIMEOUT_AFTER_EFFECT. After the first runtime closes, a separate provider instance
+confirms PRESENT evidence; a second runtime and fresh browser session restore the
+version-bound application reconciliation. A foreign provider submission ID is
+rejected without changing durable state, and only the exact independently verified
+provider ID can complete the application. Assertions require one attempt, one ledger
+effect, zero replays, and an APPLIED tracked application. This is local SQLite/loopback
+evidence only, not a real ATS integration or a power-loss durability guarantee.
