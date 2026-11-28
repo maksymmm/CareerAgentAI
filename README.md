@@ -1041,3 +1041,20 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+## Candidate dashboard employer-side withdrawal
+
+The candidate application tracker now exposes a separate employer-side withdrawal
+panel for an owned application in applied, interview, or offer state. The
+candidate must inspect the current application detail, check the explicit
+confirmation, and submit the exact displayed state version to
+POST /v1/candidate/application/withdraw-employer. The browser accepts only the
+strict withdrawn, version-plus-one, provider-confirmed response and then reloads
+the tracker. A stale version, conflict, or uncertain response clears the action
+controls; the UI never retries automatically.
+
+This action is distinct from a local tracker-only withdrawal and uses only the
+no-network SQLite sandbox withdrawal provider. It does not contact an employer or
+perform a real-world application change. Chromium coverage verifies the explicit
+confirmation gate, one provider effect, terminal tracker state, and a fresh
+runtime/browser restart without a provider replay.

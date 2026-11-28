@@ -1659,3 +1659,16 @@ Next: add the candidate dashboard's separate employer-withdrawal confirmation an
 status presentation, preserving the existing tracker-only withdrawal as a distinct
 action. Then verify browser restart/reload behavior against the same durable
 operation and provider evidence.
+
+Candidate dashboard employer-side withdrawal: the application detail view now
+offers a distinct sandbox-only employer-withdrawal action for applied,
+interview, and offer applications. The candidate must explicitly check the
+confirmation and submit the exact displayed application state version. The UI
+accepts only a strict provider-confirmed withdrawn response at version + 1,
+refreshes the tracker, and clears controls after conflicts or uncertain results
+without automatic retry. A Chromium acceptance proves the one-effect path and
+terminal tracker state after a fresh runtime/browser restart. The existing
+tracker-only withdrawal remains a separate local action.
+Next: exercise no-effect retry and timeout-after-effect reconciliation through the
+candidate dashboard across runtime restart, preserving explicit second approval
+for any retry and zero provider replay for an already-applied withdrawal.

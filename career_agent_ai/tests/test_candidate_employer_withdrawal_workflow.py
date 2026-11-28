@@ -486,3 +486,131 @@ def test_concurrent_duplicate_candidate_approvals_create_one_provider_effect(tmp
     assert operation.status is ExternalActionStatus.SUCCEEDED
     assert application.status is JobApplicationStatus.WITHDRAWN
     app.close()
+
+
+def test_candidate_browser_requires_explicit_employer_withdrawal_and_recovers_after_runtime_restart(
+    tmp_path,
+):
+    """Prove the dashboard's explicit withdrawal gate and durable tracker recovery."""
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from playwright.sync_api import expect
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    database_path = tmp_path / "candidate-employer-withdrawal-browser.sqlite"
+    _seed_application(database_path)
+    operation_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
+        USER_ID, APPLICATION_ID
+    )
+
+    def start_runtime():
+        runtime = _app(database_path)
+        server = make_server(
+            "127.0.0.1", 0, runtime, handler_class=QuietHandler
+        )
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}/sandbox/candidate"
+        return runtime, server, thread, url
+
+    def stop_runtime(runtime, server, thread):
+        server.shutdown()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        server.server_close()
+        runtime.close()
+
+    def load_application(page, url):
+        page.goto(url)
+        page.locator("#token").fill("valid")
+        page.get_by_role("button", name="Load my applications").click()
+        expect(page.locator("#applications-state")).to_contain_text(
+            "1 application on this page."
+        )
+        page.get_by_role(
+            "button", name=f"View application 1: {APPLICATION_ID}"
+        ).click()
+        expect(page.locator("#application-detail-state")).to_have_text(
+            "Read-only application detail."
+        )
+
+    runtime, server, thread, url = start_runtime()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                load_application(page, url)
+                expect(page.locator("#application-detail")).to_contain_text(
+                    '"status": "applied"'
+                )
+                expect(page.locator("#employer-withdrawal-panel")).to_be_enabled()
+                expect(page.locator("#confirm-employer-withdrawal")).to_be_enabled()
+                expect(page.locator("#withdraw-employer")).to_be_disabled()
+
+                page.locator("#confirm-employer-withdrawal").check()
+                expect(page.locator("#withdraw-employer")).to_be_enabled()
+                page.locator("#withdraw-employer").click()
+
+                expect(page.locator("#applications-state")).to_contain_text(
+                    "Employer-side withdrawal confirmed by the sandbox provider."
+                )
+                expect(page.locator("#owned-applications")).to_contain_text(
+                    "withdrawn"
+                )
+                page.get_by_role(
+                    "button", name=f"View application 1: {APPLICATION_ID}"
+                ).click()
+                expect(page.locator("#application-detail")).to_contain_text(
+                    '"status": "withdrawn"'
+                )
+                expect(page.locator("#employer-withdrawal-panel")).to_be_disabled()
+                expect(page.locator("#confirm-employer-withdrawal")).to_be_disabled()
+                expect(page.locator("#withdraw-employer")).to_be_disabled()
+            finally:
+                browser.close()
+        stop_runtime(runtime, server, thread)
+        runtime = server = thread = None
+    finally:
+        if runtime is not None:
+            stop_runtime(runtime, server, thread)
+
+    attempts, effects, operation, application = _inspect(
+        database_path, operation_id
+    )
+    assert attempts == (SandboxApplicationWithdrawalOutcome.SUCCESS,)
+    assert len(effects) == 1 and effects[0].replays == 0
+    assert operation.status is ExternalActionStatus.SUCCEEDED
+    assert application.status is JobApplicationStatus.WITHDRAWN
+
+    # A fresh runtime and browser session must show the terminal tracker state
+    # without replaying or re-running the provider operation.
+    runtime, server, thread, url = start_runtime()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                load_application(page, url)
+                expect(page.locator("#application-detail")).to_contain_text(
+                    '"status": "withdrawn"'
+                )
+                expect(page.locator("#employer-withdrawal-panel")).to_be_disabled()
+                expect(page.locator("#confirm-employer-withdrawal")).to_be_disabled()
+                expect(page.locator("#withdraw-employer")).to_be_disabled()
+            finally:
+                browser.close()
+    finally:
+        stop_runtime(runtime, server, thread)
+
+    attempts, effects, operation, application = _inspect(
+        database_path, operation_id
+    )
+    assert attempts == (SandboxApplicationWithdrawalOutcome.SUCCESS,)
+    assert len(effects) == 1 and effects[0].replays == 0
+    assert operation.status is ExternalActionStatus.SUCCEEDED
+    assert application.status is JobApplicationStatus.WITHDRAWN
