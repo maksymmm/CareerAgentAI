@@ -770,6 +770,110 @@ class SQLiteCandidateRunStatusProjection:
         return {"schema_version": 1, "items": items,
                 "next_after": rows[limit - 1][0] if len(rows) > limit else None}
 
+    def list_recovery_page(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]:
+        """Return a bounded owner-only page of pending reconciliation work."""
+        owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        cursor = (
+            ""
+            if after is None
+            else SQLiteCareerLoopRepository._identifier(after, "after")
+        )
+        expected_kinds = {
+            CareerLoopPhase.APPLICATION_RECONCILIATION: HumanActionKind.RECONCILE_APPLICATION_SUBMISSION,
+            CareerLoopPhase.MESSAGE_RECONCILIATION: HumanActionKind.RECONCILE_MESSAGE_DELIVERY,
+            CareerLoopPhase.INTERVIEW_RECONCILIATION: HumanActionKind.RECONCILE_INTERVIEW_RESPONSE,
+        }
+        rows: list[tuple[Any, ...]] = []
+        # Separate phase probes preserve the owner/phase/run keyset index. Each
+        # query is bounded, so merging at most three small pages is deterministic.
+        for phase in expected_kinds:
+            rows.extend(
+                self._database.connection.execute(
+                    """
+                    SELECT run_id, owner_user_id, phase, payload_json, version, updated_at
+                    FROM autonomous_career_loops
+                    WHERE owner_user_id = ? AND phase = ? AND run_id > ?
+                    ORDER BY run_id
+                    LIMIT ?
+                    """,
+                    (owner, phase.value, cursor, limit + 1),
+                ).fetchall()
+            )
+        rows.sort(key=lambda row: row[0])
+        has_more = len(rows) > limit
+        selected = rows[:limit]
+        items = [
+            self._recovery_item_from_row(
+                row,
+                owner=owner,
+                expected_kind=expected_kinds[CareerLoopPhase(row[2])],
+            )
+            for row in selected
+        ]
+        return {
+            "schema_version": 1,
+            "items": items,
+            "next_after": items[-1]["run_id"] if has_more and items else None,
+        }
+
+    @staticmethod
+    def _recovery_item_from_row(
+        row: tuple[Any, ...],
+        *,
+        owner: str,
+        expected_kind: HumanActionKind,
+    ) -> dict[str, Any]:
+        """Validate one owned reconciliation snapshot into an allowlisted item."""
+        if row[1] != owner:
+            raise KeyError("Unknown autonomous career loop for this user.")
+        try:
+            run_id = SQLiteCareerLoopRepository._identifier(row[0], "run_id")
+            phase = CareerLoopPhase(row[2])
+            payload = json.loads(
+                row[3],
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError(f"Invalid JSON constant: {token}.")
+                ),
+            )
+            if (
+                not isinstance(payload, dict)
+                or payload.get("run_id") != run_id
+                or payload.get("phase") != phase.value
+                or type(row[4]) is not int
+                or row[4] < 1
+                or payload.get("version") != row[4]
+            ):
+                raise ValueError("Recovery snapshot identity or version is malformed.")
+            action = payload.get("pending_human_action")
+            if (
+                not isinstance(action, dict)
+                or set(action) != {"kind", "title", "details"}
+                or action.get("kind") != expected_kind.value
+                or not isinstance(action.get("title"), str)
+                or not action["title"].strip()
+                or not isinstance(action.get("details"), dict)
+            ):
+                raise ValueError("Pending reconciliation action is malformed.")
+            SQLiteCareerLoopRepository._identifier(
+                action["details"].get("operation_id"), "operation_id"
+            )
+            updated_at = datetime.fromisoformat(row[5])
+            if updated_at.tzinfo is None or updated_at.utcoffset() is None:
+                raise ValueError("Recovery timestamp must be timezone-aware.")
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("Persisted candidate recovery snapshot is malformed.") from exc
+        return {
+            "run_id": run_id,
+            "state_version": row[4],
+            "phase": phase.value,
+            "action_kind": expected_kind.value,
+            "updated_at": updated_at.astimezone(timezone.utc).isoformat(),
+        }
+
     def get(self, run_id: str, *, user_id: str) -> dict[str, Any]:
         """Return status after checking trusted ownership metadata before JSON parsing."""
         identifier = SQLiteCareerLoopRepository._identifier(run_id, "run_id")
