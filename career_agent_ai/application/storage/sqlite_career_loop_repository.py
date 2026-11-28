@@ -834,7 +834,15 @@ class SQLiteCandidateRunStatusProjection:
             )
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ValueError("Persisted interview intent is malformed.") from exc
-        action = payload.get("pending_human_action") if isinstance(payload, dict) else None
+        request = payload.get("request") if isinstance(payload, dict) else None
+        if (
+            not isinstance(payload, dict)
+            or payload.get("run_id") != identifier
+            or not isinstance(request, dict)
+            or request.get("user_id") != owner
+        ):
+            raise ValueError("Persisted interview intent owner binding is malformed.")
+        action = payload.get("pending_human_action")
         if not isinstance(action, dict) or action.get("kind") != "reconcile_interview_response":
             raise ValueError("Persisted interview reconciliation action is missing or malformed.")
         title = action.get("title")
@@ -860,8 +868,14 @@ class SQLiteCandidateRunStatusProjection:
 
         for field in ("operation_id", "event_id"):
             value = details.get(field)
-            if SQLiteCareerLoopRepository._identifier(value, field) != value:
+            try:
+                normalized = SQLiteCareerLoopRepository._identifier(value, field)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Persisted interview intent {field} is malformed.") from exc
+            if normalized != value:
                 raise ValueError(f"Persisted interview intent {field} is malformed.")
+        if request.get("schedule_event_id") != details.get("event_id"):
+            raise ValueError("Persisted interview intent event binding is malformed.")
 
         employer = safe_text(details.get("employer"), "employer", 500)
         local_date = safe_text(details.get("local_date"), "local_date", 10)
@@ -869,10 +883,10 @@ class SQLiteCandidateRunStatusProjection:
         timezone_name = safe_text(details.get("timezone"), "timezone", 100)
         instruction = safe_text(details.get("instruction"), "instruction", 1_000)
         title = safe_text(title, "title", 200)
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", local_date):
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", local_date):
             raise ValueError("Persisted interview intent local_date is malformed.")
         if not re.fullmatch(
-            r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?",
+            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?",
             local_start_time,
         ):
             raise ValueError("Persisted interview intent local_start_time is malformed.")

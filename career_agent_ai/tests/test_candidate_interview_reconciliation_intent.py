@@ -62,6 +62,7 @@ def _seed(
             user_id=owner,
             keyword="software engineer",
             candidate_profile="Synthetic candidate profile",
+            schedule_event_id="event-internal-1",
         ),
         phase=phase,
         pending_human_action=action,
@@ -178,6 +179,33 @@ def test_owned_malformed_interview_intent_fails_closed(tmp_path):
     database = SQLiteDatabase.open_read_only(str(path))
     try:
         with pytest.raises(ValueError, match="Persisted interview intent event_id"):
+            SQLiteCandidateRunStatusProjection(
+                database
+            ).get_interview_reconciliation_intent("run-1", user_id="candidate-1")
+    finally:
+        database.close()
+
+
+def test_owned_event_mismatch_fails_closed(tmp_path):
+    path = tmp_path / "event-mismatch.sqlite"
+    _seed(path)
+    database = SQLiteDatabase(str(path))
+    row = database.connection.execute(
+        "SELECT payload_json FROM autonomous_career_loops WHERE run_id = ?",
+        ("run-1",),
+    ).fetchone()
+    payload = json.loads(row[0])
+    payload["pending_human_action"]["details"]["event_id"] = "event-other-1"
+    database.connection.execute(
+        "UPDATE autonomous_career_loops SET payload_json = ? WHERE run_id = ?",
+        (json.dumps(payload, sort_keys=True, separators=(",", ":")), "run-1"),
+    )
+    database.connection.commit()
+    database.close()
+
+    database = SQLiteDatabase.open_read_only(str(path))
+    try:
+        with pytest.raises(ValueError, match="event binding"):
             SQLiteCandidateRunStatusProjection(
                 database
             ).get_interview_reconciliation_intent("run-1", user_id="candidate-1")
