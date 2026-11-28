@@ -839,13 +839,16 @@ class SQLiteCandidateRunStatusProjection:
                     ValueError(f"Invalid JSON constant: {token}.")
                 ),
             )
+            payload_version = payload.get("version") if isinstance(payload, dict) else None
             if (
                 not isinstance(payload, dict)
                 or payload.get("run_id") != run_id
                 or payload.get("phase") != phase.value
                 or type(row[4]) is not int
                 or row[4] < 1
-                or payload.get("version") != row[4]
+                or not isinstance(payload_version, int)
+                or isinstance(payload_version, bool)
+                or payload_version != row[4]
             ):
                 raise ValueError("Recovery snapshot identity or version is malformed.")
             action = payload.get("pending_human_action")
