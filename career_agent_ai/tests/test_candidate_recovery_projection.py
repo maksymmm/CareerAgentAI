@@ -199,13 +199,14 @@ def test_recovery_page_rejects_naive_timestamps(tmp_path):
         database.close()
 
 
-def test_recovery_page_rejects_payload_version_mismatch(tmp_path):
+@pytest.mark.parametrize("payload_version", [8, True, 7.0])
+def test_recovery_page_rejects_payload_version_mismatch(tmp_path, payload_version):
     path = tmp_path / "version-mismatch.sqlite"
     database = SQLiteDatabase(str(path))
     SQLiteCareerLoopRepository(database)
     payload = {
         "run_id": "run-version",
-        "version": 8,
+        "version": payload_version,
         "phase": CareerLoopPhase.APPLICATION_RECONCILIATION.value,
         "pending_human_action": {
             "kind": HumanActionKind.RECONCILE_APPLICATION_SUBMISSION.value,
