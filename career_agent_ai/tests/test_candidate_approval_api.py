@@ -444,7 +444,7 @@ def test_application_collection_binds_validated_status_filter():
 @pytest.mark.parametrize("query", [
     "limit=0", "limit=101", "limit=true", "limit=2&limit=3", "owner=foreign",
     "after=", "limit=", "limit=2&after=a&other=b", "after=%20padded",
-    "after=" + "a" * 201, "phase=application_reconciliation",
+    "after=" + "a" * 201,
 ])
 def test_invalid_collection_query_never_opens_storage(query, path):
     (status, _), _ = request(app(object()), path=path, query=query)
@@ -452,6 +452,13 @@ def test_invalid_collection_query_never_opens_storage(query, path):
 
 
 @pytest.mark.parametrize("query", ["status=", "status=pending", "status=applied&status=offer"])
+@pytest.mark.parametrize("query", ["phase=application_reconciliation", "phase="])
+def test_recovery_collection_rejects_phase_filter_before_storage(query):
+    assert request(
+        app(object()), path="/v1/candidate/recovery-items", query=query
+    )[0][0] == "400 Bad Request"
+
+
 def test_invalid_application_status_filter_never_opens_storage(query):
     assert request(app(object()), path="/v1/candidate/applications", query=query)[0][0] == "400 Bad Request"
 
@@ -515,6 +522,7 @@ def test_runtime_candidate_recovery_inbox_is_read_only_and_owner_scoped_after_re
                 "2026-11-28T19:00:00+00:00", 4,
             ),
         )
+    database.connection.commit()
     database.close()
     baseline = path.read_bytes()
 
