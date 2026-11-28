@@ -1653,3 +1653,20 @@ Both WSGI instances run in one process with independent request-local SQLite
 connections; no separate-process or power-loss claim is made. ADR 0073 records the
 boundary. Next: extend the same candidate decline flow with a fresh-browser restart
 acceptance that proves stale attestation is discarded before evidence reconciliation.
+
+
+Candidate interview-decline fresh-browser timeout-after-effect recovery:
+`RuntimeCandidateApp` now accepts a dedicated `calendar_outcome_plan` and passes it
+only to the authenticated `CandidateScheduleDeclineWSGIApp`, keeping calendar
+outcomes separate from application-submission outcomes. Chromium drives one
+sandbox decline that commits its effect and returns `TIMEOUT_AFTER_EFFECT`, records
+an explicit attestation in the first browser, closes that browser and runtime, and
+restarts against the same SQLite database with a provider plan that fails if called.
+The fresh browser restores the exact owner/event/source-version pending intent but
+not the old attestation; both reconciliation controls stay disabled until a new
+candidate attestation. Evidence-only reconciliation completes the durable operation
+without another provider attempt. Assertions require one attempt, one decline
+effect, zero replays, one succeeded operation, and the exact version-plus-one
+declined event. No live calendar or network provider is used.
+Next: exact-head full CI and independent code/security review, then extend the
+fresh-browser timeout-after-effect acceptance to candidate message delivery.
