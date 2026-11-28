@@ -265,7 +265,7 @@ def test_runtime_candidate_app_delegates_application_reconciliation(monkeypatch,
             observed.update(run_id=run_id, **kwargs)
             return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
 
-    monkeypatch.setattr(composition, "_build_candidate_loop", lambda database, jobs, plan=None: DurableLoop())
+    monkeypatch.setattr(composition, "_build_candidate_loop", lambda database, jobs, plan=None, communication_plan=None, calendar_plan=None: DurableLoop())
     runtime = composition.RuntimeCandidateApp(
         database_path=str(tmp_path / "runtime.sqlite"), jobs=(),
         resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
@@ -296,7 +296,7 @@ def test_runtime_candidate_app_delegates_message_reconciliation(monkeypatch, tmp
             observed.update(run_id=run_id, **kwargs)
             return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
 
-    monkeypatch.setattr(composition, "_build_candidate_loop", lambda database, jobs, plan=None: DurableLoop())
+    monkeypatch.setattr(composition, "_build_candidate_loop", lambda database, jobs, plan=None, communication_plan=None, calendar_plan=None: DurableLoop())
     runtime = composition.RuntimeCandidateApp(
         database_path=str(tmp_path / "runtime-message.sqlite"), jobs=(),
         resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
@@ -316,20 +316,36 @@ def test_runtime_candidate_app_delegates_message_reconciliation(monkeypatch, tmp
     }
 
 
-def test_runtime_candidate_app_delegates_interview_reconciliation(monkeypatch, tmp_path):
+def test_runtime_candidate_app_delegates_interview_reconciliation_with_sandbox_plans(
+    monkeypatch, tmp_path
+):
     from career_agent_ai.application.runtime import composition
 
     observed = {}
+    submission_plan = lambda _operation_id, _attempt: None
+    communication_plan = lambda _operation_id, _attempt: None
+    calendar_plan = lambda _operation_id, _attempt: None
+    plans = (submission_plan, communication_plan, calendar_plan)
 
     class DurableLoop:
         def resolve_interview_reconciliation(self, run_id, **kwargs):
             observed.update(run_id=run_id, **kwargs)
             return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
 
-    monkeypatch.setattr(composition, "_build_candidate_loop", lambda database, jobs, plan=None: DurableLoop())
+    def build_loop(database, jobs, outcome_plan=None, communication_outcome_plan=None,
+                   calendar_outcome_plan=None):
+        observed["plans"] = (
+            outcome_plan, communication_outcome_plan, calendar_outcome_plan
+        )
+        return DurableLoop()
+
+    monkeypatch.setattr(composition, "_build_candidate_loop", build_loop)
     runtime = composition.RuntimeCandidateApp(
         database_path=str(tmp_path / "runtime-interview.sqlite"), jobs=(),
         resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
+        sandbox_outcome_plan=submission_plan,
+        sandbox_communication_outcome_plan=communication_plan,
+        sandbox_calendar_outcome_plan=calendar_plan,
     )
     (status, _), body = request(
         runtime, method="POST",
@@ -341,7 +357,8 @@ def test_runtime_candidate_app_delegates_interview_reconciliation(monkeypatch, t
 
     assert status == "200 OK"
     assert body == {"run_id": "run-1", "phase": "complete"}
-    assert observed == {
+    assert observed["plans"] == plans
+    assert {key: value for key, value in observed.items() if key != "plans"} == {
         "run_id": "run-1", "user_id": "candidate-1", "completed": True,
         "provider_event_id": "calendar-confirmed", "expected_state_version": 19,
     }
