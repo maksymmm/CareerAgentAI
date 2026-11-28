@@ -1663,8 +1663,10 @@ operation and provider evidence.
 Candidate dashboard employer-side withdrawal: the application detail view now
 offers a distinct sandbox-only employer-withdrawal action for applied,
 interview, and offer applications. The candidate must explicitly check the
-confirmation and submit the exact displayed application state version. The UI
-accepts only a strict provider-confirmed withdrawn response at version + 1,
+confirmation and submit the exact displayed application state version. A newer
+version observed in history invalidates the earlier checkbox attestation until the
+detail is reloaded. The UI accepts only a strict provider-confirmed withdrawn response
+at version + 1,
 refreshes the tracker, and clears controls after conflicts or uncertain results
 without automatic retry. A Chromium acceptance proves the one-effect path and
 terminal tracker state after a fresh runtime/browser restart. The existing

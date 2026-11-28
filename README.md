@@ -1050,8 +1050,9 @@ candidate must inspect the current application detail, check the explicit
 confirmation, and submit the exact displayed state version to
 POST /v1/candidate/application/withdraw-employer. The browser accepts only the
 strict withdrawn, version-plus-one, provider-confirmed response and then reloads
-the tracker. A stale version, conflict, or uncertain response clears the action
-controls; the UI never retries automatically.
+the tracker. A newer version observed through application history also invalidates the
+checkbox attestation until the detail is reloaded. A stale version, conflict, or
+uncertain response clears the action controls; the UI never retries automatically.
 
 This action is distinct from a local tracker-only withdrawal and uses only the
 no-network SQLite sandbox withdrawal provider. It does not contact an employer or

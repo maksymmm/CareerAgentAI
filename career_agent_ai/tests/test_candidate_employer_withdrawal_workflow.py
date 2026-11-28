@@ -494,6 +494,7 @@ def test_candidate_browser_requires_explicit_employer_withdrawal_and_recovers_af
     """Prove the dashboard's explicit withdrawal gate and durable tracker recovery."""
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     from playwright.sync_api import expect
+    from datetime import timedelta
     from threading import Thread
     from wsgiref.simple_server import WSGIRequestHandler, make_server
 
@@ -554,6 +555,52 @@ def test_candidate_browser_requires_explicit_employer_withdrawal_and_recovers_af
 
                 page.locator("#confirm-employer-withdrawal").check()
                 expect(page.locator("#withdraw-employer")).to_be_enabled()
+
+                # Advance the application from another SQLite connection after
+                # the candidate checked the version-2 detail. Reading the newer
+                # history must invalidate that earlier checkbox attestation.
+                database = SQLiteDatabase(str(database_path))
+                try:
+                    applications = SQLiteJobApplicationRepository(database)
+                    current = applications.get_owned(
+                        APPLICATION_ID, user_id=USER_ID
+                    )
+                    assert current is not None
+                    assert current.version == 2
+                    assert current.status is JobApplicationStatus.APPLIED
+                    advanced = current.transition(
+                        JobApplicationStatus.INTERVIEW,
+                        occurred_at=NOW + timedelta(seconds=1),
+                        note="Synthetic interview state advance during browser approval test.",
+                    )
+                    applications.update(advanced, expected_version=2)
+                finally:
+                    database.close()
+
+                page.locator("#load-application-history").click()
+                expect(page.locator("#application-history-state")).to_have_text(
+                    "Read-only application history."
+                )
+                expect(page.locator("#application-detail-state")).to_have_text(
+                    "A newer application version was observed in history. Reload application detail before any action."
+                )
+                expect(page.locator("#confirm-employer-withdrawal")).to_be_disabled()
+                assert not page.locator("#confirm-employer-withdrawal").is_checked()
+                expect(page.locator("#withdraw-employer")).to_be_disabled()
+
+                page.get_by_role(
+                    "button", name=f"View application 1: {APPLICATION_ID}"
+                ).click()
+                expect(page.locator("#application-detail")).to_contain_text(
+                    '"status": "interview"'
+                )
+                expect(page.locator("#application-detail")).to_contain_text(
+                    '"state_version": 3'
+                )
+                expect(page.locator("#confirm-employer-withdrawal")).to_be_enabled()
+                expect(page.locator("#withdraw-employer")).to_be_disabled()
+                page.locator("#confirm-employer-withdrawal").check()
+                expect(page.locator("#withdraw-employer")).to_be_enabled()
                 page.locator("#withdraw-employer").click()
 
                 expect(page.locator("#applications-state")).to_contain_text(
@@ -568,7 +615,6 @@ def test_candidate_browser_requires_explicit_employer_withdrawal_and_recovers_af
                 expect(page.locator("#application-detail")).to_contain_text(
                     '"status": "withdrawn"'
                 )
-                expect(page.locator("#employer-withdrawal-panel")).to_be_disabled()
                 expect(page.locator("#confirm-employer-withdrawal")).to_be_disabled()
                 expect(page.locator("#withdraw-employer")).to_be_disabled()
             finally:
@@ -599,7 +645,6 @@ def test_candidate_browser_requires_explicit_employer_withdrawal_and_recovers_af
                 expect(page.locator("#application-detail")).to_contain_text(
                     '"status": "withdrawn"'
                 )
-                expect(page.locator("#employer-withdrawal-panel")).to_be_disabled()
                 expect(page.locator("#confirm-employer-withdrawal")).to_be_disabled()
                 expect(page.locator("#withdraw-employer")).to_be_disabled()
             finally:

@@ -28,6 +28,8 @@ Add a separate employer-side withdrawal panel to the application detail view.
 - Accept only the exact response shape with status=withdrawn, state version
   equal to the displayed version plus one, and provider_status=confirmed.
 - Refresh the application tracker after success.
+- If application history reveals a newer state version than the displayed detail,
+  invalidate the checkbox attestation and disable the action until detail is reloaded.
 - Clear stale action controls after conflicts or uncertain responses and require
   a fresh owner-scoped read; do not retry automatically.
 - Keep the existing tracker-only withdrawal separate from this employer-side

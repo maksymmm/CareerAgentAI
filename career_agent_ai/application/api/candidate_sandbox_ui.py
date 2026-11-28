@@ -539,9 +539,24 @@ _HTML = r"""<!doctype html>
                 Date.parse(item.occurred_at) >= Date.parse(history.items[index - 1].occurred_at))))) {
           throw new Error('Invalid application history.');
         }
+        const applicationVersionAdvanced = selectedApplicationVersion !== null &&
+          history.state_version > selectedApplicationVersion;
         selectedApplicationVersion = history.state_version;
         applicationVersionFloorId = applicationId;
         applicationVersionFloor = history.state_version;
+        if (applicationVersionAdvanced) {
+          // A checkbox attestation belongs to the exact detail version the
+          // candidate inspected. A newer history version invalidates it.
+          selectedApplicationStatus = null;
+          byId('employer-withdrawal-panel').disabled = true;
+          byId('confirm-employer-withdrawal').checked = false;
+          byId('confirm-employer-withdrawal').disabled = true;
+          byId('withdraw-employer').disabled = true;
+          byId('application-detail-state').textContent =
+            'A newer application version was observed in history. Reload application detail before any action.';
+          byId('employer-withdrawal-state').textContent =
+            'A newer version was observed after the detail was displayed. Reload the application detail and explicitly approve that version.';
+        }
         const snapshot = {schema_version: 1, application_id: applicationId, state_version: history.state_version,
           items: history.items.map(item => ({sequence: item.sequence, from_status: item.from_status,
             to_status: item.to_status, occurred_at: item.occurred_at}))};
