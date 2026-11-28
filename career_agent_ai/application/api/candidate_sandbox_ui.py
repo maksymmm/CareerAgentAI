@@ -80,7 +80,7 @@ _HTML = r"""<!doctype html>
     <ul id="owned-runs" aria-label="My runs" aria-busy="false"></ul>
     <p id="list-state" role="status"></p>
     <button id="next-runs" type="button" disabled>Next page</button>
-    <h3 id="recovery-title">Recoveries requiring attention</h3>
+    <h3 id="recovery-title" tabindex="-1">Recoveries requiring attention</h3>
     <button id="list-recoveries" type="button">Load my recoveries</button>
     <ul id="recovery-items" aria-label="My pending recoveries" aria-busy="false"></ul>
     <p id="recovery-state" role="status"></p>
