@@ -328,6 +328,14 @@ always succeeds. The provider performs no network I/O, adds no HTTP endpoint or 
 and creates only additive tables (`CREATE TABLE IF NOT EXISTS`), so older binaries ignore them
 and rollback needs no schema action.
 
+The same candidate runtime composition accepts independent
+`sandbox_communication_outcome_plan` and `sandbox_calendar_outcome_plan` callables.
+Each is passed only to its matching SQLite sandbox provider and receives the stable
+operation ID plus a 1-based attempt number. The provider-specific outcome enums allow
+deterministic success, no-effect, interruption-before-effect and timeout-after-effect
+scenarios through the authenticated candidate runtime. Omitted plans retain the
+default-success behavior; all providers remain local, durable and network-free.
+
 Ambiguous submission outcomes are reconciled against provider evidence, not an operator's claim
 alone (see `docs/decisions/0001-provider-evidence-verified-reconciliation.md`). A "submitted"
 observation must match the ledger's provider submission ID, application, job and digests; a

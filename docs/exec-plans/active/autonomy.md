@@ -1590,3 +1590,16 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate sandbox provider outcome composition: the authenticated runtime now accepts
+independent deterministic outcome plans for application submission, mailbox delivery
+and calendar actions. Each plan is validated as callable before storage is opened and
+is routed only to its matching durable SQLite sandbox provider; request-local loops,
+direct runtime starts and environment composition preserve the same plan set.
+Regression tests prove provider wiring, factory/start propagation, and fail-fast
+rejection of invalid plans before database creation. Default behavior remains success,
+with no network provider or production credential.
+Next: exercise a browser-reloaded interview reconciliation against a scripted
+calendar timeout-after-effect, then verify durable provider evidence from a second
+runtime without replaying the calendar effect.
