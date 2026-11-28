@@ -1590,3 +1590,16 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate message approval runtime concurrency proof: an authenticated WSGI regression
+uses two independent RuntimeCandidateApp instances over one durable SQLite database.
+The first runtime starts a synthetic candidate workflow, approves the application, and
+reads the exact message approval fingerprint/version. Its mailbox provider call is held
+immediately before the SQLite delivery write. A duplicate approval from the second
+runtime must return HTTP 409 without reaching the provider. The first request then
+completes the run; a third runtime confirms the terminal state after restart. The
+durable ledger must contain one communication attempt, one outbound delivery, and zero
+provider replays. ADR 0067 records this candidate HTTP/runtime contract. Next: after
+the sandbox communication outcome-plan composition in PR #411 is independently
+reviewed and integrated, exercise the same workflow with TIMEOUT_AFTER_EFFECT and
+restart-safe provider-evidence reconciliation.
