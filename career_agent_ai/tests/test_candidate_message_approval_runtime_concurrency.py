@@ -143,7 +143,7 @@ def test_duplicate_candidate_message_approval_is_fenced_across_runtime_instances
             method="POST",
             body=application_submission,
         )
-        assert application_status[0] == "200 OK"
+        assert application_status == "200 OK"
         assert application_result == {
             "run_id": run_id,
             "phase": CareerLoopPhase.MESSAGE_APPROVAL.value,
