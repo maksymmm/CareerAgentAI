@@ -1049,3 +1049,8 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate interview timeout-after-effect recovery
+
+The Chromium acceptance test_candidate_interview_timeout_after_effect_restart.py drives the real candidate runtime through application, message and interview approval using synthetic data. The SQLite sandbox calendar provider records an accepted event and then reports TIMEOUT_AFTER_EFFECT. After the first runtime closes, a second runtime and a fresh browser page restore the reconciliation phase, verify the durable provider effect independently, and submit the exact version-bound candidate observation. The test requires one attempt, one effect, zero replays, and no second-runtime provider invocation. It uses only local SQLite, loopback HTTP and the no-network sandbox provider; it is not evidence of a real calendar integration or power-loss durability.

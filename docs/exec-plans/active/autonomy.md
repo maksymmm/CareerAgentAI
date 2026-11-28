@@ -1603,3 +1603,7 @@ with no network provider or production credential.
 Next: exercise a browser-reloaded interview reconciliation against a scripted
 calendar timeout-after-effect, then verify durable provider evidence from a second
 runtime without replaying the calendar effect.
+
+
+Candidate interview timeout-after-effect recovery: a Chromium acceptance now drives the actual candidate runtime through application, mailbox and interview approval with synthetic data. The SQLite calendar provider commits its accepted effect and returns TIMEOUT_AFTER_EFFECT; after runtime shutdown, a second runtime and fresh browser page restore the reconciliation state, verify PRESENT evidence through an independent provider instance, and submit the exact version-bound candidate observation. Assertions require one attempt, one effect, zero replays, no second-runtime outcome-plan invocation, and a completed run with the accepted event at version 2. This is local SQLite/loopback evidence, not a real calendar or power-loss guarantee.
+Next: prove the same cross-runtime timeout-after-effect invariant for mailbox delivery, then application submission, including stale and foreign evidence rejection.
