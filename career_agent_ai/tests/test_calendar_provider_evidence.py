@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from threading import Event, Thread
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -199,3 +200,83 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
     with pytest.raises(CalendarReconciliationEvidenceError, match="existing provider"):
         service.resolve_reconciliation("accept:evidence", completed=True)
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT,
+        SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT,
+    ],
+)
+def test_calendar_evidence_lookup_during_inflight_writer_fails_closed(tmp_path, outcome):
+    path = str(tmp_path / "calendar.db")
+    reader_database = SQLiteDatabase(path)
+    reader_service, reader_provider, reader_operations = _stack(reader_database)
+    event = _event()
+    reader_service.add_event(event)
+    reader_database.connection.execute("PRAGMA busy_timeout = 0")
+    entered = Event()
+    release = Event()
+    worker_results = []
+    operation_id = "accept:writer-contention"
+
+    def plan(_key, _attempt):
+        entered.set()
+        if not release.wait(timeout=15):
+            raise AssertionError("writer outcome plan was not released")
+        return outcome
+
+    def accept():
+        writer_database = SQLiteDatabase(path)
+        try:
+            service, _provider, _operations = _stack(writer_database, plan)
+            worker_results.append(
+                service.accept(operation_id, event.event_id, human_approved=True)
+            )
+        except BaseException as exc:
+            worker_results.append(exc)
+        finally:
+            writer_database.close()
+
+    thread = Thread(target=accept)
+    thread.start()
+    try:
+        assert entered.wait(timeout=10)
+        with pytest.raises(PreCalendarActionError, match="busy"):
+            reader_provider.verify_calendar_action(operation_id)
+    finally:
+        release.set()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    assert worker_results == [None]
+    assert reader_operations.get(operation_id).status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+    evidence = reader_provider.verify_calendar_action(operation_id)
+    if outcome == SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT:
+        assert evidence.state == CalendarEvidenceState.PRESENT
+        reader_service.resolve_reconciliation(operation_id, completed=True)
+        expected_attempts = [outcome.value]
+    else:
+        assert evidence.state == CalendarEvidenceState.ABSENT_CONFIRMED
+        reader_service.resolve_reconciliation(operation_id, completed=False)
+        accepted = reader_service.accept(
+            operation_id, event.event_id, human_approved=True
+        )
+        assert accepted is not None and accepted.status == ScheduleStatus.ACCEPTED
+        expected_attempts = [outcome.value, SandboxCalendarOutcome.SUCCESS.value]
+
+    assert reader_operations.get(operation_id).status == ExternalActionStatus.SUCCEEDED
+    assert reader_provider.effect_count(operation_id) == 1
+    attempts = reader_database.connection.execute(
+        "SELECT outcome FROM sandbox_calendar_attempts "
+        "WHERE operation_id = ? ORDER BY attempt_no",
+        (operation_id,),
+    ).fetchall()
+    assert [row[0] for row in attempts] == expected_attempts
+    replays = reader_database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    assert replays == (0,)
+    reader_database.close()
