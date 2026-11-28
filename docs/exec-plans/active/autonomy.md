@@ -1634,3 +1634,16 @@ candidate reconciliation.
 
 Candidate interview reschedule cross-runtime single-winner acceptance: two independent candidate runtime compositions and loopback WSGI listeners share one file-backed SQLite database. A deterministic first sandbox-provider callback is held while a second runtime submits the same owner/event/source-version/target approval. The second runtime must return `202 Accepted` with `outcome=running` without invoking its provider plan or recording an attempt/effect. After the first runtime commits, a replay from the second runtime must return the durable completed event with exactly one provider attempt, one effect, and zero replays. ADR 0039 records the HTTP/runtime idempotency contract; the test uses only synthetic events and the no-network SQLite calendar provider.
 Next: exact-head full CI and independent code/security review, then audit the remaining candidate application-withdrawal and interview-decline flows for equivalent cross-runtime single-winner guarantees.
+
+
+Candidate reschedule timeout-after-effect browser/runtime recovery: a new Chromium
+acceptance drives the real candidate dashboard through a SQLite sandbox calendar
+provider that commits one reschedule effect and then returns TIMEOUT_AFTER_EFFECT.
+The first runtime and browser are closed; a second independent runtime/browser
+discovers the durable pending intent, reloads the authoritative event state, and
+requires a fresh candidate attestation. Evidence-only reconciliation completes the
+event at source version + 1 without invoking the second provider plan. Durable
+assertions require one timeout attempt, one effect, and zero replays. ADR 0040
+records the restart boundary and fail-closed recovery contract.
+Next: exact-head full CI with both 90% coverage gates and independent code/security
+review; then continue candidate workflow hardening without waiting on unrelated PR reviews.
