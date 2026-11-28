@@ -69,6 +69,7 @@ from career_agent_ai.application.storage.sqlite_sandbox_communication_provider i
     SQLiteSandboxCommunicationProvider,
 )
 from career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
+    SandboxCalendarOutcomePlan,
     SQLiteSandboxCalendarProvider,
 )
 from career_agent_ai.application.storage.sqlite_candidate_applications import SQLiteCandidateApplications
@@ -132,11 +133,13 @@ class RuntimeCandidateApp:
         jobs: tuple[Job, ...],
         resolve_bearer: Callable[[str], str | None],
         sandbox_outcome_plan: SandboxOutcomePlan | None = None,
+        calendar_outcome_plan: SandboxCalendarOutcomePlan | None = None,
     ) -> None:
         self._database_path = database_path
         self._jobs = jobs
         self._resolve_bearer = resolve_bearer
         self._sandbox_outcome_plan = sandbox_outcome_plan
+        self._calendar_outcome_plan = calendar_outcome_plan
         self._closed = False
 
     def __call__(self, environ: Mapping[str, Any], start_response) -> Iterable[bytes]:
@@ -147,6 +150,7 @@ class RuntimeCandidateApp:
             app = CandidateScheduleDeclineWSGIApp(
                 database_path=self._database_path,
                 resolve_bearer=self._resolve_bearer,
+                outcome_plan=self._calendar_outcome_plan,
             )
         else:
             app = CandidateApprovalWSGIApp(
