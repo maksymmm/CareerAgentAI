@@ -145,101 +145,101 @@ def test_candidate_browser_recovers_timeout_after_effect_message_delivery_after_
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
-            page.goto(f"http://127.0.0.1:{port}/sandbox/candidate")
-            page.locator("#token").fill("owner")
-            page.locator("#run-id").fill(run_id)
-
-            page.locator("#status").click()
-            expect(page.locator("#run-overview")).to_contain_text("application approval")
-            page.locator("#prompt").click()
-            expect(page.locator("#approve")).to_be_enabled()
-            page.locator("#approve").click()
-
-            page.locator("#status").click()
-            expect(page.locator("#run-overview")).to_contain_text("message approval")
-            page.locator("#prompt").click()
-            expect(page.locator("#action-title")).to_contain_text("message")
-            expect(page.locator("#approve")).to_be_enabled()
-            page.locator("#approve").click()
-
-            page.locator("#status").click()
-            expect(page.locator("#run-overview")).to_contain_text("message reconciliation")
-            expect(page.locator("#message-reconciliation-verified")).to_be_enabled()
-            expect(page.locator("#confirm-delivered")).to_be_disabled()
-
-            before_restart = _message_evidence(database_path)
-            intents, attempts, deliveries, operations, messages, provider_messages = before_restart
-            assert len(intents) == 1
-            assert len(attempts) == 1
-            operation_id, attempt_no, outcome = attempts[0]
-            assert attempt_no == 1
-            assert outcome == SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT.value
-            assert len(deliveries) == 1
-            delivery_operation_id, fingerprint, message_id, action, replays = deliveries[0]
-            assert delivery_operation_id == operation_id
-            assert action == "send"
-            assert replays == 0
-            assert operations == [
-                ("application.submit", ExternalActionStatus.SUCCEEDED.value),
-                ("communication.send", ExternalActionStatus.RECONCILIATION_REQUIRED.value),
-            ]
-            assert messages == [(message_id, MessageDirection.OUTBOUND.value)]
-            assert provider_messages == [(message_id, MessageDirection.OUTBOUND.value)]
-            assert first_plan_calls == [(operation_id, 1)]
-
-            page.locator("#clear-session").click()
-            _stop_server(server, server_thread)
-            server = None
-            server_thread = None
-            first.close()
-            first = None
-
-            evidence_database = SQLiteDatabase(database_path)
             try:
-                evidence = SQLiteSandboxCommunicationProvider(
-                    evidence_database,
-                    lambda _operation_id, _attempt: (_ for _ in ()).throw(
-                        AssertionError("evidence lookup must not execute a delivery plan")
-                    ),
-                ).verify_delivery(operation_id)
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{port}/sandbox/candidate")
+                page.locator("#token").fill("owner")
+                page.locator("#run-id").fill(run_id)
+
+                page.locator("#status").click()
+                expect(page.locator("#run-overview")).to_contain_text("application approval")
+                page.locator("#prompt").click()
+                expect(page.locator("#approve")).to_be_enabled()
+                page.locator("#approve").click()
+
+                page.locator("#status").click()
+                expect(page.locator("#run-overview")).to_contain_text("message approval")
+                page.locator("#prompt").click()
+                expect(page.locator("#action-title")).to_contain_text("message")
+                expect(page.locator("#approve")).to_be_enabled()
+                page.locator("#approve").click()
+
+                page.locator("#status").click()
+                expect(page.locator("#run-overview")).to_contain_text("message reconciliation")
+                expect(page.locator("#message-reconciliation-verified")).to_be_enabled()
+                expect(page.locator("#confirm-delivered")).to_be_disabled()
+
+                before_restart = _message_evidence(database_path)
+                intents, attempts, deliveries, operations, messages, provider_messages = before_restart
+                assert len(intents) == 1
+                assert len(attempts) == 1
+                operation_id, attempt_no, outcome = attempts[0]
+                assert attempt_no == 1
+                assert outcome == SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT.value
+                assert len(deliveries) == 1
+                delivery_operation_id, fingerprint, message_id, action, replays = deliveries[0]
+                assert delivery_operation_id == operation_id
+                assert action == "send"
+                assert replays == 0
+                assert operations == [
+                    ("application.submit", ExternalActionStatus.SUCCEEDED.value),
+                    ("communication.send", ExternalActionStatus.RECONCILIATION_REQUIRED.value),
+                ]
+                assert messages == [(message_id, MessageDirection.DRAFT.value)]
+                assert provider_messages == [(message_id, MessageDirection.OUTBOUND.value)]
+                assert first_plan_calls == [(operation_id, 1)]
+
+                page.locator("#clear-session").click()
+                _stop_server(server, server_thread)
+                server = None
+                server_thread = None
+                first.close()
+                first = None
+
+                evidence_database = SQLiteDatabase(database_path)
+                try:
+                    evidence = SQLiteSandboxCommunicationProvider(
+                        evidence_database,
+                        lambda _operation_id, _attempt: (_ for _ in ()).throw(
+                            AssertionError("evidence lookup must not execute a delivery plan")
+                        ),
+                    ).verify_delivery(operation_id)
+                finally:
+                    evidence_database.close()
+                assert evidence.state is DeliveryEvidenceState.PRESENT
+                assert evidence.message is not None
+                assert evidence.message.direction is MessageDirection.OUTBOUND
+                assert _message_evidence(database_path) == before_restart
+
+                second = build_runtime(forbidden_second_plan)
+                server = make_server("127.0.0.1", port, second, handler_class=QuietHandler)
+                server_thread = Thread(target=server.serve_forever, daemon=True)
+                server_thread.start()
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#token")).to_have_value("")
+                expect(page.locator("#run-id")).to_have_value("")
+                page.locator("#token").fill("owner")
+                page.locator("#run-id").fill(run_id)
+                page.locator("#status").click()
+                expect(page.locator("#run-overview")).to_contain_text("message reconciliation")
+                expect(page.locator("#message-reconciliation-verified")).to_be_enabled()
+                expect(page.locator("#confirm-delivered")).to_be_disabled()
+                assert _message_evidence(database_path) == before_restart
+                assert second_plan_calls == []
+
+                page.locator("#message-reconciliation-verified").check()
+                expect(page.locator("#confirm-delivered")).to_be_enabled()
+                page.locator("#confirm-delivered").click()
+                expect(page.locator("#message-reconciliation-state")).to_contain_text(
+                    "Reconciliation finished"
+                )
+                page.locator("#status").click()
+                expect(page.locator("#run-overview")).to_contain_text("complete")
+                page.locator("#clear-session").click()
             finally:
-                evidence_database.close()
-            assert evidence.state is DeliveryEvidenceState.PRESENT
-            assert evidence.message is not None
-            assert evidence.message.direction is MessageDirection.OUTBOUND
-            assert _message_evidence(database_path) == before_restart
-
-            second = build_runtime(forbidden_second_plan)
-            server = make_server("127.0.0.1", port, second, handler_class=QuietHandler)
-            server_thread = Thread(target=server.serve_forever, daemon=True)
-            server_thread.start()
-            page.reload(wait_until="domcontentloaded")
-            expect(page.locator("#token")).to_have_value("")
-            expect(page.locator("#run-id")).to_have_value("")
-            page.locator("#token").fill("owner")
-            page.locator("#run-id").fill(run_id)
-            page.locator("#status").click()
-            expect(page.locator("#run-overview")).to_contain_text("message reconciliation")
-            expect(page.locator("#message-reconciliation-verified")).to_be_enabled()
-            expect(page.locator("#confirm-delivered")).to_be_disabled()
-            assert _message_evidence(database_path) == before_restart
-            assert second_plan_calls == []
-
-            page.locator("#message-reconciliation-verified").check()
-            expect(page.locator("#confirm-delivered")).to_be_enabled()
-            page.locator("#confirm-delivered").click()
-            expect(page.locator("#message-reconciliation-state")).to_contain_text(
-                "Reconciliation finished"
-            )
-            page.locator("#status").click()
-            expect(page.locator("#run-overview")).to_contain_text("complete")
-            page.locator("#clear-session").click()
-            browser.close()
-            browser = None
+                browser.close()
+                browser = None
     finally:
-        if browser is not None:
-            browser.close()
         _stop_server(server, server_thread)
         if first is not None:
             first.close()
