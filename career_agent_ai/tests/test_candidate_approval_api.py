@@ -451,7 +451,6 @@ def test_invalid_collection_query_never_opens_storage(query, path):
     assert status == "400 Bad Request"
 
 
-@pytest.mark.parametrize("query", ["status=", "status=pending", "status=applied&status=offer"])
 @pytest.mark.parametrize("query", ["phase=application_reconciliation", "phase="])
 def test_recovery_collection_rejects_phase_filter_before_storage(query):
     assert request(
@@ -459,6 +458,7 @@ def test_recovery_collection_rejects_phase_filter_before_storage(query):
     )[0][0] == "400 Bad Request"
 
 
+@pytest.mark.parametrize("query", ["status=", "status=pending", "status=applied&status=offer"])
 def test_invalid_application_status_filter_never_opens_storage(query):
     assert request(app(object()), path="/v1/candidate/applications", query=query)[0][0] == "400 Bad Request"
 
