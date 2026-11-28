@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate mailbox terminal-persistence recovery is now covered through the actual
+Chromium candidate dashboard and two RuntimeCandidateApp instances over one durable
+SQLite file. The candidate explicitly approves the application and message draft; the
+sandbox mailbox commits one outbound delivery; an injected SQLite trigger rejects only
+the subsequent communication.send terminal success write. After runtime/browser restart,
+owner-authenticated status reads preserve the ambiguous operation and provider evidence
+without another attempt or replay. Version-bound candidate attestation reconciles the
+existing delivery, and the run completes with one attempt, one effect and zero replays.
+Next: prove duplicate candidate message approval across independent runtime instances
+while the first mailbox provider call is live, then exercise the timeout-after-effect
+variant through the sandbox communication outcome plan.
