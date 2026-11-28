@@ -1049,3 +1049,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+## Candidate mailbox timeout-after-effect recovery
+
+The Chromium acceptance test_candidate_message_timeout_after_effect_restart.py drives
+the authenticated candidate runtime through application and message approval. The
+SQLite sandbox mailbox commits one outbound delivery and returns TIMEOUT_AFTER_EFFECT.
+After runtime shutdown, a separate provider instance confirms the durable delivery;
+a second runtime and fresh browser session restore the version-bound reconciliation.
+The test requires one attempt, one delivery, zero replays, no second-runtime send-plan
+invocation, and a completed candidate run. This is local SQLite/loopback evidence only,
+not a real mailbox integration or a power-loss durability guarantee.
