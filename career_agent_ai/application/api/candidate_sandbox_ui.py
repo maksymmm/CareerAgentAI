@@ -43,6 +43,7 @@ _HTML = r"""<!doctype html>
   <nav aria-label="Candidate dashboard">
     <a href="#start-panel">Start run</a>
     <a href="#inspect-panel">Inspect runs</a>
+    <a href="#recovery-title">Recovery inbox</a>
     <a href="#decision-panel">Pending decision</a>
     <a href="#overview-title">Run overview</a>
     <a href="#applications-title">My applications</a>
