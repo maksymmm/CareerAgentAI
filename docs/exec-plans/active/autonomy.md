@@ -1599,5 +1599,12 @@ attestation. The existing POST resolver still fences the durable version before
 recording independently verified evidence. HTTP, projection, privacy, missing-storage,
 stale-version and Chromium reload regressions cover the boundary; no provider I/O or
 calendar mutation is added.
+Candidate interview recovery validation hardening: the authenticated GET/POST
+method contract is explicitly regression-tested, the browser fixture now implements
+the durable read-only intent projection, and supplementary-plane Unicode in employer
+labels is accepted while unpaired surrogate code points remain rejected. The CI
+workflow also runs an independent coverage CLI threshold after pytest, including
+when pytest fails, and a regression test locks that ordering and condition.
+
 Next: prove browser-reloaded interview reconciliation against an actual sandbox
 provider timeout-after-effect and restart, including one durable effect and no replay.

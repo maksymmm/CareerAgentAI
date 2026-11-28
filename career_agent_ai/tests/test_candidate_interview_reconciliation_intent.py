@@ -314,7 +314,7 @@ class _ReconciliationLoop:
             "pending": True,
             "action_kind": "reconcile_interview_response",
             "title": "Reconcile ambiguous interview/calendar response",
-            "employer": "Example GmbH",
+            "employer": "Example GmbH 🚀",
             "local_date": "2026-12-03",
             "local_start_time": "10:30:00",
             "timezone": "Europe/Berlin",
@@ -353,6 +353,7 @@ def test_browser_restores_interview_intent_after_reload_and_rejects_stale_versio
                 "Example GmbH", exact=False
             ).wait_for()
             first_intent = page.locator("#interview-reconciliation-intent").text_content()
+            assert "🚀" in first_intent
             assert "operation-internal-1" not in first_intent
             assert "event-internal-1" not in first_intent
 

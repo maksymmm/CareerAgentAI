@@ -1289,9 +1289,16 @@ _HTML = r"""<!doctype html>
         'schema_version', 'run_id', 'state_version', 'pending', 'action_kind',
         'title', 'employer', 'local_date', 'local_start_time', 'timezone', 'instruction',
       ];
-      const safeText = (item, maximum) => typeof item === 'string' &&
-        item.length > 0 && item === item.trim() &&
-        Array.from(item).length <= maximum && !/[\u0000-\u001f\u007f\uD800-\uDFFF]/.test(item);
+      const safeText = (item, maximum) => {
+        if (typeof item !== 'string' || item.length === 0 || item !== item.trim()) return false;
+        const characters = Array.from(item);
+        return characters.length <= maximum &&
+          !/[\u0000-\u001f\u007f]/.test(item) &&
+          !characters.some(character => {
+            const point = character.codePointAt(0);
+            return point >= 0xD800 && point <= 0xDFFF;
+          });
+      };
       return value && typeof value === 'object' && !Array.isArray(value) &&
         Object.keys(value).length === fields.length &&
         fields.every(field => Object.hasOwn(value, field)) &&
