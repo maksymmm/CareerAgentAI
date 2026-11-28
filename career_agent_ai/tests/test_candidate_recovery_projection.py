@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
@@ -179,7 +179,7 @@ def test_recovery_page_fails_closed_for_malformed_owned_action(tmp_path):
         database.close()
 
 
-def test_recovery_page_rejects_naive_timestamps_and_version_mismatch(tmp_path):
+def test_recovery_page_rejects_naive_timestamps(tmp_path):
     path = tmp_path / "malformed-snapshot.sqlite"
     database = SQLiteDatabase(str(path))
     SQLiteCareerLoopRepository(database)
@@ -189,6 +189,44 @@ def test_recovery_page_rejects_naive_timestamps_and_version_mismatch(tmp_path):
         owner="candidate-1",
         phase=CareerLoopPhase.MESSAGE_RECONCILIATION,
         updated_at=datetime(2026, 11, 28).isoformat(),
+    )
+    database.close()
+    database, projection = _projection(str(path))
+    try:
+        with pytest.raises(ValueError, match="Persisted candidate recovery snapshot"):
+            projection.list_recovery_page(user_id="candidate-1")
+    finally:
+        database.close()
+
+
+def test_recovery_page_rejects_payload_version_mismatch(tmp_path):
+    path = tmp_path / "version-mismatch.sqlite"
+    database = SQLiteDatabase(str(path))
+    SQLiteCareerLoopRepository(database)
+    payload = {
+        "run_id": "run-version",
+        "version": 8,
+        "phase": CareerLoopPhase.APPLICATION_RECONCILIATION.value,
+        "pending_human_action": {
+            "kind": HumanActionKind.RECONCILE_APPLICATION_SUBMISSION.value,
+            "title": "Reconcile provider outcome",
+            "details": {"operation_id": "run-version:operation"},
+        },
+    }
+    database.connection.execute(
+        """
+        INSERT INTO autonomous_career_loops (
+            run_id, owner_user_id, phase, payload_json, updated_at, version
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "run-version",
+            "candidate-1",
+            CareerLoopPhase.APPLICATION_RECONCILIATION.value,
+            json.dumps(payload),
+            "2026-11-28T19:00:00+00:00",
+            7,
+        ),
     )
     database.close()
     database, projection = _projection(str(path))
