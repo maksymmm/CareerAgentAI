@@ -63,6 +63,7 @@ def _seed_run(
             7,
         ),
     )
+    database.connection.commit()
 
 
 def _projection(database_path: str) -> tuple[SQLiteDatabase, SQLiteCandidateRunStatusProjection]:
@@ -229,6 +230,7 @@ def test_recovery_page_rejects_payload_version_mismatch(tmp_path, payload_versio
             7,
         ),
     )
+    database.connection.commit()
     database.close()
     database, projection = _projection(str(path))
     try:
