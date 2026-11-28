@@ -108,6 +108,7 @@ def test_browser_restart_discards_stale_decline_attestation_and_reconciles_timeo
 
     path = tmp_path / "candidate-decline-browser-timeout-restart.sqlite"
     _seed(path, _event())
+    operation_id = CandidateScheduleDeclineWSGIApp._operation_id(OWNER, EVENT_ID, 1)
     resolve_bearer = lambda token: {
         "owner-token": OWNER,
         "foreign-token": "candidate-2",
@@ -165,7 +166,10 @@ def test_browser_restart_discards_stale_decline_attestation_and_reconciles_timeo
             ).to_be_enabled()
 
             after_timeout = _durable_snapshot(str(path))
-            assert after_timeout[0] == ("declined", 2, None)
+            # A timeout occurs before the scheduling transition is committed:
+            # the provider effect is durable, while the source event and active
+            # operation pointer remain available for evidence reconciliation.
+            assert after_timeout[0] == ("proposed", 1, operation_id)
             assert after_timeout[1] == ("calendar.decline", "reconciliation_required")
             assert after_timeout[2] == [(1, "timeout_after_effect")]
             assert after_timeout[3] == ("decline", 0)
