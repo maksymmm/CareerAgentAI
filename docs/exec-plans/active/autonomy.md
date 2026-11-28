@@ -1590,3 +1590,17 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate application timeout-after-effect recovery: a Chromium acceptance now drives
+the authenticated candidate runtime through explicit application approval with a
+scripted SQLite submission outcome. The provider commits one ledger effect and returns
+TIMEOUT_AFTER_EFFECT. After runtime shutdown, a separate provider instance confirms
+PRESENT evidence; a second runtime and fresh browser session restore the owner-scoped,
+version-bound reconciliation. A foreign application submission ID is rejected without
+changing the durable operation, tracker, attempts or provider ledger. Fresh status and
+candidate attestation are required before the exact provider ID completes the
+application. Assertions require one attempt, one ledger effect, zero replays, and an
+APPLIED tracked application. ADR 0069 records the local sandbox contract; this is not
+a real ATS or power-loss durability claim.
+Next: audit application evidence verification under concurrent writer contention and
+add an owner-scoped operational recovery projection for ambiguous candidate actions.
