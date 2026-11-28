@@ -472,6 +472,77 @@ def test_collection_auth_method_and_backend_error_boundaries(path):
     assert request(app(object()), path=path)[1] == {"error": "internal_error"}
 
 
+def test_runtime_candidate_recovery_inbox_is_read_only_and_owner_scoped_after_restart(tmp_path):
+    from career_agent_ai.application.career.autonomous_loop_models import (
+        CareerLoopPhase,
+        HumanActionKind,
+    )
+    from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
+    from career_agent_ai.application.storage.sqlite_career_loop_repository import (
+        SQLiteCareerLoopRepository,
+    )
+    from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+
+    path = tmp_path / "candidate-recovery-runtime.sqlite"
+    database = SQLiteDatabase(str(path))
+    SQLiteCareerLoopRepository(database)
+    for run_id, owner, phase, kind in [
+        ("run-application", "candidate-1", CareerLoopPhase.APPLICATION_RECONCILIATION,
+         HumanActionKind.RECONCILE_APPLICATION_SUBMISSION),
+        ("run-message", "candidate-1", CareerLoopPhase.MESSAGE_RECONCILIATION,
+         HumanActionKind.RECONCILE_MESSAGE_DELIVERY),
+        ("run-foreign", "candidate-2", CareerLoopPhase.INTERVIEW_RECONCILIATION,
+         HumanActionKind.RECONCILE_INTERVIEW_RESPONSE),
+    ]:
+        payload = {
+            "run_id": run_id,
+            "version": 4,
+            "phase": phase.value,
+            "pending_human_action": {
+                "kind": kind.value,
+                "title": "Reconcile provider outcome",
+                "details": {"operation_id": run_id + ":operation"},
+            },
+        }
+        database.connection.execute(
+            """
+            INSERT INTO autonomous_career_loops (
+                run_id, owner_user_id, phase, payload_json, updated_at, version
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id, owner, phase.value, json.dumps(payload),
+                "2026-11-28T19:00:00+00:00", 4,
+            ),
+        )
+    database.close()
+    baseline = path.read_bytes()
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
+    )
+    (status, headers), body = request(
+        runtime, path="/v1/candidate/recovery-items", query="limit=1"
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body == {
+        "schema_version": 1,
+        "items": [{
+            "run_id": "run-application",
+            "state_version": 4,
+            "phase": "application_reconciliation",
+            "action_kind": "reconcile_application_submission",
+            "updated_at": "2026-11-28T19:00:00+00:00",
+        }],
+        "next_after": None,
+    }
+    runtime.close()
+    assert path.read_bytes() == baseline
+
+
 @pytest.mark.parametrize("cursor,second_id", [("a unicode й", "c"), ("😀" * 200, "😁")])
 def test_application_http_page_uses_read_only_owner_storage_after_restart(tmp_path, cursor, second_id):
     from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
