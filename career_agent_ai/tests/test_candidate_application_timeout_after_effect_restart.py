@@ -170,6 +170,9 @@ def test_candidate_browser_recovers_timeout_after_effect_application_submission_
                 )
                 expect(page.locator("#approve")).to_be_enabled()
                 page.locator("#approve").click()
+                expect(page.locator("#action-title")).to_contain_text(
+                    "Decision finished"
+                )
 
                 page.locator("#status").click()
                 expect(page.locator("#run-overview")).to_contain_text(
