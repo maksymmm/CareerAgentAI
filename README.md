@@ -1067,3 +1067,15 @@ provider evidence with explicit candidate attestation, and returns the same dura
 winner for an exact approval retry. The regression requires one attempt, one effect,
 zero replays, and the exact version-plus-one declined event. It does not claim
 separate-process or power-loss durability.
+
+
+Candidate interview-decline browser recovery now accepts a separately injected
+`calendar_outcome_plan` through `RuntimeCandidateApp`, without coupling it to the
+application-submission sandbox plan. The Chromium acceptance commits one SQLite
+sandbox decline and returns `TIMEOUT_AFTER_EFFECT`, records an attestation in the
+first browser, closes that browser and runtime, and restarts against the same
+database. The fresh browser must restore only the durable pending intent: its
+attestation is unchecked and reconciliation controls remain disabled until a new
+explicit attestation. Provider evidence then completes the decline without a second
+calendar attempt or replay. This is a no-network sandbox contract, not live calendar
+integration.
