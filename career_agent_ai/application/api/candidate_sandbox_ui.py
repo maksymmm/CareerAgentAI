@@ -1411,6 +1411,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid application reconciliation response.');
         }
         show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        clearRecoveryList();
         byId('provider-submission-id').value = '';
         invalidateApprovalPrompt('Reconciliation finished. Load the current approval prompt.');
         invalidateApplicationReconciliation('Reconciliation finished. Refresh run status.');
@@ -1452,6 +1453,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid message reconciliation response.');
         }
         show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        clearRecoveryList();
         invalidateApprovalPrompt('Reconciliation finished. Load the current approval prompt.');
         invalidateMessageReconciliation('Reconciliation finished. Refresh run status.');
       } catch (error) {
@@ -1497,6 +1499,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid interview reconciliation response.');
         }
         show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        clearRecoveryList();
         invalidateApprovalPrompt('Reconciliation finished. Load the current approval prompt.');
         invalidateInterviewReconciliation('Reconciliation finished. Refresh run status.');
       } catch (error) {
