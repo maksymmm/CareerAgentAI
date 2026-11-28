@@ -1014,6 +1014,7 @@ _HTML = r"""<!doctype html>
       }
     }
     function invalidateAllReconciliation(message) {
+      clearRecoveryList();
       invalidateApplicationReconciliation(message);
       invalidateMessageReconciliation(message);
       invalidateInterviewReconciliation(message);
@@ -1110,6 +1111,7 @@ _HTML = r"""<!doctype html>
     }));
     function invalidateInputContext() {
       clearOverview();
+      clearRecoveryList();
       selectedRunVersion = null;
       inputContextGeneration += 1;
       latestResultRequest += 1;
