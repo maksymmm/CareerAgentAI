@@ -165,6 +165,9 @@ def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_re
         return SandboxCalendarOutcome.SUCCESS
 
     second_runtime = _runtime(database_path, unexpected_replay)
+    recovered_status = second_runtime.get_candidate_run_status(run_id, user_id=OWNER)
+    assert recovered_status["phase"] == CareerLoopPhase.INTERVIEW_RECONCILIATION.value
+    assert recovered_status["state_version"] == observed_version
     evidence_database = SQLiteDatabase(str(database_path))
     try:
         evidence_provider = SQLiteSandboxCalendarProvider(
@@ -196,9 +199,6 @@ def test_browser_reloads_and_reconciles_calendar_timeout_after_effect_without_re
                 page.locator("#token").fill("valid")
                 page.locator("#run-id").fill(run_id)
                 page.locator("#status").click()
-                page.locator("#run-overview").get_by_text(
-                    "interview_reconciliation", exact=False
-                ).wait_for()
                 page.locator("#interview-reconciliation-state").get_by_text(
                     "Verify the calendar provider outcome outside this sandbox",
                     exact=False,
