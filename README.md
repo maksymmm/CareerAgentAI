@@ -1056,3 +1056,14 @@ service without passing through the candidate pointerless-intent projection. The
 regression injects a terminal ledger-write failure after one sandbox effect, advances
 the durable event version while preserving the visible target, and proves reconciliation
 remains pending without replaying the provider.
+
+
+Candidate interview decline now has an independent-runtime timeout-after-effect
+acceptance. Two authenticated candidate API instances share only the synthetic
+file-backed SQLite sandbox; a duplicate approval cannot invoke a second calendar
+provider plan. After one committed sandbox decline returns an ambiguous timeout,
+the second instance restores the owner-scoped pending intent, reconciles independent
+provider evidence with explicit candidate attestation, and returns the same durable
+winner for an exact approval retry. The regression requires one attempt, one effect,
+zero replays, and the exact version-plus-one declined event. It does not claim
+separate-process or power-loss durability.
