@@ -851,6 +851,14 @@ issues at `GET /v1/operational/issues`. `openapi_document()` publishes the match
 OpenAPI 3.1 contract. The operational endpoint is read-only and returns `no-store`
 responses.
 
+Application submission, mailbox delivery, and calendar-action evidence readers in the
+SQLite sandbox acquire a writer reservation before reading their durable ledgers. A
+concurrent provider transaction therefore produces a fail-closed busy/evidence error,
+never `ABSENT_CONFIRMED`; after commit, a fresh lookup observes the exact durable
+`PRESENT` or `ABSENT_CONFIRMED` result. Two-connection regressions hold each provider
+inside its outcome plan and cover both timeout-after-effect and interruption-before-effect
+recovery without duplicate effects. See ADR 0071.
+
 `build_operational_app_from_env()` is the supported operational-service composition
 root. It validates `RuntimeConfig`, requires a 32-to-4096-character ASCII token from
 `CAREER_AGENT_OPERATIONAL_BEARER_TOKEN`, opens the configured SQLite database, and

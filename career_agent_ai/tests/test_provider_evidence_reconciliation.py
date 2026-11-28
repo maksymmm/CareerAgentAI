@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
 
 import pytest
 
@@ -434,3 +434,66 @@ def test_concurrent_conflicting_claims_never_resolve_against_the_evidence(path):
     verifier = Stack(path, evidence=True)
     assert verifier.status() == REQUIRED and len(verifier.provider.ledger_entries()) == 1
     verifier.close()
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [OUTCOME.TIMEOUT_AFTER_EFFECT, OUTCOME.INTERRUPTED_BEFORE_EFFECT],
+)
+def test_evidence_lookup_during_inflight_writer_never_reports_false_absence(path, outcome):
+    reader = Stack(path, evidence=True)
+    reader.database.connection.execute("PRAGMA busy_timeout = 0")
+    entered = Event()
+    release = Event()
+    worker_results = []
+
+    def plan(_operation_id, _attempt):
+        entered.set()
+        if not release.wait(timeout=15):
+            raise AssertionError("writer outcome plan was not released")
+        return outcome
+
+    def submit():
+        writer = None
+        try:
+            writer = Stack(path, plan, evidence=True)
+            worker_results.append(writer.service.submit(OP, **_submit_kwargs()))
+        except BaseException as exc:
+            worker_results.append(exc)
+        finally:
+            if writer is not None:
+                writer.close()
+
+    thread = Thread(target=submit)
+    thread.start()
+    try:
+        assert entered.wait(timeout=10)
+        with pytest.raises(PreSubmissionError, match="busy"):
+            reader.provider.verify_submission(OP)
+    finally:
+        release.set()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    assert worker_results == [None]
+    assert reader.status() == REQUIRED
+
+    evidence = reader.provider.verify_submission(OP)
+    if outcome == OUTCOME.TIMEOUT_AFTER_EFFECT:
+        assert evidence.state == EvidenceState.PRESENT
+        reader.service.resolve_reconciliation(
+            OP, submitted=True, provider_submission_id=PID
+        )
+        expected_attempts = (outcome,)
+    else:
+        assert evidence.state == EvidenceState.ABSENT_CONFIRMED
+        reader.service.resolve_reconciliation(OP, submitted=False)
+        assert reader.status() == ExternalActionStatus.PREPARED
+        result = reader.service.submit(OP, **_submit_kwargs())
+        assert result["provider_submission_id"] == PID
+        expected_attempts = (outcome, OUTCOME.SUCCESS)
+
+    assert reader.status() == ExternalActionStatus.SUCCEEDED
+    assert reader.provider.attempts(OP) == expected_attempts
+    entries = reader.provider.ledger_entries()
+    assert len(entries) == 1 and entries[0].replays == 0
+    reader.close()

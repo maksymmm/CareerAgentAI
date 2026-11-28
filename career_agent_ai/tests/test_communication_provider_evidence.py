@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from threading import Event, Thread
 
 import pytest
 
@@ -170,3 +171,83 @@ def test_service_requires_a_verifiable_provider():
         CommunicationService(
             messages, provider, external, require_provider_evidence=True
         )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT,
+        SandboxCommunicationOutcome.INTERRUPTED_BEFORE_EFFECT,
+    ],
+)
+def test_delivery_evidence_lookup_during_inflight_writer_fails_closed(tmp_path, outcome):
+    path = str(tmp_path / "messages.db")
+    reader_database = SQLiteDatabase(path)
+    reader_service, reader_provider, reader_operations = _stack(reader_database, None)
+    message = _message()
+    reader_service.create_draft(message)
+    reader_database.connection.execute("PRAGMA busy_timeout = 0")
+    entered = Event()
+    release = Event()
+    worker_results = []
+    operation_id = "send:writer-contention"
+
+    def plan(_key, _attempt):
+        entered.set()
+        if not release.wait(timeout=15):
+            raise AssertionError("writer outcome plan was not released")
+        return outcome
+
+    def send():
+        writer_database = SQLiteDatabase(path)
+        try:
+            service, _provider, _operations = _stack(writer_database, plan)
+            worker_results.append(
+                service.send(operation_id, message.message_id, human_approved=True)
+            )
+        except BaseException as exc:
+            worker_results.append(exc)
+        finally:
+            writer_database.close()
+
+    thread = Thread(target=send)
+    thread.start()
+    try:
+        assert entered.wait(timeout=10)
+        with pytest.raises(PreDeliveryCommunicationError, match="busy"):
+            reader_provider.verify_delivery(operation_id)
+    finally:
+        release.set()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    assert worker_results == [None]
+    assert reader_operations.get(operation_id).status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+    evidence = reader_provider.verify_delivery(operation_id)
+    if outcome == SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT:
+        assert evidence.state == DeliveryEvidenceState.PRESENT
+        reader_service.resolve_reconciliation(operation_id, delivered=True)
+        expected_attempts = [outcome.value]
+    else:
+        assert evidence.state == DeliveryEvidenceState.ABSENT_CONFIRMED
+        reader_service.resolve_reconciliation(operation_id, delivered=False)
+        delivered = reader_service.send(
+            operation_id, message.message_id, human_approved=True
+        )
+        assert delivered is not None and delivered.direction == MessageDirection.OUTBOUND
+        expected_attempts = [outcome.value, SandboxCommunicationOutcome.SUCCESS.value]
+
+    assert reader_operations.get(operation_id).status == ExternalActionStatus.SUCCEEDED
+    assert reader_provider.read(message.message_id).direction == MessageDirection.OUTBOUND
+    attempts = reader_database.connection.execute(
+        "SELECT outcome FROM sandbox_communication_attempts "
+        "WHERE operation_id = ? ORDER BY attempt_no",
+        (operation_id,),
+    ).fetchall()
+    assert [row[0] for row in attempts] == expected_attempts
+    replays = reader_database.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    assert replays == (0,)
+    reader_database.close()
