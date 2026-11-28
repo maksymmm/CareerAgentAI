@@ -43,6 +43,7 @@ _HTML = r"""<!doctype html>
   <nav aria-label="Candidate dashboard">
     <a href="#start-panel">Start run</a>
     <a href="#inspect-panel">Inspect runs</a>
+    <a href="#recovery-title">Recovery inbox</a>
     <a href="#decision-panel">Pending decision</a>
     <a href="#overview-title">Run overview</a>
     <a href="#applications-title">My applications</a>
@@ -79,6 +80,12 @@ _HTML = r"""<!doctype html>
     <ul id="owned-runs" aria-label="My runs" aria-busy="false"></ul>
     <p id="list-state" role="status"></p>
     <button id="next-runs" type="button" disabled>Next page</button>
+    <h3 id="recovery-title" tabindex="-1">Recoveries requiring attention</h3>
+    <button id="list-recoveries" type="button">Load my recoveries</button>
+    <ul id="recovery-items" aria-label="My pending recoveries" aria-busy="false"></ul>
+    <p id="recovery-state" role="status"></p>
+    <button id="next-recoveries" type="button" disabled>Next recovery page</button>
+    <p class="muted">Read-only owner-scoped reconciliation snapshots. Selecting an item only opens its run; it never retries a provider action.</p>
     <label>Durable run ID <input id="run-id" required></label>
     <div class="actions">
       <button id="status" type="button">Refresh status</button>
@@ -205,6 +212,8 @@ _HTML = r"""<!doctype html>
     let inputContextGeneration = 0;
     let listGeneration = 0;
     let nextRunCursor = null;
+    let recoveryListGeneration = 0;
+    let nextRecoveryCursor = null;
     let selectedRunVersion = null;
     const byId = (id) => document.getElementById(id);
     const pageSummary = (count, singular, plural, hasMore, instruction = '') =>
@@ -652,6 +661,91 @@ _HTML = r"""<!doctype html>
       byId('list-state').textContent = '';
       byId('next-runs').disabled = true;
     }
+    function clearRecoveryList() {
+      recoveryListGeneration += 1;
+      nextRecoveryCursor = null;
+      byId('list-recoveries').disabled = false;
+      byId('recovery-items').setAttribute('aria-busy', 'false');
+      byId('recovery-items').replaceChildren();
+      byId('recovery-state').textContent = '';
+      byId('next-recoveries').disabled = true;
+    }
+    const recoveryKinds = {
+      application_reconciliation: 'reconcile_application_submission',
+      message_reconciliation: 'reconcile_message_delivery',
+      interview_reconciliation: 'reconcile_interview_response',
+    };
+    async function loadRecoveryList(after = null) {
+      clearRecoveryList();
+      const generation = recoveryListGeneration;
+      byId('list-recoveries').disabled = true;
+      byId('recovery-items').setAttribute('aria-busy', 'true');
+      byId('recovery-state').textContent = 'Loading…';
+      try {
+        const page = await call('/v1/candidate/recovery-items?limit=25' +
+          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          'Recovery inbox request failed.', true);
+        if (generation !== recoveryListGeneration) return;
+        const validId = value => typeof value === 'string' &&
+          /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
+        const exactItem = item => item && typeof item === 'object' && !Array.isArray(item) &&
+          Object.keys(item).length === 5 &&
+          ['run_id', 'state_version', 'phase', 'action_kind', 'updated_at'].every(key =>
+            Object.hasOwn(item, key)) &&
+          validId(item.run_id) && Number.isSafeInteger(item.state_version) &&
+          item.state_version >= 1 && Object.hasOwn(recoveryKinds, item.phase) &&
+          item.action_kind === recoveryKinds[item.phase] &&
+          typeof item.updated_at === 'string' && Number.isFinite(Date.parse(item.updated_at)) &&
+          /(?:Z|[+-]\d{2}:\d{2})$/.test(item.updated_at);
+        if (!page || typeof page !== 'object' || Array.isArray(page) ||
+            Object.keys(page).length !== 3 || page.schema_version !== 1 ||
+            !Array.isArray(page.items) || page.items.length > 25 ||
+            !(page.next_after === null || validId(page.next_after)) ||
+            !page.items.every(exactItem) ||
+            !page.items.every((item, index) => item.run_id >
+              (index ? page.items[index - 1].run_id : (after || ''))) ||
+            (page.next_after !== null &&
+              (!page.items.length || page.next_after !== page.items.at(-1).run_id))) {
+          throw new Error('Invalid recovery page.');
+        }
+        for (const item of page.items) {
+          const row = document.createElement('li');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = item.run_id + ' — ' + item.action_kind.replaceAll('_', ' ') +
+            ' (version ' + item.state_version + ') — ' + item.updated_at;
+          button.addEventListener('click', () => {
+            if (generation !== recoveryListGeneration) return;
+            latestStartRequest += 1;
+            selectRun(item.run_id, item.state_version);
+            byId('result').textContent =
+              'Recovery selected. Refresh run status before recording provider evidence.';
+          });
+          row.append(button);
+          byId('recovery-items').append(row);
+        }
+        nextRecoveryCursor = page.next_after;
+        byId('next-recoveries').disabled = nextRecoveryCursor === null;
+        byId('recovery-state').textContent = pageSummary(
+          page.items.length, 'recovery', 'recoveries', nextRecoveryCursor !== null,
+          'Select an item to inspect its run.');
+      } catch (error) {
+        if (generation === recoveryListGeneration) {
+          byId('recovery-items').replaceChildren();
+          nextRecoveryCursor = after;
+          byId('next-recoveries').disabled = after === null;
+          byId('recovery-state').textContent = after === null
+            ? 'Load my recoveries to retry.'
+            : 'Next recovery page failed. Retry Next recovery page.';
+        }
+        throw error;
+      } finally {
+        if (generation === recoveryListGeneration) {
+          byId('list-recoveries').disabled = false;
+          byId('recovery-items').setAttribute('aria-busy', 'false');
+        }
+      }
+    }
     const runPhases = ['search', 'decision', 'resume', 'application_prepare', 'application_approval',
       'application_submit', 'application_reconciliation', 'message_prepare', 'message_approval',
       'message_send', 'message_reconciliation', 'track', 'interview_coordination',
@@ -820,8 +914,14 @@ _HTML = r"""<!doctype html>
     byId('next-runs').addEventListener('click', () => guarded(() => {
       if (nextRunCursor !== null) return loadRunList(nextRunCursor);
     }, true));
+    byId('list-recoveries').addEventListener(
+      'click', () => guarded(() => loadRecoveryList(), true));
+    byId('next-recoveries').addEventListener('click', () => guarded(() => {
+      if (nextRecoveryCursor !== null) return loadRecoveryList(nextRecoveryCursor);
+    }, true));
     byId('run-phase').addEventListener('change', clearRunList);
     byId('token').addEventListener('input', clearRunList);
+    byId('token').addEventListener('input', clearRecoveryList);
     function invalidateApprovalPrompt(message = 'Load the current approval prompt.') {
       approvalPromptGeneration += 1;
       approvalPrompt = null;
@@ -915,6 +1015,7 @@ _HTML = r"""<!doctype html>
       }
     }
     function invalidateAllReconciliation(message) {
+      clearRecoveryList();
       invalidateApplicationReconciliation(message);
       invalidateMessageReconciliation(message);
       invalidateInterviewReconciliation(message);
@@ -1011,6 +1112,7 @@ _HTML = r"""<!doctype html>
     }));
     function invalidateInputContext() {
       clearOverview();
+      clearRecoveryList();
       selectedRunVersion = null;
       inputContextGeneration += 1;
       latestResultRequest += 1;
@@ -1028,7 +1130,7 @@ _HTML = r"""<!doctype html>
     }
     byId('clear-session').addEventListener('click', () => {
       for (const id of ['token', 'profile', 'keyword', 'location', 'run-id', 'start-run-id', 'run-phase', 'application-status', 'event-status']) byId(id).value = '';
-      clearEvents(); clearApplications(); clearRunList(); invalidateInputContext();
+      clearEvents(); clearApplications(); clearRunList(); clearRecoveryList(); invalidateInputContext();
       byId('result').textContent = 'Session cleared from this tab. Enter credentials again to continue.';
     });
     byId('status').addEventListener('click', () => guarded(async () => {
@@ -1309,6 +1411,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid application reconciliation response.');
         }
         show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        clearRecoveryList();
         byId('provider-submission-id').value = '';
         invalidateApprovalPrompt('Reconciliation finished. Load the current approval prompt.');
         invalidateApplicationReconciliation('Reconciliation finished. Refresh run status.');
@@ -1350,6 +1453,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid message reconciliation response.');
         }
         show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        clearRecoveryList();
         invalidateApprovalPrompt('Reconciliation finished. Load the current approval prompt.');
         invalidateMessageReconciliation('Reconciliation finished. Refresh run status.');
       } catch (error) {
@@ -1395,6 +1499,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid interview reconciliation response.');
         }
         show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        clearRecoveryList();
         invalidateApprovalPrompt('Reconciliation finished. Load the current approval prompt.');
         invalidateInterviewReconciliation('Reconciliation finished. Refresh run status.');
       } catch (error) {

@@ -397,6 +397,26 @@ def test_run_collection_binds_authenticated_owner_and_query():
     assert body == {"schema_version": 1, "items": [], "next_after": None}
 
 
+def test_recovery_collection_binds_authenticated_owner_and_keyset_cursor():
+    class Collection:
+        def list_recovery_items(self, **kwargs):
+            assert kwargs == {
+                "user_id": "candidate-1",
+                "limit": 2,
+                "after": "run-1",
+            }
+            return {"schema_version": 1, "items": [], "next_after": None}
+
+    (status, headers), body = request(
+        app(Collection()),
+        path="/v1/candidate/recovery-items",
+        query="limit=2&after=run-1",
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body == {"schema_version": 1, "items": [], "next_after": None}
+
+
 def test_application_collection_binds_validated_status_filter():
     from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 
@@ -416,11 +436,26 @@ def test_application_collection_binds_validated_status_filter():
     assert body == {"schema_version": 1, "items": [], "next_after": None}
 
 
-@pytest.mark.parametrize("path", ["/v1/candidate/run-statuses", "/v1/candidate/applications"])
-@pytest.mark.parametrize("query", ["limit=0", "limit=101", "limit=true", "limit=2&limit=3", "owner=foreign", "after=", "limit=", "limit=2&after=a&other=b", "after=%20padded", "after=" + "a" * 201])
+@pytest.mark.parametrize("path", [
+    "/v1/candidate/run-statuses",
+    "/v1/candidate/applications",
+    "/v1/candidate/recovery-items",
+])
+@pytest.mark.parametrize("query", [
+    "limit=0", "limit=101", "limit=true", "limit=2&limit=3", "owner=foreign",
+    "after=", "limit=", "limit=2&after=a&other=b", "after=%20padded",
+    "after=" + "a" * 201,
+])
 def test_invalid_collection_query_never_opens_storage(query, path):
     (status, _), _ = request(app(object()), path=path, query=query)
     assert status == "400 Bad Request"
+
+
+@pytest.mark.parametrize("query", ["phase=application_reconciliation", "phase="])
+def test_recovery_collection_rejects_phase_filter_before_storage(query):
+    assert request(
+        app(object()), path="/v1/candidate/recovery-items", query=query
+    )[0][0] == "400 Bad Request"
 
 
 @pytest.mark.parametrize("query", ["status=", "status=pending", "status=applied&status=offer"])
@@ -433,11 +468,87 @@ def test_invalid_run_phase_filter_never_opens_storage(query):
     assert request(app(object()), path="/v1/candidate/run-statuses", query=query)[0][0] == "400 Bad Request"
 
 
-@pytest.mark.parametrize("path", ["/v1/candidate/run-statuses", "/v1/candidate/applications"])
+@pytest.mark.parametrize("path", [
+    "/v1/candidate/run-statuses",
+    "/v1/candidate/applications",
+    "/v1/candidate/recovery-items",
+])
 def test_collection_auth_method_and_backend_error_boundaries(path):
     assert request(app(object()), path=path, token=None)[0][0] == "401 Unauthorized"
     assert request(app(object()), path=path, method="POST")[0][0] == "405 Method Not Allowed"
     assert request(app(object()), path=path)[1] == {"error": "internal_error"}
+
+
+def test_runtime_candidate_recovery_inbox_is_read_only_and_owner_scoped_after_restart(tmp_path):
+    from career_agent_ai.application.career.autonomous_loop_models import (
+        CareerLoopPhase,
+        HumanActionKind,
+    )
+    from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
+    from career_agent_ai.application.storage.sqlite_career_loop_repository import (
+        SQLiteCareerLoopRepository,
+    )
+    from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+
+    path = tmp_path / "candidate-recovery-runtime.sqlite"
+    database = SQLiteDatabase(str(path))
+    SQLiteCareerLoopRepository(database)
+    for run_id, owner, phase, kind in [
+        ("run-application", "candidate-1", CareerLoopPhase.APPLICATION_RECONCILIATION,
+         HumanActionKind.RECONCILE_APPLICATION_SUBMISSION),
+        ("run-message", "candidate-1", CareerLoopPhase.MESSAGE_RECONCILIATION,
+         HumanActionKind.RECONCILE_MESSAGE_DELIVERY),
+        ("run-foreign", "candidate-2", CareerLoopPhase.INTERVIEW_RECONCILIATION,
+         HumanActionKind.RECONCILE_INTERVIEW_RESPONSE),
+    ]:
+        payload = {
+            "run_id": run_id,
+            "version": 4,
+            "phase": phase.value,
+            "pending_human_action": {
+                "kind": kind.value,
+                "title": "Reconcile provider outcome",
+                "details": {"operation_id": run_id + ":operation"},
+            },
+        }
+        database.connection.execute(
+            """
+            INSERT INTO autonomous_career_loops (
+                run_id, owner_user_id, phase, payload_json, updated_at, version
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id, owner, phase.value, json.dumps(payload),
+                "2026-11-28T19:00:00+00:00", 4,
+            ),
+        )
+    database.connection.commit()
+    database.close()
+    baseline = path.read_bytes()
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
+    )
+    (status, headers), body = request(
+        runtime, path="/v1/candidate/recovery-items", query="limit=1"
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body == {
+        "schema_version": 1,
+        "items": [{
+            "run_id": "run-application",
+            "state_version": 4,
+            "phase": "application_reconciliation",
+            "action_kind": "reconcile_application_submission",
+            "updated_at": "2026-11-28T19:00:00+00:00",
+        }],
+        "next_after": "run-application",
+    }
+    runtime.close()
+    assert path.read_bytes() == baseline
 
 
 @pytest.mark.parametrize("cursor,second_id", [("a unicode й", "c"), ("😀" * 200, "😁")])
@@ -1849,6 +1960,66 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
     })]
 
 
+def test_candidate_sandbox_browser_opens_owned_recovery_without_provider_action():
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+    class RecoveryLoop(Loop):
+        def list_recovery_items(self, **kwargs):
+            assert kwargs == {
+                "user_id": "candidate-1", "limit": 25, "after": None,
+            }
+            return {
+                "schema_version": 1,
+                "items": [{
+                    "run_id": "run-reconcile-1",
+                    "state_version": 9,
+                    "phase": "application_reconciliation",
+                    "action_kind": "reconcile_application_submission",
+                    "updated_at": "2026-11-28T19:00:00+00:00",
+                }],
+                "next_after": None,
+            }
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server(
+        "127.0.0.1", 0, app(RecoveryLoop()), handler_class=QuietHandler
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            requests = []
+            page.on("request", lambda item: requests.append((item.method, item.url)))
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("valid")
+            with page.expect_request("**/v1/candidate/recovery-items?*") as request_info:
+                page.locator("#list-recoveries").click()
+            assert request_info.value.method == "GET"
+            page.wait_for_function(
+                "document.getElementById('recovery-state').textContent.includes('1 recovery on this page')"
+            )
+            page.locator("#recovery-items button").click()
+            assert page.locator("#run-id").input_value() == "run-reconcile-1"
+            assert "Refresh run status before recording provider evidence." in (
+                page.locator("#result").text_content()
+            )
+            assert all(
+                method == "GET"
+                for method, url in requests
+                if "/v1/candidate/" in url
+            )
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
 def test_candidate_sandbox_ui_is_public_static_and_hardened():
     (status, headers), body = raw_request(app(Loop()))
     html = body.decode("utf-8")
@@ -1871,6 +2042,8 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert "guarded(loadApplicationHistory, true)" in html
     assert "guarded(() => loadApplications(), true)" in html
     assert "guarded(() => loadRunList(), true)" in html
+    assert "guarded(() => loadRecoveryList(), true)" in html
+    assert "/v1/candidate/recovery-items?limit=25" in html
     for safe_error in (
         "Event detail request failed.",
         "Schedule events request failed.",
@@ -1878,6 +2051,7 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
         "Application history request failed.",
         "Applications request failed.",
         "Run statuses request failed.",
+        "Recovery inbox request failed.",
     ):
         assert f"'{safe_error}', true" in html
     assert "resultRequest === latestResultRequest" in html
@@ -2258,6 +2432,23 @@ def test_openapi_publishes_public_candidate_sandbox_route():
         "text/html": {"schema": {"type": "string"}}
     }
     assert "405" in operation["responses"]
+
+
+def test_recovery_collection_openapi_is_owner_scoped_bounded_and_minimal():
+    route = "/v1/candidate/recovery-items"
+    operation = candidate_approval_openapi_document()["paths"][route]["get"]
+    assert operation["security"] == [{"bearerAuth": []}]
+    assert {item["name"] for item in operation["parameters"]} == {"limit", "after"}
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert schema["additionalProperties"] is False
+    item_schema = schema["properties"]["items"]["items"]
+    assert item_schema["additionalProperties"] is False
+    assert item_schema["required"] == [
+        "run_id", "state_version", "phase", "action_kind", "updated_at"
+    ]
+    assert "operation_id" not in item_schema["properties"]
+    assert "provider_submission_id" not in item_schema["properties"]
+    assert "details" not in item_schema["properties"]
 
 
 def test_authentication_happens_before_durable_prompt_access():
