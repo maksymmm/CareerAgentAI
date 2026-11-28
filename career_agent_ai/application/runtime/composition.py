@@ -323,6 +323,18 @@ class _RequestCandidateLoop:
         finally:
             database.close()
 
+    def get_candidate_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Read the minimal pending interview intent without opening writable storage."""
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            return SQLiteCandidateRunStatusProjection(
+                database
+            ).get_interview_reconciliation_intent(run_id, user_id=user_id)
+        finally:
+            database.close()
+
     def get_candidate_approval_prompt(self, run_id: str, *, user_id: str):
         """Load one owner-scoped prompt using request-thread storage."""
         database = SQLiteDatabase(self._database_path)

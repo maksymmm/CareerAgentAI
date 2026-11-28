@@ -1041,3 +1041,22 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate interview reconciliation intent recovery
+
+The authenticated read-only endpoint
+GET /v1/candidate/runs/{run_id}/interview-reconciliation restores the minimal pending
+calendar-reconciliation context after a browser reload. It checks the durable owner
+column before decoding the run payload, uses an existing SQLite database through a
+read-only connection, and returns only the action title, employer, local date/time,
+timezone, instruction, and exact state version. Internal operation IDs, scheduling
+event IDs, provider IDs, and private loop payload are not exposed.
+
+The candidate dashboard fetches this intent after the status snapshot and enables
+reconciliation only when both responses identify the same run and exact state version.
+A stale or malformed intent fails closed. The existing POST reconciliation endpoint
+still compares the candidate-observed version with the durable state before recording
+independently verified provider evidence; a concurrent advance therefore remains a
+conflict, not permission to reconcile an older action. This discovery path performs
+no provider call, retry, calendar mutation, or writable database initialization.

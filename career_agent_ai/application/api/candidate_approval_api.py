@@ -46,6 +46,9 @@ class CandidateApprovalLoop(Protocol):
     ): ...
     def get_candidate_approval_prompt(self, run_id: str, *, user_id: str): ...
     def get_candidate_run_status(self, run_id: str, *, user_id: str) -> dict[str, Any]: ...
+    def get_candidate_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]: ...
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]: ...
 
@@ -391,10 +394,22 @@ class CandidateApprovalWSGIApp:
                     {"run_id": result.run_id, "phase": result.phase.value},
                 )
             if parts[4] == "interview-reconciliation":
+                if method == "GET":
+                    if str(environ.get("QUERY_STRING", "")) != "":
+                        return self._respond(
+                            start_response, "400 Bad Request",
+                            {"error": "invalid_request"},
+                        )
+                    return self._respond(
+                        start_response, "200 OK",
+                        self._loop.get_candidate_interview_reconciliation_intent(
+                            run_id, user_id=user_id
+                        ),
+                    )
                 if method != "POST":
                     return self._respond(
                         start_response, "405 Method Not Allowed",
-                        {"error": "method_not_allowed"}, [("Allow", "POST")],
+                        {"error": "method_not_allowed"}, [("Allow", "GET, POST")],
                     )
                 media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
                 if media_type.strip().casefold() != "application/json":
@@ -815,6 +830,43 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
             "delivered": {"type": "boolean"},
         },
         "additionalProperties": False,
+    }
+    interview_reconciliation_intent_schema = {
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["schema_version", "run_id", "state_version", "pending"],
+                "properties": {
+                    "schema_version": {"type": "integer", "const": 1},
+                    "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "state_version": {"type": "integer", "minimum": 0, "maximum": MAX_SQLITE_STATE_VERSION},
+                    "pending": {"type": "boolean", "const": False},
+                },
+                "additionalProperties": False,
+            },
+            {
+                "type": "object",
+                "required": [
+                    "schema_version", "run_id", "state_version", "pending",
+                    "action_kind", "title", "employer", "local_date",
+                    "local_start_time", "timezone", "instruction",
+                ],
+                "properties": {
+                    "schema_version": {"type": "integer", "const": 1},
+                    "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "state_version": {"type": "integer", "minimum": 0, "maximum": MAX_SQLITE_STATE_VERSION},
+                    "pending": {"type": "boolean", "const": True},
+                    "action_kind": {"type": "string", "const": "reconcile_interview_response"},
+                    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "employer": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "local_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                    "local_start_time": {"type": "string", "maxLength": 15},
+                    "timezone": {"type": "string", "minLength": 1, "maxLength": 100},
+                    "instruction": {"type": "string", "minLength": 1, "maxLength": 1000},
+                },
+                "additionalProperties": False,
+            },
+        ]
     }
     interview_reconciliation_schema = {
         "type": "object",
@@ -1282,6 +1334,18 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "schema": {"type": "string", "minLength": 1, "maxLength": 200,
                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]*$"},
                 }],
+                "get": {
+                    "operationId": "getCandidateInterviewReconciliationIntent",
+                    "security": [{"bearerAuth": []}],
+                    "responses": {
+                        "200": {
+                            "description": "Minimal owner-scoped pending interview reconciliation intent",
+                            "content": content(interview_reconciliation_intent_schema),
+                        },
+                        **common_responses,
+                        "405": {"description": "Only GET and POST are allowed", "content": content(error_schema)},
+                    },
+                },
                 "post": {
                     "operationId": "resolveCandidateInterviewReconciliation",
                     "security": [{"bearerAuth": []}],

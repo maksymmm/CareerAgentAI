@@ -242,17 +242,17 @@ def test_interview_reconciliation_rejects_ambiguous_or_identity_bearing_body(bod
     assert not hasattr(loop, "interview_reconciliation_call")
 
 
-def test_interview_reconciliation_openapi_is_strict_and_post_only():
+def test_interview_reconciliation_openapi_is_strict_and_get_post_methods_are_explicit():
     route = "/v1/candidate/runs/{run_id}/interview-reconciliation"
     operation = candidate_approval_openapi_document()["paths"][route]["post"]
     schema = operation["requestBody"]["content"]["application/json"]["schema"]
     assert schema["additionalProperties"] is False
     assert schema["allOf"][0]["then"]["required"] == ["provider_event_id"]
     assert operation["responses"]["409"]["content"]["application/json"]["schema"]["properties"]["error"]["const"] == "approval_conflict"
-    (status, headers), _ = request(app(Loop()), method="GET",
+    (status, headers), _ = request(app(Loop()), method="DELETE",
         path="/v1/candidate/runs/run-1/interview-reconciliation")
     assert status == "405 Method Not Allowed"
-    assert ("Allow", "POST") in headers
+    assert ("Allow", "GET, POST") in headers
 
 
 def test_runtime_candidate_app_delegates_application_reconciliation(monkeypatch, tmp_path):
@@ -1794,6 +1794,22 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
                     "phase": "interview_reconciliation", "waiting_for_human": True,
                     "terminal": False}
 
+        def get_candidate_interview_reconciliation_intent(self, run_id, *, user_id):
+            assert (run_id, user_id) == ("run-1", "candidate-1")
+            return {
+                "schema_version": 1,
+                "run_id": run_id,
+                "state_version": self.status_version,
+                "pending": True,
+                "action_kind": "reconcile_interview_response",
+                "title": "Reconcile ambiguous interview/calendar response",
+                "employer": "Example GmbH 🚀",
+                "local_date": "2026-12-03",
+                "local_start_time": "10:30:00",
+                "timezone": "Europe/Berlin",
+                "instruction": "Verify whether the approved interview response reached the calendar.",
+            }
+
         def resolve_interview_reconciliation(self, run_id, **kwargs):
             self.resolutions.append((run_id, kwargs))
             return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
@@ -1817,6 +1833,7 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
             page.locator("#interview-reconciliation-state").get_by_text(
                 "Verify the calendar provider outcome outside this sandbox", exact=False
             ).wait_for()
+            assert "🚀" in page.locator("#interview-reconciliation-intent").text_content()
             page.locator("#provider-event-id").fill("version-23-evidence")
             loop.status_version = 29
             page.locator("#status").click()

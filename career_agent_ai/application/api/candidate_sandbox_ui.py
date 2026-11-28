@@ -121,6 +121,7 @@ _HTML = r"""<!doctype html>
   <fieldset id="interview-reconciliation-panel" tabindex="-1" aria-busy="false">
     <legend>Interview calendar reconciliation</legend>
     <p id="interview-reconciliation-state" role="status">Refresh a run in interview reconciliation before recording independently verified calendar evidence.</p>
+    <pre id="interview-reconciliation-intent" aria-label="Pending interview reconciliation details">No pending intent loaded.</pre>
     <label>Provider event ID
       <input id="provider-event-id" autocomplete="off" maxlength="1000" disabled>
     </label>
@@ -877,17 +878,24 @@ _HTML = r"""<!doctype html>
       interviewReconciliationAvailable = false;
       interviewReconciliationVersion = null;
       byId('interview-reconciliation-state').textContent = message;
+      byId('interview-reconciliation-intent').textContent = 'No pending intent loaded.';
       byId('provider-event-id').value = '';
       byId('provider-event-id').disabled = true;
       setReconciliationAttestation('interview-reconciliation-verified', false);
       byId('confirm-calendar-completed').disabled = true; byId('confirm-calendar-not-completed').disabled = true;
     }
-    function enableInterviewReconciliation(version) {
+    function enableInterviewReconciliation(version, intent) {
       if (interviewReconciliationVersion !== version) byId('provider-event-id').value = '';
       interviewReconciliationAvailable = true;
       interviewReconciliationVersion = version;
       byId('interview-reconciliation-state').textContent =
         'Verify the calendar provider outcome outside this sandbox, then record one result for the displayed version.';
+      byId('interview-reconciliation-intent').textContent = [
+        intent.title,
+        intent.employer,
+        intent.local_date + ' ' + intent.local_start_time + ' (' + intent.timezone + ')',
+        intent.instruction,
+      ].join('\n');
       byId('provider-event-id').disabled = false;
       setReconciliationAttestation('interview-reconciliation-verified', true);
       byId('confirm-calendar-completed').disabled = true;
@@ -1069,7 +1077,16 @@ _HTML = r"""<!doctype html>
           invalidateMessageReconciliation();
         }
         if (snapshot.phase === 'interview_reconciliation' && snapshot.waiting_for_human) {
-          enableInterviewReconciliation(snapshot.state_version);
+          const intent = await call(
+            runPath('/interview-reconciliation'), {},
+            'Interview reconciliation intent request failed.', true);
+          if (statusContextGeneration !== inputContextGeneration ||
+              runId !== byId('run-id').value) return;
+          if (!validInterviewReconciliationIntent(intent, runId, snapshot.state_version)) {
+            throw new Error(
+              'Pending interview reconciliation intent is stale or malformed. Refresh run status.');
+          }
+          enableInterviewReconciliation(snapshot.state_version, intent);
         } else {
           invalidateInterviewReconciliation();
         }
@@ -1267,6 +1284,31 @@ _HTML = r"""<!doctype html>
       try { encodeURIComponent(value); } catch (error) { return false; }
       return true;
     };
+    function validInterviewReconciliationIntent(value, runId, version) {
+      const fields = [
+        'schema_version', 'run_id', 'state_version', 'pending', 'action_kind',
+        'title', 'employer', 'local_date', 'local_start_time', 'timezone', 'instruction',
+      ];
+      const safeText = (item, maximum) => {
+        if (typeof item !== 'string' || item.length === 0 || item !== item.trim()) return false;
+        const characters = Array.from(item);
+        return characters.length <= maximum &&
+          !/[\u0000-\u001f\u007f]/.test(item) &&
+          !characters.some(character => {
+            const point = character.codePointAt(0);
+            return point >= 0xD800 && point <= 0xDFFF;
+          });
+      };
+      return value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).length === fields.length &&
+        fields.every(field => Object.hasOwn(value, field)) &&
+        value.schema_version === 1 && value.run_id === runId &&
+        value.state_version === version && Number.isSafeInteger(value.state_version) &&
+        value.pending === true && value.action_kind === 'reconcile_interview_response' &&
+        safeText(value.title, 200) && safeText(value.employer, 500) &&
+        calendarDate(value.local_date) && localTime(value.local_start_time) &&
+        timezoneName(value.timezone) && safeText(value.instruction, 1000);
+    }
     const reconciliationResultPhases = {
       application: new Set(['message_prepare', 'message_approval', 'message_send',
         'message_reconciliation', 'track', 'interview_coordination', 'interview_approval', 'interview_accept',
