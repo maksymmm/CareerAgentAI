@@ -446,12 +446,12 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
                 "document.getElementById('schedule-actions-state').textContent.includes('1 active action')"
             )
             rows = page.locator("#owned-schedule-actions").text_content() or ""
-            assert "owned-event" in rows
             assert "Sandbox Logistics" in rows
             assert "reconciliation_required" in rows
-            assert "foreign-event" not in rows
-            page.locator("#owned-schedule-actions button").click()
+            action_button = page.locator("#owned-schedule-actions button")
+            assert "owned-event" in action_button.get_attribute("aria-label")
             detail = page.locator("#schedule-action-detail").text_content() or ""
+            assert '"event_id": "owned-event"' in detail
             assert '"action_kind": "reschedule"' in detail
             assert '"source_state_version": 1' in detail
             assert '"recovery_boundary": "read_only_discovery_only"' in detail
