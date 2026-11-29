@@ -174,6 +174,42 @@ class CommunicationService:
             raise ValueError("Operation does not match the requested message send.")
         return self._external_actions.reopen_failed(operation_id)
 
+    def reopen_failed_reply(
+        self,
+        operation_id: str,
+        parent_message_id: str,
+        message_id: str,
+    ) -> ExternalActionOperation:
+        """Reopen a failed reply only after authoritative absence evidence."""
+        parent = self._require_message(parent_message_id)
+        reply = self._require_message(message_id)
+        if reply.direction != MessageDirection.DRAFT:
+            raise ValueError("A failed reply can only retry a persisted draft.")
+        if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
+            raise ValueError("Reply identifiers do not match the persisted parent.")
+
+        operation = self._external_actions.get(operation_id)
+        if operation is None:
+            raise KeyError(f"Unknown communication operation: {operation_id!r}")
+        expected_payload = {
+            "message_id": reply.message_id,
+            "parent_message_id": parent.message_id,
+        }
+        if (
+            operation.action_type != "communication.reply"
+            or dict(operation.payload) != expected_payload
+        ):
+            raise ValueError("Operation does not match the requested message reply.")
+        if operation.status != ExternalActionStatus.FAILED:
+            raise ValueError("Only a definite failed reply can be reopened.")
+        if self._verifier is None:
+            raise CommunicationReconciliationEvidenceError(
+                "Provider evidence verification is required before retrying a failed reply."
+            )
+
+        self._verify_provider_evidence(operation_id, reply, delivered=False)
+        return self._external_actions.reopen_failed(operation_id)
+
     def resolve_reconciliation(
         self,
         operation_id: str,

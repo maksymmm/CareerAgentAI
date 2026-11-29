@@ -1613,3 +1613,15 @@ closed rather than silently adopting a new parent. Regressions cover stale reads
 parent mutation after a no-effect restart, and legacy unbound operations.
 Next: expose this provider contract through an owner-scoped candidate reply approval
 workflow with explicit no-effect recovery and browser/runtime restart acceptance.
+
+Candidate reply recovery after provider-confirmed NO_EFFECT: CommunicationService now
+exposes reopen_failed_reply() for the exact durable communication.reply operation. It
+requires the persisted parent/reply relationship, exact operation payload, FAILED
+status, and authoritative ABSENT_CONFIRMED provider evidence before moving the same
+operation back to PREPARED. The subsequent reply call still requires a fresh literal
+human approval. A full SQLite sandbox integration regression proves the NO_EFFECT
+attempt survives restart, rejects retry when provider evidence is PRESENT, then
+delivers exactly once with zero replay after fresh approval. Ambiguous operations stay
+on the separate reconciliation path; UNKNOWN or unavailable evidence never permits
+reopening. Next: wire this service contract into the authenticated candidate reply
+surface and prove it through Chromium/runtime restart.

@@ -1062,3 +1062,15 @@ Missing, malformed, stale, or changed parents fail before the outcome plan, atte
 ledger, or delivery ledger is touched. Legacy reply operations that predate the durable
 parent binding are rejected rather than having a new parent silently attached. This
 remains a no-network sandbox guarantee; it does not enable real messaging.
+
+## Safe reply recovery after a confirmed no-effect result
+
+A failed reply can be deliberately reopened with
+`CommunicationService.reopen_failed_reply(operation_id, parent_message_id, message_id)`
+only when the configured provider verifier returns `ABSENT_CONFIRMED` for the same
+durable operation. The persisted parent/reply relationship and operation payload are
+validated before the transition. A later `reply(..., human_approved=True)` call still
+requires fresh explicit approval. Ambiguous, present, unknown, malformed, or unavailable
+provider evidence never authorizes a retry. The no-network SQLite acceptance covers
+the full service/provider/external-action path across a database restart and proves one
+delivery with zero replays.
