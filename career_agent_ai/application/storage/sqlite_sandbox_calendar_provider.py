@@ -33,6 +33,92 @@ class SandboxCalendarOutcome(str, Enum):
 
 SandboxCalendarOutcomePlan = Callable[[str, int], SandboxCalendarOutcome]
 
+_CALENDAR_EVENT_SNAPSHOT_FIELDS = frozenset({
+    "event_id",
+    "candidate_id",
+    "employer_name",
+    "event_type",
+    "location",
+    "start_at",
+    "timezone_name",
+    "status",
+    "end_at",
+    "provider_event_id",
+    "application_id",
+    "version",
+    "created_at",
+    "updated_at",
+})
+_CALENDAR_EVENT_TEXT_FIELDS = (
+    "event_id",
+    "candidate_id",
+    "employer_name",
+    "event_type",
+    "location",
+    "start_at",
+    "timezone_name",
+    "status",
+    "created_at",
+    "updated_at",
+)
+_CALENDAR_EVENT_NULLABLE_TEXT_FIELDS = (
+    "end_at",
+    "provider_event_id",
+    "application_id",
+)
+_MAX_CALENDAR_EVENT_SNAPSHOT_BYTES = 32 * 1024
+_MAX_SQLITE_INTEGER = (1 << 63) - 1
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject duplicate JSON members instead of silently accepting the last value."""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Sandbox calendar evidence contains a duplicate JSON member.")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite_json_constant(value: str) -> object:
+    raise ValueError("Sandbox calendar evidence contains a non-finite JSON constant.")
+
+
+def _require_flat_json_object(encoded: str) -> None:
+    """Bound parsing to the flat object shape emitted by _encode_event."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in encoded:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "{[":
+            depth += 1
+            if depth > 1:
+                raise ValueError("Sandbox calendar evidence contains nested JSON.")
+        elif character in "}]":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("Sandbox calendar evidence has invalid JSON structure.")
+    if in_string or depth != 0:
+        raise ValueError("Sandbox calendar evidence has invalid JSON structure.")
+
+
+def _is_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
 
 class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
     """SQLite-backed sandbox calendar with durable idempotency and evidence."""
@@ -169,15 +255,38 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
             )
         self._begin()
         try:
-            row = self._database.connection.execute(
-                "SELECT event_json FROM sandbox_calendar_effects WHERE operation_id = ?",
+            connection = self._database.connection
+            row = connection.execute(
+                "SELECT fingerprint, action, event_json FROM sandbox_calendar_effects "
+                "WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            intent = connection.execute(
+                "SELECT fingerprint FROM sandbox_calendar_intents WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
         finally:
-            self._database.connection.rollback()
+            connection.rollback()
         if row is None:
             return CalendarEvidence(CalendarEvidenceState.ABSENT_CONFIRMED)
-        return CalendarEvidence(CalendarEvidenceState.PRESENT, self._decode_event(row[0]))
+        if (
+            intent is None
+            or not _is_sha256_hex(intent[0])
+            or not _is_sha256_hex(row[0])
+            or row[0] != intent[0]
+        ):
+            raise ValueError("Sandbox calendar evidence conflicts with its durable intent.")
+        expected_status = {
+            "accept": ScheduleStatus.ACCEPTED,
+            "decline": ScheduleStatus.DECLINED,
+            "reschedule": ScheduleStatus.RESCHEDULE_REQUESTED,
+        }.get(row[1])
+        if expected_status is None:
+            raise ValueError("Sandbox calendar evidence has an unknown action.")
+        event = self._decode_event(row[2])
+        if event.status != expected_status or event.provider_event_id is None:
+            raise ValueError("Sandbox calendar evidence conflicts with its action.")
+        return CalendarEvidence(CalendarEvidenceState.PRESENT, event)
 
     def effect_count(self, operation_id: str) -> int:
         return int(
@@ -221,22 +330,52 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
 
     @staticmethod
     def _decode_event(encoded: str) -> ScheduleEvent:
-        value = json.loads(encoded)
-        if not isinstance(value, dict):
+        """Strictly decode one bounded, canonical-shape calendar effect snapshot."""
+        if not isinstance(encoded, str):
             raise ValueError("Sandbox calendar evidence is malformed.")
-        return ScheduleEvent(
-            event_id=value["event_id"],
-            candidate_id=value["candidate_id"],
-            employer_name=value["employer_name"],
-            event_type=ScheduleEventType(value["event_type"]),
-            location=value["location"],
-            start_at=datetime.fromisoformat(value["start_at"]),
-            timezone_name=value["timezone_name"],
-            status=ScheduleStatus(value["status"]),
-            end_at=None if value["end_at"] is None else datetime.fromisoformat(value["end_at"]),
-            provider_event_id=value["provider_event_id"],
-            application_id=value["application_id"],
-            version=value["version"],
-            created_at=datetime.fromisoformat(value["created_at"]),
-            updated_at=datetime.fromisoformat(value["updated_at"]),
-        )
+        try:
+            if len(encoded.encode("utf-8")) > _MAX_CALENDAR_EVENT_SNAPSHOT_BYTES:
+                raise ValueError("Sandbox calendar evidence is oversized.")
+            _require_flat_json_object(encoded)
+            value = json.loads(
+                encoded,
+                object_pairs_hook=_unique_json_object,
+                parse_constant=_reject_non_finite_json_constant,
+            )
+            if (
+                not isinstance(value, dict)
+                or set(value) != _CALENDAR_EVENT_SNAPSHOT_FIELDS
+            ):
+                raise ValueError("Sandbox calendar evidence has an unexpected schema.")
+            for field in _CALENDAR_EVENT_TEXT_FIELDS:
+                if not isinstance(value[field], str):
+                    raise ValueError(f"Sandbox calendar evidence field {field} is malformed.")
+            for field in _CALENDAR_EVENT_NULLABLE_TEXT_FIELDS:
+                if value[field] is not None and not isinstance(value[field], str):
+                    raise ValueError(f"Sandbox calendar evidence field {field} is malformed.")
+            version = value["version"]
+            if (
+                not isinstance(version, int)
+                or isinstance(version, bool)
+                or not 1 <= version <= _MAX_SQLITE_INTEGER
+            ):
+                raise ValueError("Sandbox calendar evidence version is malformed.")
+            raw_end = value["end_at"]
+            return ScheduleEvent(
+                event_id=value["event_id"],
+                candidate_id=value["candidate_id"],
+                employer_name=value["employer_name"],
+                event_type=ScheduleEventType(value["event_type"]),
+                location=value["location"],
+                start_at=datetime.fromisoformat(value["start_at"]),
+                timezone_name=value["timezone_name"],
+                status=ScheduleStatus(value["status"]),
+                end_at=None if raw_end is None else datetime.fromisoformat(raw_end),
+                provider_event_id=value["provider_event_id"],
+                application_id=value["application_id"],
+                version=version,
+                created_at=datetime.fromisoformat(value["created_at"]),
+                updated_at=datetime.fromisoformat(value["updated_at"]),
+            )
+        except (KeyError, TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
+            raise ValueError("Sandbox calendar evidence is malformed.") from exc
