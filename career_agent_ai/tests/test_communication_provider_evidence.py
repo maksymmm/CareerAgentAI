@@ -405,3 +405,57 @@ def test_reply_provider_fails_closed_for_legacy_unbound_operation(tmp_path):
     ).fetchone()[0] == 0
     assert provider.delivery_count("reply:legacy-unbound") == 0
     database.close()
+
+
+def test_reply_provider_replays_only_with_the_same_parent_snapshot(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "reply-replay.sqlite"))
+    repository = SQLiteCommunicationRepository(database)
+    parent = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "parent-replay",
+            "sender": "recruiter@example.test",
+            "recipient": "candidate@example.test",
+            "direction": MessageDirection.INBOUND,
+        }
+    )
+    reply = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "reply-replay",
+            "in_reply_to": parent.message_id,
+        }
+    )
+    repository.save(parent)
+    provider = SQLiteSandboxCommunicationProvider(database)
+
+    delivered = provider.reply("reply:stable-parent", parent, reply)
+    replayed = provider.reply("reply:stable-parent", parent, reply)
+
+    assert delivered.direction == MessageDirection.OUTBOUND
+    assert replayed == delivered
+    assert provider.delivery_count("reply:stable-parent") == 1
+    assert database.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        ("reply:stable-parent",),
+    ).fetchone() == (1,)
+
+    database.connection.execute(
+        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+        ("Parent changed after the successful reply.", parent.message_id),
+    )
+    database.connection.commit()
+    changed_parent = repository.get(parent.message_id)
+    assert changed_parent is not None
+    with pytest.raises(
+        PreDeliveryCommunicationError,
+        match="different parent snapshot",
+    ):
+        provider.reply("reply:stable-parent", changed_parent, reply)
+
+    assert provider.delivery_count("reply:stable-parent") == 1
+    assert database.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        ("reply:stable-parent",),
+    ).fetchone() == (1,)
+    database.close()
