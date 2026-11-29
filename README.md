@@ -1104,3 +1104,24 @@ edits the local persisted draft. At the approved send boundary, the provider com
 the exact approved subject/body and the outbound direction in the same SQLite
 transaction as the idempotency intent and delivery evidence. The provider mirror
 therefore cannot send stale pre-edit text, and editing itself performs no provider I/O.
+
+
+## Candidate edited-message no-effect recovery
+
+The candidate message workflow now covers a confirmed mailbox `NO_EFFECT` after
+editing and saving the draft. The first explicit approval may produce one durable
+no-delivery attempt; the candidate is returned to a fresh approval for the exact
+edited text. After a full browser and runtime restart, the edited subject/body and
+the replacement approval fingerprint remain durable. Approvals captured before the
+edit or before the no-effect result are rejected as stale, and status/prompt reads
+perform no provider I/O. Only a fresh post-restart approval can produce the second
+attempt and one delivery. The SQLite sandbox provider must persist the exact edited
+outbound content, with zero replays. All evidence uses synthetic data and a no-network
+provider.
+
+
+If the provider's durable `NO_EFFECT` result commits but persisting the candidate
+reapproval snapshot fails, `continue_run()` revalidates the failed communication
+operation and exact persisted draft under the per-run execution lease. It clears the
+stale approved action and persists a fresh message-approval prompt without invoking
+the provider; only a later explicit candidate decision can reopen the same operation.
