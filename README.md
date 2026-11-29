@@ -1074,3 +1074,20 @@ attempt or delivery and does not send a message. This remains a no-network sandb
 not a real inbox or production messaging integration. Chromium coverage exercises the
 complete import → inbox → draft → preview → approval → restart flow and verifies zero
 provider delivery ledger rows.
+
+
+### Candidate-approved sandbox reply execution
+
+The candidate communication sandbox now supports a complete version-bound reply execution
+boundary. A reply must have a durable owner-scoped preview, an explicit approval for the exact
+state version and fingerprint, and a second explicit send confirmation. The server derives a
+stable operation ID from the candidate, reply identity, and approved action fingerprint; the
+client cannot choose or rebind the idempotency key.
+
+Execution uses the SQLite no-network communication provider and the shared durable
+external-action service. Duplicate requests return the durable operation rather than replaying
+a completed provider effect. A confirmed no-effect failure invalidates the prior approval and
+requires a new approval before reusing the same operation. Ambiguous outcomes remain pending
+until an explicit, version-bound reconciliation request is checked against provider evidence.
+Live operations are protected by the bounded in-progress grace period. No real inbox or
+network provider is used.
