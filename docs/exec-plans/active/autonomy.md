@@ -1590,3 +1590,12 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Sandbox mailbox no-effect idempotency binding: the first durable send attempt binds
+the operation ID to the complete message fingerprint even when the provider confirms
+NO_EFFECT. After a process restart, changing any message identity/content field must
+be rejected before the outcome plan or attempt history advances; the same original
+message may proceed only through a later explicit candidate approval. Parameterized
+SQLite regressions cover message ID, thread, sender, recipient, subject, body and
+reply-parent changes, then prove one valid same-intent retry creates exactly one
+delivery with zero replay. Next: exact-head full CI and independent code/security review.
