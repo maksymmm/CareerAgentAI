@@ -1,0 +1,379 @@
+from __future__ import annotations
+
+from io import BytesIO
+import json
+import sqlite3
+
+import pytest
+
+from career_agent_ai.application.api.candidate_communication_api import (
+    CandidateCommunicationWSGIApp,
+    candidate_communication_openapi_document,
+)
+from career_agent_ai.application.communication import (
+    CommunicationMessage,
+    MessageDirection,
+)
+from career_agent_ai.application.storage.sqlite_candidate_communication import (
+    SQLiteCandidateCommunicationStore,
+)
+from career_agent_ai.application.storage.sqlite_communication_repository import (
+    SQLiteCommunicationRepository,
+)
+from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_sandbox_communication_provider import (
+    SQLiteSandboxCommunicationProvider,
+)
+
+
+PREFIX = "/v1/candidate/communications"
+
+
+def build_app(path):
+    database = SQLiteDatabase(str(path))
+    SQLiteCommunicationRepository(database)
+    SQLiteSandboxCommunicationProvider(database)
+    SQLiteCandidateCommunicationStore(database)
+    database.close()
+    return CandidateCommunicationWSGIApp(
+        database_path=str(path),
+        resolve_bearer=lambda token: {
+            "candidate-token": "candidate-1",
+            "other-token": "candidate-2",
+        }.get(token),
+        fallback=lambda environ, start_response: CandidateCommunicationWSGIApp._respond(
+            start_response, "404 Not Found", {"error": "not_found"}
+        ),
+    )
+
+
+def request(app, method, path, *, body=None, token="candidate-token", query=""):
+    raw = b"" if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
+    captured = {}
+
+    def start_response(status, headers):
+        captured["status"] = status
+        captured["headers"] = headers
+
+    environ = {
+        "REQUEST_METHOD": method,
+        "PATH_INFO": path,
+        "QUERY_STRING": query,
+        "CONTENT_LENGTH": str(len(raw)),
+        "CONTENT_TYPE": "application/json" if body is not None else "",
+        "HTTP_AUTHORIZATION": "" if token is None else f"Bearer {token}",
+        "wsgi.input": BytesIO(raw),
+    }
+    payload = b"".join(app(environ, start_response))
+    return captured["status"], dict(captured["headers"]), (
+        json.loads(payload.decode("utf-8")) if payload else None
+    )
+
+
+def import_inbound(app, *, message_id="inbound-1", token="candidate-token"):
+    return request(
+        app,
+        "POST",
+        f"{PREFIX}/import",
+        token=token,
+        body={
+            "schema_version": 1,
+            "message_id": message_id,
+            "thread_id": "thread-1",
+            "sender": "recruiter@example.test",
+            "subject": "Interview invitation",
+            "body": "Would Tuesday work for a conversation?",
+        },
+    )
+
+
+def create_reply(app, *, reply_id="reply-1", token="candidate-token"):
+    return request(
+        app,
+        "POST",
+        f"{PREFIX}/reply-drafts",
+        token=token,
+        body={
+            "schema_version": 1,
+            "reply_id": reply_id,
+            "parent_message_id": "inbound-1",
+            "subject": "Re: Interview invitation",
+            "body": "Thank you. Tuesday works for me.",
+        },
+    )
+
+
+def database_counts(path):
+    database = SQLiteDatabase.open_read_only(str(path))
+    try:
+        connection = database.connection
+        return {
+            table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in (
+                "sandbox_communication_intents",
+                "sandbox_communication_attempts",
+                "sandbox_communication_deliveries",
+            )
+        }
+    finally:
+        database.close()
+
+
+def test_candidate_inbox_import_is_synthetic_owner_scoped_and_has_no_delivery(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+
+    status, headers, imported = import_inbound(app)
+    assert status == "201 Created"
+    assert headers["Cache-Control"] == "no-store"
+    assert imported["message"]["direction"] == "inbound"
+    assert imported["message"]["recipient"] == "candidate-1"
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+    status, _, page = request(app, "GET", f"{PREFIX}/messages")
+    assert status == "200 OK"
+    assert [item["message_id"] for item in page["items"]] == ["inbound-1"]
+
+    status, _, foreign_page = request(
+        app, "GET", f"{PREFIX}/messages", token="other-token"
+    )
+    assert status == "200 OK"
+    assert foreign_page["items"] == []
+    assert foreign_page["next_cursor"] is None
+
+
+def test_candidate_reply_draft_is_previewed_and_version_bound_approval_is_durable(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    assert import_inbound(app)[0] == "201 Created"
+
+    status, headers, preview = create_reply(app)
+    assert status == "201 Created"
+    assert headers["Cache-Control"] == "no-store"
+    assert preview["status"] == "draft"
+    assert preview["state_version"] == 1
+    assert preview["parent"]["direction"] == "inbound"
+    assert preview["reply"]["direction"] == "draft"
+    assert preview["reply"]["sender"] == preview["parent"]["recipient"]
+    assert preview["reply"]["recipient"] == preview["parent"]["sender"]
+    fingerprint = preview["action_fingerprint"]
+    assert len(fingerprint) == 64
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+    status, _, stale = request(
+        app,
+        "POST",
+        f"{PREFIX}/reply-drafts/approve",
+        body={
+            "schema_version": 1,
+            "reply_id": "reply-1",
+            "state_version": 2,
+            "action_fingerprint": fingerprint,
+        },
+    )
+    assert status == "409 Conflict"
+    assert stale["error"] == "reply_preview_conflict"
+
+    approval_body = {
+        "schema_version": 1,
+        "reply_id": "reply-1",
+        "state_version": 1,
+        "action_fingerprint": fingerprint,
+    }
+    status, _, approved = request(
+        app, "POST", f"{PREFIX}/reply-drafts/approve", body=approval_body
+    )
+    assert status == "200 OK"
+    assert approved["status"] == "approved"
+    assert approved["state_version"] == 2
+
+    status, _, duplicate = request(
+        app,
+        "POST",
+        f"{PREFIX}/reply-drafts/approve",
+        body={
+            "schema_version": 1,
+            "reply_id": "reply-1",
+            "state_version": 2,
+            "action_fingerprint": fingerprint,
+        },
+    )
+    assert status == "200 OK"
+    assert duplicate == approved
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+
+def test_reply_preview_survives_runtime_restart_and_remains_owner_scoped(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    import_inbound(app)
+    _, _, preview = create_reply(app)
+    approved = request(
+        app,
+        "POST",
+        f"{PREFIX}/reply-drafts/approve",
+        body={
+            "schema_version": 1,
+            "reply_id": "reply-1",
+            "state_version": 1,
+            "action_fingerprint": preview["action_fingerprint"],
+        },
+    )[2]
+    assert approved["status"] == "approved"
+
+    restarted = build_app(path)
+    status, _, restored = request(
+        restarted,
+        "GET",
+        f"{PREFIX}/reply-drafts",
+        query="reply_id=reply-1",
+    )
+    assert status == "200 OK"
+    assert restored == approved
+
+    status, _, foreign = request(
+        restarted,
+        "GET",
+        f"{PREFIX}/reply-drafts",
+        token="other-token",
+        query="reply_id=reply-1",
+    )
+    assert status == "404 Not Found"
+    assert foreign == {"error": "not_found"}
+
+
+def test_parent_mutation_invalidates_the_exact_reply_preview(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    import_inbound(app)
+    _, _, preview = create_reply(app)
+
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+        ("Changed parent after preview.", "inbound-1"),
+    )
+    database.connection.commit()
+    database.close()
+
+    status, _, response = request(
+        app,
+        "GET",
+        f"{PREFIX}/reply-drafts",
+        query="reply_id=reply-1",
+    )
+    assert status == "409 Conflict"
+    assert response["error"] == "reply_preview_conflict"
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+
+def test_inbox_and_reply_routes_authenticate_before_opening_storage(tmp_path):
+    path = tmp_path / "not-created.sqlite"
+    app = CandidateCommunicationWSGIApp(
+        database_path=str(path),
+        resolve_bearer=lambda _token: None,
+    )
+    status, headers, response = request(
+        app, "GET", f"{PREFIX}/messages", token="invalid-token"
+    )
+    assert status == "401 Unauthorized"
+    assert headers["WWW-Authenticate"] == "Bearer"
+    assert response == {"error": "unauthorized"}
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "schema_version": 1,
+            "message_id": "inbound-1",
+            "thread_id": "thread-1",
+            "sender": "recruiter@example.test",
+            "subject": "Hello",
+            "body": "Message",
+            "user_id": "attacker",
+        },
+        {
+            "schema_version": 1,
+            "message_id": "inbound-1",
+            "thread_id": "thread-1",
+            "sender": "recruiter@example.test",
+            "subject": "Hello",
+            "body": "Message",
+            "recipient": "attacker@example.test",
+        },
+        {
+            "schema_version": True,
+            "message_id": "inbound-1",
+            "thread_id": "thread-1",
+            "sender": "recruiter@example.test",
+            "subject": "Hello",
+            "body": "Message",
+        },
+    ],
+)
+def test_inbound_import_rejects_identity_bearing_or_malformed_fields(tmp_path, body):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    status, _, response = request(app, "POST", f"{PREFIX}/import", body=body)
+    assert status == "400 Bad Request"
+    assert response == {"error": "invalid_request"}
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+
+def test_inbox_keyset_pagination_is_bounded_and_stable(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    for message_id in ("inbound-1", "inbound-2", "inbound-3"):
+        assert import_inbound(app, message_id=message_id)[0] == "201 Created"
+
+    status, _, first = request(
+        app, "GET", f"{PREFIX}/messages", query="limit=2"
+    )
+    assert status == "200 OK"
+    assert [item["message_id"] for item in first["items"]] == ["inbound-1", "inbound-2"]
+    assert first["next_cursor"] == "inbound-2"
+
+    status, _, second = request(
+        app, "GET", f"{PREFIX}/messages", query="limit=2&after=inbound-2"
+    )
+    assert status == "200 OK"
+    assert [item["message_id"] for item in second["items"]] == ["inbound-3"]
+    assert second["next_cursor"] is None
+
+
+def test_candidate_communication_openapi_documents_strict_owner_scoped_contracts():
+    document = candidate_communication_openapi_document()
+    import_schema = (
+        document["paths"][f"{PREFIX}/import"]["post"]["requestBody"]
+        ["content"]["application/json"]["schema"]
+    )
+    assert import_schema["additionalProperties"] is False
+    assert "recipient" not in import_schema["properties"]
+    approval = (
+        document["paths"][f"{PREFIX}/reply-drafts/approve"]["post"]
+        ["requestBody"]["content"]["application/json"]["schema"]
+    )
+    assert approval["additionalProperties"] is False
+    assert approval["properties"]["state_version"]["maximum"] == 2**63 - 1
