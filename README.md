@@ -1041,3 +1041,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate schedule action inbox
+
+The authenticated candidate sandbox exposes a bounded, read-only
+`GET /v1/candidate/schedule-actions` projection for active calendar accept, decline,
+and reschedule operations. It filters by the authenticated owner in SQLite, validates
+the durable operation against the exact event version/source slot, and returns only
+candidate-safe event and target-slot details. Operation IDs, provider event IDs, and
+application IDs remain private. The endpoint performs no provider I/O, writes, or
+calendar changes; version-bound reconciliation remains a separate explicit workflow.
