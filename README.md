@@ -1049,3 +1049,16 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate mailbox no-effect retry safety
+
+A mailbox attempt that the provider confirms had no delivery no longer retains the
+previous send approval. The candidate loop returns to the message-approval phase
+with the exact persisted draft and a prompt explaining that another attempt needs
+fresh approval. Restart, status reads, prompt reads, and `continue_run()` cannot
+resend the message. Only a new prompt-bound candidate approval reopens the same
+durable operation. The Chromium regression proves one no-effect attempt followed
+by one explicitly approved delivery, with one durable effect and zero provider
+replays. The mailbox remains a local SQLite sandbox provider; no real outbound
+message is sent.
