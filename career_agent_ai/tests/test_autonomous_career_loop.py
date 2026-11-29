@@ -4183,7 +4183,9 @@ def test_candidate_interview_reconciliation_projection_is_read_only_owner_scoped
         before = database_file.read()
 
     projection = SQLiteCandidateInterviewReconciliationProjection(path)
-    strict_database = projection._open_read_only_database(path)
+    strict_database = projection._open_read_only_database(
+        f"file:{path}?mode=ro&immutable=1"
+    )
     try:
         assert strict_database.connection.execute("PRAGMA query_only").fetchone() == (1,)
         with pytest.raises(sqlite3.OperationalError, match="readonly"):

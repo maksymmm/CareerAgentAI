@@ -40,9 +40,10 @@ it with text-only DOM APIs, and clears it when the run or bearer token changes.
 
 Before opening the database, the projection rejects WAL-mode files because SQLite
 may create or update the `-shm` sidecar even for URI `mode=ro`. Rollback-journal
-files are opened read-only and the connection enables and verifies `PRAGMA query_only`
-to block temporary/attached writes. It does not use `immutable=1`, checkpoint, or
-convert the database.
+files are opened read-only from a normalized local filesystem path and the connection
+enables and verifies `PRAGMA query_only` to block temporary/attached writes. Caller
+URI flags are not forwarded, so `immutable=1` cannot bypass locking or hide current
+state. The projection does not checkpoint or convert the database.
 
 The GET path does not construct writable repositories, call a provider, or mutate
 SQLite. The existing POST remains the only mutation path. It continues to require

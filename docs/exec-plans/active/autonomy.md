@@ -1604,8 +1604,11 @@ it on token changes. Internal operation, provider, candidate and application IDs
 not returned; the GET path performs no provider I/O or database writes. The existing
 version-bound POST remains the only reconciliation mutation and still requires provider
 evidence in `SchedulingService`.
-Next: exact-head full CI and independent security review, then continue evidence-backed
-candidate calendar reconciliation and sandbox recovery.
+The CI workflow now runs both pytest-cov and an independent `coverage report --fail-under=90`
+check on the same commit. WAL-mode reads are rejected before SQLite opens, and local
+file-URI options are normalized away before the read-only connection is created.
+Next: exact-head full CI with both coverage gates and independent security review, then
+continue evidence-backed candidate calendar reconciliation and sandbox recovery.
 
 
 

@@ -332,7 +332,9 @@ class SQLiteCandidateInterviewReconciliationProjection:
                 raise CareerLoopConflictError(
                     "Read-only candidate interview reconciliation does not support WAL-mode databases."
                 )
-        database = SQLiteDatabase.open_read_only(path)
+        # Rebuild a plain local path so caller-supplied URI flags such as
+        # immutable=1 cannot bypass normal locking or ignore current WAL state.
+        database = SQLiteDatabase.open_read_only(str(filesystem_path))
         try:
             database.connection.execute("PRAGMA query_only = ON")
             if database.connection.execute("PRAGMA query_only").fetchone() != (1,):
