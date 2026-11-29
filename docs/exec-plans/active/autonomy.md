@@ -1662,3 +1662,12 @@ in both candidate and sandbox-provider ledgers and zero replays. No real outboun
 message is sent.
 Next: exact-head full CI and independent code/security review, then extend the
 same workflow to ambiguous delivery and terminal-persistence recovery for edited drafts.
+
+
+The no-effect acceptance also covers the terminal persistence crash window. A
+SQLite trigger rejects the candidate-loop transition after the sandbox mailbox has
+durably recorded `NO_EFFECT`; `continue_run()` then validates the same failed
+operation, message ID, run version and retained draft under the execution lease,
+restores a fresh approval prompt, and performs no second provider attempt. A separate
+unit regression proves that only a new explicit approval can reopen the stable
+operation ID. This is sandbox evidence only; real messaging remains outside scope.
