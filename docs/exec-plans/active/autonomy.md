@@ -1590,3 +1590,11 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Communication reply parent revalidation: every service retry now verifies that the
+reply's immutable thread and parent identifiers still match the persisted parent.
+The action adapter repeats the check before claiming the draft, so missing or changed
+parent state fails before provider I/O and cannot strand a delivery claim. Regressions
+cover both the service retry boundary and the adapter boundary.
+Next: exact-head CI/review, then continue bounded candidate workflow recovery hardening.
