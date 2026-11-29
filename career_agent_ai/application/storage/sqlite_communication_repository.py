@@ -147,12 +147,12 @@ class SQLiteCommunicationRepository:
         cursor = self._database.connection.execute(
             """
             UPDATE communication_messages
-            SET direction = 'draft'
+            SET direction = 'draft', delivery_operation_id = ?
             WHERE message_id = ?
-              AND delivery_operation_id = ?
               AND direction IN ('draft', 'outbound')
+              AND (delivery_operation_id IS NULL OR delivery_operation_id = ?)
             """,
-            (normalized_message, normalized_operation),
+            (normalized_operation, normalized_message, normalized_operation),
         )
         self._database.connection.commit()
         if cursor.rowcount != 1:
