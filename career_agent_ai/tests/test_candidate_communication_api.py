@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
 from datetime import datetime, timezone
@@ -522,3 +523,41 @@ def test_repeated_synthetic_import_is_idempotent_for_the_same_owner_and_content(
     second_status, _, second = import_inbound(app)
     assert second_status == "201 Created"
     assert second["message"] == first
+
+
+
+def test_concurrent_reply_approvals_have_one_state_version_winner(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    import_inbound(app)
+    _, _, preview = create_reply(app)
+    apps = [build_app(path), build_app(path)]
+    body = {
+        "schema_version": 1,
+        "reply_id": "reply-1",
+        "state_version": 1,
+        "action_fingerprint": preview["action_fingerprint"],
+    }
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(
+            lambda candidate_app: request(
+                candidate_app,
+                "POST",
+                f"{PREFIX}/reply-drafts/approve",
+                body=body,
+            ),
+            apps,
+        ))
+    statuses = sorted(result[0] for result in results)
+    assert statuses == ["200 OK", "409 Conflict"]
+    status, _, current = request(
+        app, "GET", f"{PREFIX}/reply-drafts", query="reply_id=reply-1"
+    )
+    assert status == "200 OK"
+    assert current["status"] == "approved"
+    assert current["state_version"] == 2
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
