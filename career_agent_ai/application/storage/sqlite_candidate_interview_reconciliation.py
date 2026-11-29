@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
@@ -58,7 +60,7 @@ class SQLiteCandidateInterviewReconciliationProjection:
         """Return a consistent, allowlisted snapshot after checking SQL ownership."""
         identifier = validate_loop_identifier(run_id, "run_id", maximum=200)
         owner = validate_schedule_identifier(user_id, "user_id")
-        database = SQLiteDatabase.open_read_only(self._database_path)
+        database = self._open_read_only_database(self._database_path)
         connection = database.connection
         try:
             connection.execute("BEGIN")
@@ -286,6 +288,61 @@ class SQLiteCandidateInterviewReconciliationProjection:
             if connection.in_transaction:
                 connection.rollback()
             database.close()
+
+    @staticmethod
+    def _read_only_filesystem_path(path: str) -> Path:
+        if path.startswith("file:"):
+            parsed = urlsplit(path)
+            if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
+                raise CareerLoopConflictError(
+                    "Candidate interview reconciliation requires a local SQLite path."
+                )
+            if any(
+                key == "mode" and value == "memory"
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            ):
+                raise CareerLoopConflictError(
+                    "Candidate interview reconciliation requires durable SQLite storage."
+                )
+            filename = unquote(parsed.path)
+        else:
+            filename = path
+        if not filename or filename == ":memory:":
+            raise CareerLoopConflictError(
+                "Candidate interview reconciliation requires durable SQLite storage."
+            )
+        return Path(filename).absolute()
+
+    @classmethod
+    def _open_read_only_database(cls, path: str) -> SQLiteDatabase:
+        filesystem_path = cls._read_only_filesystem_path(path)
+        if filesystem_path.is_file():
+            try:
+                with filesystem_path.open("rb") as stream:
+                    header = stream.read(20)
+            except OSError:
+                header = b""
+            if (
+                header[:16] == b"SQLite format 3\\x00"
+                and len(header) >= 20
+                and 2 in header[18:20]
+            ):
+                # SQLite may create/update -shm even with mode=ro. Reject WAL
+                # before connecting; immutable=1 could expose a stale snapshot.
+                raise CareerLoopConflictError(
+                    "Read-only candidate interview reconciliation does not support WAL-mode databases."
+                )
+        database = SQLiteDatabase.open_read_only(path)
+        try:
+            database.connection.execute("PRAGMA query_only = ON")
+            if database.connection.execute("PRAGMA query_only").fetchone() != (1,):
+                raise CareerLoopConflictError(
+                    "Candidate interview reconciliation could not enable query-only mode."
+                )
+            return database
+        except Exception:
+            database.close()
+            raise
 
     @classmethod
     def _operation_from_row(cls, row: tuple[Any, ...]) -> ExternalActionOperation:

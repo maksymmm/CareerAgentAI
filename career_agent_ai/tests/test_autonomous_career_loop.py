@@ -4250,3 +4250,37 @@ def test_candidate_interview_reconciliation_projection_recovers_pointerless_appl
     assert snapshot["event"]["state_version"] == snapshot["source_event"]["state_version"] + 1
     assert snapshot["source_event"]["status"] == "proposed"
     database.close()
+
+
+
+def test_candidate_interview_reconciliation_projection_rejects_wal_without_side_effects(
+    tmp_path,
+):
+    path = tmp_path / "candidate-interview-wal.sqlite"
+    writer = sqlite3.connect(path)
+    assert writer.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    writer.execute("CREATE TABLE records (value TEXT NOT NULL)")
+    writer.execute("INSERT INTO records(value) VALUES ('visible in WAL')")
+    writer.commit()
+    wal_path = tmp_path / f"{path.name}-wal"
+    shm_path = tmp_path / f"{path.name}-shm"
+    assert wal_path.exists() and shm_path.exists()
+    before = {
+        item: (item.read_bytes(), item.stat().st_mtime_ns)
+        for item in (path, wal_path, shm_path)
+    }
+
+    with pytest.raises(CareerLoopConflictError, match="WAL-mode"):
+        SQLiteCandidateInterviewReconciliationProjection(str(path)).get_snapshot(
+            "missing-run", user_id="user-1"
+        )
+
+    after = {
+        item: (item.read_bytes(), item.stat().st_mtime_ns)
+        for item in (path, wal_path, shm_path)
+    }
+    assert after == before
+    assert writer.execute("SELECT value FROM records").fetchall() == [
+        ("visible in WAL",)
+    ]
+    writer.close()
