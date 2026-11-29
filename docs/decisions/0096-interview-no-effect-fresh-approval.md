@@ -24,8 +24,10 @@ or checking the persisted approved interview action.
 
 - Before provider reconciliation, require the pending operation ID to equal the
   deterministic `:interview-accept` child ID for the run.
-- Require the pending event ID and persisted approved action event ID to equal the
-  run's requested schedule event.
+- Require the pending event ID, persisted approved action event ID, and
+  durable `calendar.accept` operation payload event ID to equal the run's requested
+  schedule event. Require the operation to remain in
+  `RECONCILIATION_REQUIRED` before provider evidence lookup.
 - Keep provider evidence verification in `SchedulingService`; inconclusive or
   mismatched evidence remains a conflict and cannot change loop state.
 - When evidence confirms completion, continue the existing idempotent success path.
@@ -44,6 +46,6 @@ or checking the persisted approved interview action.
 - The candidate can inspect and approve the exact event again after a restart.
 - The same operation identity is preserved, retaining provider idempotency and
   durable recovery history.
-- Rebound operation/event IDs fail before provider evidence lookup.
-- Regression tests cover restart, fresh approval, decline, and operation/event
+- Rebound operation/event IDs and payload event IDs fail before provider evidence lookup.
+- Regression tests cover restart, fresh approval, decline, and operation/event/payload
   identity tampering using only synthetic data and local fake providers.
