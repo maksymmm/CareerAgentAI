@@ -1626,3 +1626,15 @@ no-effect claim is rejected when the sandbox ledger proves an effect. HTTP/SQLit
 regressions cover the persistence-failure window, browser-safe pending response,
 false no-effect rejection, and stale target rejection. Next: exact-head full CI and
 independent code/security review before integration.
+
+
+Candidate interview-decline live-call recovery: pending discovery is now a strictly
+read-only projection. A durable `in_progress` provider operation remains non-reconcilable
+for a 300-second grace period; the dashboard reports that state without changing the
+ledger. After the grace expires, the same GET exposes the exact pending state but still
+does not write. Only the explicit, version-bound reconciliation POST may compare-and-swap
+the stale operation to `RECONCILIATION_REQUIRED` and record independent provider
+evidence. Future timestamps remain live; malformed timestamps fail closed. HTTP/SQLite
+regressions cover recent-call rejection, stale read-only discovery, no-effect recovery,
+and same-operation retry. Next: finish authenticated candidate reply composition and
+version-bound approval on the SQLite sandbox communication provider.
