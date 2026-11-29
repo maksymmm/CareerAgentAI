@@ -1120,6 +1120,7 @@ def test_candidate_http_calendar_no_effect_requires_fresh_approval_after_restart
     assert event.status == ScheduleStatus.ACCEPTED
     assert event.provider_event_id == f"fake-{event_id}"
 
+
 def test_candidate_schedule_browser_read_only_restart_and_privacy(tmp_path):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     from career_agent_ai.application.scheduling.models import ScheduleEvent, ScheduleEventType
