@@ -57,6 +57,7 @@ class CandidateScheduleDeclineWSGIApp:
     RECONCILIATION_PATH = "/v1/candidate/schedule-event/decline-reconciliation"
     ROUTES = frozenset({PENDING_PATH, DECLINE_PATH, RECONCILIATION_PATH})
     MAX_BODY_BYTES = 16_384
+    RECOVERY_GRACE_SECONDS = _RECOVERY_GRACE_SECONDS
 
     def __init__(
         self,
