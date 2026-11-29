@@ -385,6 +385,8 @@ def test_openapi_and_dashboard_publish_candidate_decline_workflow():
     assert CandidateScheduleDeclineWSGIApp.DECLINE_PATH in document["paths"]
     assert CandidateScheduleDeclineWSGIApp.RECONCILIATION_PATH in document["paths"]
     assert CandidateScheduleDeclineWSGIApp.PENDING_PATH in document["paths"]
+    pending_schema = document["paths"][CandidateScheduleDeclineWSGIApp.PENDING_PATH]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert "in_progress" in pending_schema["properties"]["outcome"]["enum"]
     html = candidate_sandbox_html().decode("utf-8")
     for identifier in (
         "decline-confirmed",
@@ -392,6 +394,7 @@ def test_openapi_and_dashboard_publish_candidate_decline_workflow():
         "decline-reconciliation-verified",
         "confirm-decline-completed",
         "confirm-decline-no-effect",
+        "five-minute grace period",
     ):
         assert 'id="' + identifier + '"' in html
 
@@ -1073,3 +1076,156 @@ def test_pointerless_decline_recovery_rejects_later_same_slot_version(
     finally:
         connection.close()
     assert replays == 0
+
+
+def _leave_decline_operation_in_progress(monkeypatch, path):
+    from career_agent_ai.application.external_actions.external_action_operation import (
+        ExternalActionStatus,
+    )
+    from career_agent_ai.application.storage.sqlite_external_action_repository import (
+        SQLiteExternalActionOperationRepository,
+    )
+
+    original_transition = SQLiteExternalActionOperationRepository.transition
+
+    def keep_ambiguous_status(
+        repository,
+        operation_id,
+        expected_status,
+        status,
+        *,
+        result=None,
+        error=None,
+    ):
+        if (
+            expected_status == ExternalActionStatus.IN_PROGRESS
+            and status == ExternalActionStatus.RECONCILIATION_REQUIRED
+        ):
+            raise RuntimeError("simulated process loss before recovery classification")
+        return original_transition(
+            repository,
+            operation_id,
+            expected_status,
+            status,
+            result=result,
+            error=error,
+        )
+
+    monkeypatch.setattr(
+        SQLiteExternalActionOperationRepository,
+        "transition",
+        keep_ambiguous_status,
+    )
+    candidate = Candidate(
+        path,
+        lambda _key, _attempt: SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT,
+    )
+    assert candidate.decline()[0] == "500 Internal Server Error"
+    operation_id = CandidateScheduleDeclineWSGIApp._operation_id(OWNER, EVENT_ID, 1)
+    connection = sqlite3.connect(path)
+    try:
+        row = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row == (ExternalActionStatus.IN_PROGRESS.value,)
+    return operation_id
+
+
+def test_live_in_progress_decline_is_not_reclassified_or_reconciled(tmp_path, monkeypatch):
+    from career_agent_ai.application.external_actions.external_action_operation import (
+        ExternalActionStatus,
+    )
+
+    path = tmp_path / "decline-live-in-progress.sqlite"
+    _seed(path, _event())
+    operation_id = _leave_decline_operation_in_progress(monkeypatch, path)
+    baseline = path.read_bytes()
+
+    restarted = Candidate(path)
+    assert restarted.pending() == (
+        "200 OK",
+        {
+            "schema_version": 1,
+            "outcome": "in_progress",
+            "event_id": EVENT_ID,
+            "state_version": 1,
+        },
+    )
+    assert path.read_bytes() == baseline
+    assert restarted.reconcile(False) == (
+        "409 Conflict",
+        {"error": "approval_conflict"},
+    )
+
+    connection = sqlite3.connect(path)
+    try:
+        status = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert status == ExternalActionStatus.IN_PROGRESS.value
+    assert _effect_count(path) == 0
+    assert _stored_event(path).status == ScheduleStatus.PROPOSED
+
+
+def test_stale_in_progress_decline_is_projected_read_only_then_reconciled_and_retried(
+    tmp_path, monkeypatch
+):
+    from career_agent_ai.application.external_actions.external_action_operation import (
+        ExternalActionStatus,
+    )
+
+    path = tmp_path / "decline-stale-in-progress.sqlite"
+    _seed(path, _event())
+    operation_id = _leave_decline_operation_in_progress(monkeypatch, path)
+    connection = sqlite3.connect(path)
+    try:
+        stale_time = (
+            datetime.now(timezone.utc) - timedelta(seconds=CandidateScheduleDeclineWSGIApp.RECOVERY_GRACE_SECONDS + 1)
+        ).isoformat()
+        connection.execute(
+            "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+            (stale_time, operation_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    baseline = path.read_bytes()
+    restarted = Candidate(path)
+    assert restarted.pending() == (
+        "200 OK",
+        {
+            "schema_version": 1,
+            "outcome": "pending",
+            "event_id": EVENT_ID,
+            "state_version": 1,
+        },
+    )
+    assert path.read_bytes() == baseline
+    connection = sqlite3.connect(path)
+    try:
+        status = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert status == ExternalActionStatus.IN_PROGRESS.value
+
+    status, result = restarted.reconcile(False)
+    assert status == "200 OK"
+    assert result["outcome"] == "no_effect"
+    assert result["event"]["status"] == "proposed"
+    assert _effect_count(path) == 0
+
+    retry_status, retry = Candidate(path).decline()
+    assert retry_status == "200 OK"
+    assert retry["outcome"] == "completed"
+    assert retry["event"]["status"] == "declined"
+    assert _effect_count(path) == 1
