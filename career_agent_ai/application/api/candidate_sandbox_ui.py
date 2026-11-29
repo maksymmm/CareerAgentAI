@@ -391,15 +391,30 @@ _HTML = r"""<!doctype html>
         encodeURIComponent(identifier), {}, 'Pending interview-decline recovery failed.', true);
       if (generation !== eventDetailGeneration) return;
       if (!pending || pending.schema_version !== 1 || pending.event_id !== identifier ||
-          !['none', 'pending'].includes(pending.outcome)) {
+          !['none', 'pending', 'in_progress'].includes(pending.outcome)) {
         throw new Error('Invalid pending interview-decline snapshot.');
       }
-      if (pending.outcome === 'pending') {
+      if (pending.outcome === 'in_progress' || pending.outcome === 'pending') {
         if (!Number.isSafeInteger(pending.state_version) || pending.state_version < 1 ||
             !(pending.state_version === snapshot.state_version ||
               (pending.state_version < Number.MAX_SAFE_INTEGER &&
                 pending.state_version + 1 === snapshot.state_version && snapshot.status === 'declined'))) {
           throw new Error('Pending interview decline does not match the selected event version.');
+        }
+        if (pending.outcome === 'in_progress') {
+          pendingDecline = null;
+          byId('decline-panel').disabled = true;
+          byId('decline-confirmed').disabled = true;
+          byId('decline-event').disabled = true;
+          byId('decline-reconciliation-panel').disabled = true;
+          byId('decline-reconciliation-verified').disabled = true;
+          byId('confirm-decline-completed').disabled = true;
+          byId('confirm-decline-no-effect').disabled = true;
+          byId('decline-state').textContent =
+            'A provider operation is still in progress. Wait before taking another action.';
+          byId('decline-reconciliation-state').textContent =
+            'The sandbox preserves the live operation for a five-minute grace period before reconciliation becomes available.';
+          return;
         }
         pendingDecline = {
           schema_version: 1, event_id: identifier, state_version: pending.state_version,

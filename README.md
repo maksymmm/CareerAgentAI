@@ -1046,3 +1046,12 @@ candidate/event/source-version identity, complete source snapshot, and exact
 source-version-plus-one declined target still match. Reconciliation still requires
 independent provider evidence; a false no-effect attestation cannot roll back a
 committed decline. The regression uses only the local SQLite sandbox calendar.
+
+
+Candidate interview-decline recovery now preserves a live `in_progress` provider call
+for a 300-second grace period. The authenticated pending GET is strictly read-only:
+it reports `in_progress` while the call is live and `pending` after the grace period,
+without changing the operation ledger. The explicit evidence POST performs the
+compare-and-swap transition to `reconciliation_required` only after the grace period,
+then records independently verified provider evidence. This prevents a browser reload
+or second tab from classifying an active provider call as a crashed action.

@@ -41,3 +41,19 @@ provider evidence; a `PRESENT` observation is required to confirm completion, an
   RECONCILIATION_REQUIRED before exposing reconciliation controls.
 - Tests use synthetic interview data, temporary SQLite, and the no-network sandbox
   calendar provider only.
+
+
+## Live provider-call recovery grace
+
+A pending GET must never reclassify a live provider call. The operation's durable
+`updated_at` timestamp starts a 300-second grace period, matching the shared
+external-action recovery policy. During that period the read-only projection returns
+`outcome: in_progress`; after it expires, the projection returns `outcome: pending`
+but still does not write. The explicit reconciliation POST performs a compare-and-swap
+transition from `in_progress` to `reconciliation_required` only after the grace
+period, then validates the candidate's independent provider evidence.
+
+Future timestamps are treated as live. Malformed or timezone-naive timestamps fail
+closed. Tests prove that recent operations cannot be reconciled, stale operations are
+projected without database changes, and a confirmed no-effect result permits only the
+same durable operation to be explicitly retried.
