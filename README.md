@@ -1096,3 +1096,17 @@ network provider is used.
 ### Candidate reply execution dashboard
 
 The candidate Messages section now separates approval from execution. After reviewing the exact parent and reply, the candidate records the version-bound approval and then checks a second confirmation before executing through the local SQLite no-network provider. The dashboard reads durable execution status after reload, prevents a second send after delivery, and exposes explicit reconciliation only for ambiguous operations. Positive and negative reconciliation choices are verified against provider evidence; a confirmed no-effect result requires a fresh approval before retry. Chromium coverage verifies one sandbox delivery, zero replays, and restoration of the delivered state after browser reload.
+
+
+
+## Candidate schedule action inbox
+
+The authenticated candidate sandbox exposes a bounded, read-only
+`GET /v1/candidate/schedule-actions` projection for active calendar accept, decline,
+and reschedule operations in the `in_progress` or `reconciliation_required` states. It filters by the authenticated owner in SQLite, validates
+the durable operation against the exact event version/source slot, and returns only
+candidate-safe event and target-slot details. Operation IDs, provider event IDs, and
+application IDs remain private. The endpoint performs no provider I/O, writes, or
+calendar changes; version-bound reconciliation remains a separate explicit workflow.
+
+The candidate dashboard exposes this projection as a separate read-only recovery inbox. It validates the exact action/event snapshot and target slot, supports bounded keyset pagination, clears all selected recovery state when the bearer token changes, and never invokes a calendar provider or offers a blind retry. Chromium regression coverage verifies owner isolation, private-identifier redaction, and unchanged SQLite bytes.
