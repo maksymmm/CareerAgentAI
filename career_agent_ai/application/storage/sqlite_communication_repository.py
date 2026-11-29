@@ -82,6 +82,65 @@ class SQLiteCommunicationRepository:
         except (TypeError, ValueError) as exc:
             raise ValueError("Persisted communication message is malformed.") from exc
 
+    def update_draft(
+        self,
+        expected: CommunicationMessage,
+        replacement: CommunicationMessage,
+    ) -> CommunicationMessage:
+        """Compare-and-swap only an unclaimed draft's editable text fields."""
+        if (
+            expected.direction is not MessageDirection.DRAFT
+            or replacement.direction is not MessageDirection.DRAFT
+        ):
+            raise ValueError("Only an unsent draft can be edited.")
+        expected_identity = (
+            expected.message_id,
+            expected.thread_id,
+            expected.sender,
+            expected.recipient,
+            expected.created_at,
+            expected.in_reply_to,
+        )
+        replacement_identity = (
+            replacement.message_id,
+            replacement.thread_id,
+            replacement.sender,
+            replacement.recipient,
+            replacement.created_at,
+            replacement.in_reply_to,
+        )
+        if expected_identity != replacement_identity:
+            raise ValueError("Draft edits cannot change provider identity.")
+        if (expected.subject, expected.body) == (replacement.subject, replacement.body):
+            raise ValueError("Draft edit must change the subject or body.")
+        cursor = self._database.connection.execute(
+            """
+            UPDATE communication_messages
+            SET subject = ?, body = ?
+            WHERE message_id = ? AND thread_id = ? AND sender = ? AND recipient = ?
+              AND subject = ? AND body = ? AND direction = 'draft'
+              AND created_at = ? AND in_reply_to IS ?
+              AND delivery_operation_id IS NULL
+            """,
+            (
+                replacement.subject,
+                replacement.body,
+                expected.message_id,
+                expected.thread_id,
+                expected.sender,
+                expected.recipient,
+                expected.subject,
+                expected.body,
+                expected.created_at.isoformat(),
+                expected.in_reply_to,
+            ),
+        )
+        if cursor.rowcount != 1:
+            self._database.connection.rollback()
+            raise ValueError("Persisted draft changed or is no longer editable.")
+        self._database.connection.commit()
+        return replacement
+
     def list_thread(self, thread_id: str) -> tuple[CommunicationMessage, ...]:
         """Return all messages in a validated thread deterministically."""
         normalized = validate_identifier(thread_id, "thread_id")
