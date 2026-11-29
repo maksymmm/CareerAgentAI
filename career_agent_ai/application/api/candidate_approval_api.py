@@ -107,6 +107,7 @@ class CandidateApprovalWSGIApp:
     # Accommodate every schema-valid string even when an astral code point is
     # encoded as two six-byte JSON surrogate escapes, while retaining a hard cap.
     MAX_BODY_BYTES = 180_000
+    MAX_JSON_NESTING = 64
 
     def __init__(
         self,
@@ -687,16 +688,44 @@ class CandidateApprovalWSGIApp:
         if len(body) != length:
             raise ValueError("approval body is incomplete.")
         try:
+            decoded = body.decode("utf-8")
+            self._validate_json_nesting(decoded)
             payload = json.loads(
-                body.decode("utf-8"),
+                decoded,
                 object_pairs_hook=self._unique_json_object,
                 parse_float=Decimal,
             )
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise ValueError("approval body must be valid UTF-8 JSON.") from exc
         if not isinstance(payload, Mapping):
             raise ValueError("approval body must be a JSON object.")
         return payload
+
+    @classmethod
+    def _validate_json_nesting(cls, text: str) -> None:
+        """Bound structural JSON depth before invoking the recursive decoder."""
+        depth = 0
+        in_string = False
+        escaped = False
+        for character in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                elif character == '"':
+                    in_string = False
+                continue
+            if character == '"':
+                in_string = True
+            elif character in "[{":
+                depth += 1
+                if depth > cls.MAX_JSON_NESTING:
+                    raise ValueError(
+                        f"approval body nesting exceeds {cls.MAX_JSON_NESTING} levels."
+                    )
+            elif character in "]}":
+                depth -= 1
 
     @staticmethod
     def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

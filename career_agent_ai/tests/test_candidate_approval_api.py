@@ -3154,3 +3154,53 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+
+def test_candidate_api_rejects_excessive_json_nesting_before_loop_dispatch():
+    loop = Loop()
+    nested = b"[" * (CandidateApprovalWSGIApp.MAX_JSON_NESTING) + b"0" + b"]" * (
+        CandidateApprovalWSGIApp.MAX_JSON_NESTING
+    )
+    raw_json = (
+        b'{"schema_version":1,"run_id":"run-1","state_version":3,'
+        b'"action_fingerprint":"' + (b"0" * 64) +
+        b'","decision":"approve","unused":' + nested + b"}"
+    )
+
+    (status, _), response = request_raw(
+        app(loop),
+        path="/v1/candidate/runs/run-1/approval",
+        raw_json=raw_json,
+    )
+
+    assert status == "400 Bad Request"
+    assert response["error"] == "invalid_request"
+    assert loop.submission is None
+
+
+def test_candidate_api_json_nesting_limit_allows_boundary_and_ignores_string_delimiters():
+    application = app(Loop())
+    nested = "[" * (CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1) + "0" + "]" * (
+        CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1
+    )
+    brace_text = "{" * 80 + "}" * 80
+    raw_text = (
+        '{"nested":' + nested +
+        ',"text":"braces [{]} and escaped quote \\"' +
+        brace_text + ' remain inside this string"}'
+    )
+    raw_json = raw_text.encode("utf-8")
+    payload = application._read_json({
+        "CONTENT_LENGTH": str(len(raw_json)),
+        "wsgi.input": BytesIO(raw_json),
+    })
+
+    nested_value = payload["nested"]
+    for _ in range(CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1):
+        assert isinstance(nested_value, list)
+        assert len(nested_value) == 1
+        nested_value = nested_value[0]
+    assert nested_value == 0
+    assert payload["text"] == (
+        'braces [{]} and escaped quote "' + brace_text + ' remain inside this string'
+    )
