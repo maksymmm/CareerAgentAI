@@ -86,7 +86,7 @@ def _message_evidence(path):
             "FROM communication_messages ORDER BY message_id"
         ).fetchall()
         provider_messages = connection.execute(
-            "SELECT message_id, direction FROM sandbox_communication_messages "
+            "SELECT message_id, direction, subject, body FROM sandbox_communication_messages "
             "ORDER BY message_id"
         ).fetchall()
         return intents, attempts, deliveries, operations, messages, provider_messages
@@ -250,7 +250,12 @@ def test_candidate_message_draft_edit_survives_fresh_browser_and_runtime_restart
                 edited_subject,
                 edited_body,
             )
-            assert provider_messages == [(messages[0][0], MessageDirection.DRAFT.value)]
+            assert provider_messages == [(
+                messages[0][0],
+                MessageDirection.DRAFT.value,
+                request.message_subject,
+                request.message_body,
+            )]
 
             page.locator("#clear-session").click()
             browser.close()
@@ -360,7 +365,12 @@ def test_candidate_message_draft_edit_survives_fresh_browser_and_runtime_restart
             edited_body,
         )
     ]
-    assert provider_messages == [(message_id, MessageDirection.OUTBOUND.value)]
+    assert provider_messages == [(
+        message_id,
+        MessageDirection.OUTBOUND.value,
+        edited_subject,
+        edited_body,
+    )]
 
     database = SQLiteDatabase(database_path)
     try:

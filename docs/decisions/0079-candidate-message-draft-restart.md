@@ -39,6 +39,12 @@ fresh browser instances sharing one temporary file-backed SQLite database.
 - Verify one successful provider attempt, one delivery, zero replays, an outbound
   persisted message containing the edited subject/body, and a complete run.
 
+The sandbox provider-side draft mirror is intentionally not changed by the edit route.
+At the approved send boundary, the provider validates the immutable message identity
+and atomically updates the mirror to the exact approved subject/body while committing
+the intent, attempt and delivery evidence. An existing outbound message remains
+immutable on replay.
+
 The acceptance is deliberately no-network and uses only synthetic candidate/message
 data, a temporary SQLite database, Chromium, and the SQLite sandbox mailbox. It does
 not claim separate-process or power-loss durability.

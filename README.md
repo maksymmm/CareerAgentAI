@@ -1097,3 +1097,10 @@ replacement state version and fingerprint survive; the old approval returns
 is not called during editing, prompt reads, restart, or stale approval attempts. Only
 a fresh explicit approval creates one delivery, with zero replays and the exact
 edited text persisted as the outbound message.
+
+
+The sandbox mailbox keeps its provider-side draft mirror unchanged while a candidate
+edits the local persisted draft. At the approved send boundary, the provider commits
+the exact approved subject/body and the outbound direction in the same SQLite
+transaction as the idempotency intent and delivery evidence. The provider mirror
+therefore cannot send stale pre-edit text, and editing itself performs no provider I/O.

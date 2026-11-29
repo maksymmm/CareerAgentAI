@@ -1638,3 +1638,13 @@ zero mailbox attempts and deliveries. A fresh explicit approval after restart cr
 exactly one sandbox delivery, zero replays, and an outbound message containing the
 edited text. This is a same-process runtime/browser lifecycle acceptance, not a
 separate-process or power-loss durability claim.
+
+
+Sandbox mailbox edited-draft delivery binding: the SQLite provider now accepts a
+candidate-edited subject/body only when the outbound delivery retains the exact
+persisted message/thread/sender/recipient/creation/reply identity. It atomically
+updates its provider-side draft mirror to the approved text and outbound direction
+inside the same transaction as the idempotency intent and delivery evidence. The
+edit route still performs no provider I/O; the exact candidate-approved text reaches
+the provider only at the send boundary. Existing outbound rows remain immutable on
+replay, and identity mismatches fail closed.
