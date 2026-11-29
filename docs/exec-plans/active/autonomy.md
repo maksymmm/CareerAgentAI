@@ -1650,8 +1650,7 @@ private. A partial owner/event index bounds active-action discovery, with an EXP
 QUERY PLAN regression requiring indexed range search. HTTP/OpenAPI, foreign-corruption,
 tamper, pagination/restart, read-only, and malformed-input tests cover the contract.
 No calendar provider is called and no action is executed by discovery.
-Next: add the dashboard recovery surface and version-bound candidate reconciliation
-for reschedule actions, backed only by independently verified sandbox provider evidence.
+Next: implement evidence-backed, version-bound candidate reconciliation for reschedule actions only after the provider observation contract is explicit.
 
 
 Candidate schedule recovery dashboard (ADR 0094): the browser now renders the owner-scoped active calendar-action projection with exact source version and target slot. The UI is intentionally discovery-only: it has no accept/decline/reschedule execution control and no provider I/O. It validates the closed action/status vocabulary, timestamps, target interval and event binding before rendering; pagination is bounded and token changes clear the entire recovery view. Chromium coverage checks owner isolation, private-ID redaction and byte-for-byte read-only behavior. Next: implement evidence-backed, version-bound candidate reconciliation only after the provider observation contract is explicit.
