@@ -628,3 +628,5 @@ def test_service_reply_rechecks_parent_after_concurrent_writer_commits(tmp_path)
             ).fetchone() == (0,)
         finally:
             verification.close()
+    finally:
+        writer.close()
