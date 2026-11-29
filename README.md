@@ -1084,3 +1084,23 @@ The send boundary continues to recheck the exact persisted draft. HTTP, service 
 Chromium regressions prove edit/reload/reapproval and one provider delivery only
 after the new approval. All coverage uses synthetic data, temporary SQLite and the
 no-network sandbox provider.
+
+
+## Candidate message draft recovery after browser/runtime restart
+
+The authenticated candidate draft editor is covered across a full browser and runtime
+restart. A Chromium acceptance edits the unsent message, saves the new subject/body,
+closes the first browser and RuntimeCandidateApp, and restores the pending prompt
+from the same temporary SQLite database through a fresh runtime and browser. The
+replacement state version and fingerprint survive; the old approval returns
+409 approval_conflict both before and after restart. The no-network SQLite mailbox
+is not called during editing, prompt reads, restart, or stale approval attempts. Only
+a fresh explicit approval creates one delivery, with zero replays and the exact
+edited text persisted as the outbound message.
+
+
+The sandbox mailbox keeps its provider-side draft mirror unchanged while a candidate
+edits the local persisted draft. At the approved send boundary, the provider commits
+the exact approved subject/body and the outbound direction in the same SQLite
+transaction as the idempotency intent and delivery evidence. The provider mirror
+therefore cannot send stale pre-edit text, and editing itself performs no provider I/O.

@@ -1625,3 +1625,26 @@ No provider call occurs during editing.
 
 Next: add a browser/runtime restart acceptance after a saved draft edit, proving the
 new prompt survives restart while the old fingerprint remains unusable.
+
+
+Candidate message draft recovery after browser/runtime restart: a new Chromium
+acceptance exercises the authenticated edit route and saved prompt across two
+independent RuntimeCandidateApp instances and fresh browser instances sharing one
+temporary SQLite database. It captures the original approval, edits the subject/body,
+and proves the replacement state version and fingerprint survive a complete browser
+and runtime shutdown. The old approval is rejected with 409 approval_conflict
+before and after restart. Editing, prompt reads, restart and stale submissions produce
+zero mailbox attempts and deliveries. A fresh explicit approval after restart creates
+exactly one sandbox delivery, zero replays, and an outbound message containing the
+edited text. This is a same-process runtime/browser lifecycle acceptance, not a
+separate-process or power-loss durability claim.
+
+
+Sandbox mailbox edited-draft delivery binding: the SQLite provider now accepts a
+candidate-edited subject/body only when the outbound delivery retains the exact
+persisted message/thread/sender/recipient/creation/reply identity. It atomically
+updates its provider-side draft mirror to the approved text and outbound direction
+inside the same transaction as the idempotency intent and delivery evidence. The
+edit route still performs no provider I/O; the exact candidate-approved text reaches
+the provider only at the send boundary. Existing outbound rows remain immutable on
+replay, and identity mismatches fail closed.

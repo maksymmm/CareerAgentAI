@@ -155,7 +155,7 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
                     raise ConnectionError("Sandbox provider connection was interrupted.")
                 raise PreDeliveryCommunicationError("Sandbox provider recorded no delivery.")
             delivered = replace(message, direction=MessageDirection.OUTBOUND)
-            self._save_message(delivered, commit=False)
+            self._save_delivery(delivered, commit=False)
             connection.execute(
                 "INSERT INTO sandbox_communication_deliveries "
                 "(operation_id, fingerprint, message_id, action) VALUES (?, ?, ?, ?)",
@@ -235,6 +235,66 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
                     message.in_reply_to,
                 ),
             )
+        if commit:
+            self._database.connection.commit()
+
+    def _save_delivery(
+        self, message: CommunicationMessage, *, commit: bool = True
+    ) -> None:
+        """Commit the exact approved text while preserving immutable draft identity."""
+        if message.direction != MessageDirection.OUTBOUND:
+            raise ValueError("Sandbox deliveries must have outbound direction.")
+        existing = self._load_message(message.message_id)
+        if existing is None:
+            self._save_message(message, commit=commit)
+            return
+
+        expected_identity = (
+            message.message_id,
+            message.thread_id,
+            message.sender,
+            message.recipient,
+            message.created_at,
+            message.in_reply_to,
+        )
+        existing_identity = (
+            existing.message_id,
+            existing.thread_id,
+            existing.sender,
+            existing.recipient,
+            existing.created_at,
+            existing.in_reply_to,
+        )
+        if existing_identity != expected_identity:
+            raise ValueError("Sandbox delivery identity differs from its persisted draft.")
+        if existing.direction == MessageDirection.OUTBOUND:
+            if existing != message:
+                raise ValueError("Sandbox outbound message cannot change after delivery.")
+            return
+        if existing.direction != MessageDirection.DRAFT:
+            raise ValueError("Sandbox message cannot transition to outbound from this state.")
+
+        cursor = self._database.connection.execute(
+            """
+            UPDATE sandbox_communication_messages
+            SET subject = ?, body = ?, direction = ?
+            WHERE message_id = ? AND thread_id = ? AND sender = ? AND recipient = ?
+              AND created_at = ? AND in_reply_to IS ? AND direction = 'draft'
+            """,
+            (
+                message.subject,
+                message.body,
+                message.direction.value,
+                message.message_id,
+                message.thread_id,
+                message.sender,
+                message.recipient,
+                message.created_at.isoformat(),
+                message.in_reply_to,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Sandbox draft changed before its approved delivery was committed.")
         if commit:
             self._database.connection.commit()
 
