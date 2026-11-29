@@ -281,13 +281,8 @@ def test_reply_provider_binds_parent_snapshot_across_no_effect_restart(tmp_path)
 
     restarted = SQLiteDatabase(path)
     restarted_repository = SQLiteCommunicationRepository(restarted)
-    restarted.connection.execute(
-        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
-        ("Parent content changed after the confirmed no-effect attempt.", parent.message_id),
-    )
-    restarted.connection.commit()
     current_parent = restarted_repository.get(parent.message_id)
-    assert current_parent is not None
+    assert current_parent == parent
     outcome_calls = []
     second_provider = SQLiteSandboxCommunicationProvider(
         restarted,
@@ -295,21 +290,40 @@ def test_reply_provider_binds_parent_snapshot_across_no_effect_restart(tmp_path)
         or SandboxCommunicationOutcome.SUCCESS,
     )
 
+    delivered = second_provider.reply("reply:parent-bound", current_parent, reply)
+    assert delivered.direction == MessageDirection.OUTBOUND
+    assert outcome_calls == [("reply:parent-bound", 2)]
+    assert restarted.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
+        ("reply:parent-bound",),
+    ).fetchone()[0] == 2
+    assert second_provider.delivery_count("reply:parent-bound") == 1
+
+    restarted.connection.execute(
+        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+        ("Parent content changed after the confirmed no-effect attempt.", parent.message_id),
+    )
+    restarted.connection.commit()
+    changed_parent = restarted_repository.get(parent.message_id)
+    assert changed_parent is not None
+
     with pytest.raises(
         PreDeliveryCommunicationError,
         match="different parent snapshot",
     ):
-        second_provider.reply("reply:parent-bound", current_parent, reply)
+        second_provider.reply("reply:parent-bound", changed_parent, reply)
 
-    assert outcome_calls == []
+    assert outcome_calls == [("reply:parent-bound", 2)]
     assert restarted.connection.execute(
         "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
         ("reply:parent-bound",),
-    ).fetchone()[0] == 1
-    assert second_provider.delivery_count("reply:parent-bound") == 0
+    ).fetchone()[0] == 2
+    assert second_provider.delivery_count("reply:parent-bound") == 1
+    assert restarted.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        ("reply:parent-bound",),
+    ).fetchone() == (0,)
     restarted.close()
-
-
 def test_reply_provider_rejects_stale_parent_before_creating_intent(tmp_path):
     database = SQLiteDatabase(str(tmp_path / "stale-reply-parent.sqlite"))
     repository = SQLiteCommunicationRepository(database)
