@@ -224,6 +224,30 @@ class CommunicationService:
             raise ValueError("Operation is not a communication delivery.")
         message_id = str(operation.payload.get("message_id", ""))
         message = self._require_message(message_id)
+        if operation.action_type == "communication.send":
+            expected_payload = {"message_id": message.message_id}
+        else:
+            parent_id = operation.payload.get("parent_message_id")
+            if not isinstance(parent_id, str) or not parent_id:
+                raise ValueError("Reply reconciliation is missing its parent identity.")
+            parent = self._require_message(parent_id)
+            if (
+                parent.direction == MessageDirection.DRAFT
+                or message.thread_id != parent.thread_id
+                or message.in_reply_to != parent.message_id
+                or message.sender != parent.recipient
+                or message.recipient != parent.sender
+                or message.direction not in {MessageDirection.DRAFT, MessageDirection.OUTBOUND}
+            ):
+                raise ValueError("Reply reconciliation no longer matches its persisted parent.")
+            expected_payload = {
+                "message_id": message.message_id,
+                "parent_message_id": parent.message_id,
+            }
+        if dict(operation.payload) != expected_payload:
+            raise ValueError("Communication reconciliation payload does not match its durable intent.")
+        if not delivered and message.direction != MessageDirection.DRAFT:
+            raise ValueError("No-delivery reconciliation requires a persisted draft.")
         if delivered and operation.status == ExternalActionStatus.SUCCEEDED:
             if (
                 operation.result is None
