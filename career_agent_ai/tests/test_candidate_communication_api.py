@@ -2,17 +2,12 @@ from __future__ import annotations
 
 from io import BytesIO
 import json
-import sqlite3
 
 import pytest
 
 from career_agent_ai.application.api.candidate_communication_api import (
     CandidateCommunicationWSGIApp,
     candidate_communication_openapi_document,
-)
-from career_agent_ai.application.communication import (
-    CommunicationMessage,
-    MessageDirection,
 )
 from career_agent_ai.application.storage.sqlite_candidate_communication import (
     SQLiteCandidateCommunicationStore,
@@ -100,6 +95,29 @@ def create_reply(app, *, reply_id="reply-1", token="candidate-token"):
             "subject": "Re: Interview invitation",
             "body": "Thank you. Tuesday works for me.",
         },
+    )
+
+
+def request_raw(app, method, path, raw, *, token="candidate-token", query="",
+                content_type="application/json"):
+    captured = {}
+
+    def start_response(status, headers):
+        captured["status"] = status
+        captured["headers"] = headers
+
+    environ = {
+        "REQUEST_METHOD": method,
+        "PATH_INFO": path,
+        "QUERY_STRING": query,
+        "CONTENT_LENGTH": str(len(raw)),
+        "CONTENT_TYPE": content_type,
+        "HTTP_AUTHORIZATION": "" if token is None else f"Bearer {token}",
+        "wsgi.input": BytesIO(raw),
+    }
+    payload = b"".join(app(environ, start_response))
+    return captured["status"], dict(captured["headers"]), (
+        json.loads(payload.decode("utf-8")) if payload else None
     )
 
 
@@ -377,3 +395,58 @@ def test_candidate_communication_openapi_documents_strict_owner_scoped_contracts
     )
     assert approval["additionalProperties"] is False
     assert approval["properties"]["state_version"]["maximum"] == 2**63 - 1
+
+
+
+def test_candidate_communication_rejects_duplicate_json_members_and_excessive_nesting(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    duplicate = (
+        b'{"schema_version":1,"message_id":"inbound-1","message_id":"inbound-2",'
+        b'"thread_id":"thread-1","sender":"recruiter@example.test",'
+        b'"subject":"Hello","body":"Message"}'
+    )
+    status, _, response = request_raw(
+        app, "POST", f"{PREFIX}/import", duplicate
+    )
+    assert status == "400 Bad Request"
+    assert response == {"error": "invalid_request"}
+
+    nested = (
+        b'{"schema_version":1,"message_id":"inbound-1","thread_id":"thread-1",'
+        b'"sender":"recruiter@example.test","subject":"Hello","body":"Message",'
+        b'"extra":' + b"[" * 65 + b"0" + b"]" * 65 + b"}"
+    )
+    status, _, response = request_raw(
+        app, "POST", f"{PREFIX}/import", nested
+    )
+    assert status == "400 Bad Request"
+    assert response == {"error": "invalid_request"}
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+
+def test_candidate_communication_write_requires_json_content_type(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    raw = json.dumps({
+        "schema_version": 1,
+        "message_id": "inbound-1",
+        "thread_id": "thread-1",
+        "sender": "recruiter@example.test",
+        "subject": "Hello",
+        "body": "Message",
+    }).encode("utf-8")
+    status, _, response = request_raw(
+        app, "POST", f"{PREFIX}/import", raw, content_type="text/plain"
+    )
+    assert status == "415 Unsupported Media Type"
+    assert response == {"error": "unsupported_media_type"}
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
