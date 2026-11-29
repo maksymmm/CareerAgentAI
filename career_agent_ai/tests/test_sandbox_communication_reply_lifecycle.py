@@ -168,6 +168,10 @@ def test_reply_no_effect_requires_reopen_and_fresh_approval_after_restart(tmp_pa
     restarted, restarted_db, restarted_messages, restarted_operations, restarted_provider = (
         _stack(path, lambda _key, _attempt: SandboxCommunicationOutcome.SUCCESS)
     )
+    with pytest.raises(ValueError, match="not a communication send"):
+        restarted.reopen_failed_send(OPERATION_ID, reply.message_id)
+    assert restarted_operations.get(OPERATION_ID).status == ExternalActionStatus.FAILED
+
     reopened = restarted.reopen_failed(OPERATION_ID, reply.message_id)
     assert reopened.status == ExternalActionStatus.PREPARED
 
