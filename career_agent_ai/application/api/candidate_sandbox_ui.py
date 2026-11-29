@@ -47,6 +47,7 @@ _HTML = r"""<!doctype html>
     <a href="#overview-title">Run overview</a>
     <a href="#applications-title">My applications</a>
     <a href="#schedule-title">Interviews and events</a>
+    <a href="#communications-title">Messages</a>
   </nav>
   <main id="dashboard-content" tabindex="-1">
   <label>Bearer token <input id="token" type="password" autocomplete="off" required></label>
@@ -178,6 +179,51 @@ _HTML = r"""<!doctype html>
     <p id="event-detail-state" role="status"></p>
     <pre id="event-detail" role="region" aria-labelledby="event-detail-title" aria-busy="false"></pre>
     <p class="muted">Read-only schedule. No accept, decline, reschedule or calendar actions.</p>
+  </section>
+  <section aria-labelledby="communications-title">
+    <h2 id="communications-title" tabindex="-1">Messages and reply drafts</h2>
+    <p class="muted">No-network sandbox only. Import synthetic inbound messages, inspect your owned messages, and approve an exact reply preview. This page never reads a real inbox or sends a message.</p>
+    <fieldset id="communication-import-panel" tabindex="-1" aria-busy="false">
+      <legend>Import a synthetic inbound message</legend>
+      <label>Message ID <input id="communication-message-id" maxlength="200" required></label>
+      <label>Thread ID <input id="communication-thread-id" maxlength="200" required></label>
+      <label>Sender <input id="communication-sender" maxlength="200" required></label>
+      <label>Subject <input id="communication-subject" maxlength="500" required></label>
+      <label>Message body <textarea id="communication-body" maxlength="100000" required></textarea></label>
+      <p class="muted">The recipient is assigned from the authenticated candidate identity. It cannot be supplied by this form.</p>
+      <button id="import-message" type="button">Import synthetic message</button>
+      <p id="communication-import-state" role="status"></p>
+    </fieldset>
+    <fieldset id="communication-inbox-panel" tabindex="-1" aria-busy="false">
+      <legend>My messages</legend>
+      <button id="list-messages" type="button">Load my messages</button>
+      <ul id="owned-messages" aria-label="My messages" aria-busy="false"></ul>
+      <p id="messages-state" role="status"></p>
+      <button id="next-messages" type="button" disabled>Next message page</button>
+    </fieldset>
+    <fieldset id="reply-compose-panel" tabindex="-1" aria-busy="false">
+      <legend>Compose a reply draft</legend>
+      <p id="selected-parent-state" role="status">Select an owned inbound message before composing a reply.</p>
+      <label>New reply ID <input id="reply-id" maxlength="200" required></label>
+      <label>Reply subject <input id="reply-subject" maxlength="500" required></label>
+      <label>Reply body <textarea id="reply-body" maxlength="100000" required></textarea></label>
+      <button id="create-reply-draft" type="button" disabled>Create draft and preview</button>
+      <p id="reply-draft-state" role="status"></p>
+      <p class="muted">A saved draft ID is immutable. If you need different text, create a new reply ID and preview.</p>
+    </fieldset>
+    <fieldset id="reply-preview-panel" tabindex="-1" aria-busy="false">
+      <legend>Exact parent and reply preview</legend>
+      <label>Existing reply ID <input id="load-reply-id" maxlength="200"></label>
+      <button id="load-reply-preview" type="button">Load saved preview</button>
+      <h3 id="reply-parent-title">Parent message</h3>
+      <pre id="reply-parent-preview" role="region" aria-labelledby="reply-parent-title"></pre>
+      <h3 id="reply-body-title">Reply draft</h3>
+      <pre id="reply-body-preview" role="region" aria-labelledby="reply-body-title"></pre>
+      <p id="reply-preview-state" role="status">Load a saved preview or create a new draft.</p>
+      <label class="attestation"><input id="reply-approval-confirm" type="checkbox" disabled> I reviewed the exact parent and reply shown above.</label>
+      <button id="approve-reply-preview" type="button" disabled>Record approval for this exact reply</button>
+      <p class="muted">Approval creates a version-bound receipt only. It does not create a provider intent, attempt or delivery, and it does not send a message. After an uncertain response, reload the saved preview before deciding again.</p>
+    </fieldset>
   </section>
   <h2 id="result-title">Result</h2>
   <pre id="result" role="region" aria-labelledby="result-title" aria-live="polite">Ready.</pre>
@@ -1028,7 +1074,7 @@ _HTML = r"""<!doctype html>
     }
     byId('clear-session').addEventListener('click', () => {
       for (const id of ['token', 'profile', 'keyword', 'location', 'run-id', 'start-run-id', 'run-phase', 'application-status', 'event-status']) byId(id).value = '';
-      clearEvents(); clearApplications(); clearRunList(); invalidateInputContext();
+      clearEvents(); clearApplications(); clearRunList(); clearCommunications(); invalidateInputContext();
       byId('result').textContent = 'Session cleared from this tab. Enter credentials again to continue.';
     });
     byId('status').addEventListener('click', () => guarded(async () => {
@@ -1411,6 +1457,388 @@ _HTML = r"""<!doctype html>
       guarded(() => reconcileInterview(true)));
     byId('confirm-calendar-not-completed').addEventListener('click', () =>
       guarded(() => reconcileInterview(false)));
+
+    const communicationMessageFields = [
+      'message_id', 'thread_id', 'sender', 'recipient', 'subject',
+      'body', 'direction', 'created_at', 'in_reply_to',
+    ];
+    const communicationPreviewFields = [
+      'schema_version', 'reply_id', 'parent_message_id', 'thread_id',
+      'state_version', 'status', 'action_fingerprint', 'parent', 'reply',
+    ];
+    let messagesGeneration = 0;
+    let nextMessageCursor = null;
+    let selectedParentMessage = null;
+    let replyPreviewGeneration = 0;
+    let selectedReplyPreview = null;
+    let communicationWriteInFlight = false;
+    const communicationText = (value, maximum) =>
+      typeof value === 'string' && value.length > 0 && Array.from(value).length <= maximum;
+    const exactCommunicationObject = (value, fields) =>
+      value !== null && typeof value === 'object' && !Array.isArray(value) &&
+      Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+    function validCommunicationMessage(item) {
+      return exactCommunicationObject(item, communicationMessageFields) &&
+        communicationIdentifier(item.message_id) && communicationIdentifier(item.thread_id) &&
+        communicationIdentifier(item.sender) && communicationIdentifier(item.recipient) &&
+        communicationText(item.subject, 500) && communicationText(item.body, 100000) &&
+        ['inbound', 'outbound', 'draft'].includes(item.direction) &&
+        typeof item.created_at === 'string' && item.created_at.length <= 64 &&
+        Number.isFinite(Date.parse(item.created_at)) &&
+        (item.in_reply_to === null || communicationIdentifier(item.in_reply_to));
+    }
+    function validCommunicationPreview(preview) {
+      return exactCommunicationObject(preview, communicationPreviewFields) &&
+        preview.schema_version === 1 && communicationIdentifier(preview.reply_id) &&
+        communicationIdentifier(preview.parent_message_id) && communicationIdentifier(preview.thread_id) &&
+        Number.isSafeInteger(preview.state_version) && preview.state_version >= 1 &&
+        ['draft', 'approved'].includes(preview.status) &&
+        typeof preview.action_fingerprint === 'string' && /^[0-9a-f]{64}$/.test(preview.action_fingerprint) &&
+        validCommunicationMessage(preview.parent) && validCommunicationMessage(preview.reply) &&
+        preview.parent.message_id === preview.parent_message_id &&
+        preview.reply.message_id === preview.reply_id &&
+        preview.parent.direction === 'inbound' && preview.reply.direction === 'draft' &&
+        preview.parent.thread_id === preview.thread_id &&
+        preview.reply.thread_id === preview.parent.thread_id &&
+        preview.reply.in_reply_to === preview.parent.message_id &&
+        preview.reply.sender === preview.parent.recipient &&
+        preview.reply.recipient === preview.parent.sender;
+    }
+    function compareCommunicationIds(left, right) {
+      const leftScalars = Array.from(left, character => character.codePointAt(0));
+      const rightScalars = Array.from(right, character => character.codePointAt(0));
+      for (let index = 0; index < Math.min(leftScalars.length, rightScalars.length); index += 1) {
+        if (leftScalars[index] !== rightScalars[index]) return leftScalars[index] - rightScalars[index];
+      }
+      return leftScalars.length - rightScalars.length;
+    }
+    function communicationMessageSnapshot(message) {
+      return Object.fromEntries(communicationMessageFields.map(key => [key, message[key]]));
+    }
+    function setCommunicationWriteBusy(busy) {
+      communicationWriteInFlight = busy;
+      byId('import-message').disabled = busy;
+      byId('create-reply-draft').disabled = busy ||
+        !selectedParentMessage || selectedParentMessage.direction !== 'inbound';
+      byId('approve-reply-preview').disabled = busy || !selectedReplyPreview ||
+        selectedReplyPreview.status !== 'draft' || !byId('reply-approval-confirm').checked;
+    }
+    function clearReplyPreview(message = 'Load a saved preview or create a new draft.') {
+      replyPreviewGeneration += 1;
+      selectedReplyPreview = null;
+      byId('reply-parent-preview').textContent = '';
+      byId('reply-body-preview').textContent = '';
+      byId('reply-preview-state').textContent = message;
+      byId('reply-preview-panel').setAttribute('aria-busy', 'false');
+      byId('reply-approval-confirm').checked = false;
+      byId('reply-approval-confirm').disabled = true;
+      byId('approve-reply-preview').disabled = true;
+    }
+    function clearSelectedCommunicationParent() {
+      selectedParentMessage = null;
+      byId('selected-parent-state').textContent =
+        'Select an owned inbound message before composing a reply.';
+      byId('create-reply-draft').disabled = true;
+      clearReplyPreview();
+    }
+    function clearCommunications() {
+      messagesGeneration += 1;
+      nextMessageCursor = null;
+      selectedParentMessage = null;
+      byId('list-messages').disabled = false;
+      byId('owned-messages').setAttribute('aria-busy', 'false');
+      byId('owned-messages').replaceChildren();
+      byId('messages-state').textContent = '';
+      byId('next-messages').disabled = true;
+      byId('communication-import-state').textContent = '';
+      byId('selected-parent-state').textContent =
+        'Select an owned inbound message before composing a reply.';
+      byId('reply-draft-state').textContent = '';
+      for (const id of [
+        'communication-message-id', 'communication-thread-id', 'communication-sender',
+        'communication-subject', 'communication-body', 'reply-id', 'reply-subject',
+        'reply-body', 'load-reply-id',
+      ]) byId(id).value = '';
+      byId('communication-import-panel').setAttribute('aria-busy', 'false');
+      byId('communication-inbox-panel').setAttribute('aria-busy', 'false');
+      byId('reply-compose-panel').setAttribute('aria-busy', 'false');
+      clearReplyPreview();
+      setCommunicationWriteBusy(communicationWriteInFlight);
+    }
+    function renderCommunicationMessage(item) {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      const action = item.direction === 'inbound' ? 'Select inbound parent' :
+        item.direction === 'draft' ? 'Open saved reply preview' : 'Outbound message';
+      button.textContent = action + ': ' + item.subject + ' — ' + item.sender +
+        ' (' + item.direction + ')';
+      button.disabled = item.direction === 'outbound';
+      if (item.direction === 'inbound') {
+        button.addEventListener('click', () => guarded(async () => {
+          selectedParentMessage = communicationMessageSnapshot(item);
+          byId('selected-parent-state').textContent =
+            'Selected inbound message ' + item.message_id + ' from ' + item.sender + '.';
+          byId('reply-id').value = '';
+          byId('reply-subject').value = item.subject.startsWith('Re: ')
+            ? item.subject : 'Re: ' + item.subject;
+          byId('reply-body').value = '';
+          byId('load-reply-id').value = '';
+          clearReplyPreview('Review the selected parent, then create a new reply preview.');
+          setCommunicationWriteBusy(communicationWriteInFlight);
+        }, true));
+      } else if (item.direction === 'draft') {
+        button.addEventListener('click', () =>
+          guarded(() => loadReplyPreview(item.message_id), true));
+      }
+      row.append(button);
+      byId('owned-messages').append(row);
+    }
+    async function loadMessages(after = null) {
+      if (after === null) {
+        messagesGeneration += 1;
+        nextMessageCursor = null;
+        byId('owned-messages').replaceChildren();
+        clearSelectedCommunicationParent();
+      }
+      const generation = messagesGeneration;
+      byId('list-messages').disabled = true;
+      byId('next-messages').disabled = true;
+      byId('owned-messages').setAttribute('aria-busy', 'true');
+      byId('communication-inbox-panel').setAttribute('aria-busy', 'true');
+      byId('messages-state').textContent = 'Loading owned messages…';
+      try {
+        const query = '/v1/candidate/communications/messages?limit=25' +
+          (after === null ? '' : '&after=' + encodeURIComponent(after));
+        const page = await call(query, {}, 'Messages request failed.', true);
+        if (generation !== messagesGeneration) return;
+        if (!exactCommunicationObject(page, ['schema_version', 'items', 'next_cursor']) ||
+            page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+            !(page.next_cursor === null || communicationIdentifier(page.next_cursor)) ||
+            !page.items.every(validCommunicationMessage)) {
+          throw new Error('Invalid candidate message page.');
+        }
+        const ids = page.items.map(item => item.message_id);
+        if (new Set(ids).size !== ids.length ||
+            ids.some((id, index) => index > 0 &&
+              compareCommunicationIds(id, ids[index - 1]) <= 0) ||
+            (after !== null && ids.length > 0 && compareCommunicationIds(ids[0], after) <= 0) ||
+            (page.next_cursor !== null &&
+              (!ids.length || page.next_cursor !== ids[ids.length - 1] ||
+                (after !== null && compareCommunicationIds(page.next_cursor, after) <= 0)))) {
+          throw new Error('Invalid candidate message cursor.');
+        }
+        for (const item of page.items) renderCommunicationMessage(item);
+        nextMessageCursor = page.next_cursor;
+        byId('next-messages').disabled = nextMessageCursor === null;
+        byId('messages-state').textContent = pageSummary(
+          page.items.length, 'message', 'messages', nextMessageCursor !== null,
+        );
+      } catch (error) {
+        if (generation === messagesGeneration) {
+          byId('owned-messages').replaceChildren();
+          nextMessageCursor = null;
+          byId('next-messages').disabled = true;
+          byId('messages-state').textContent =
+            'Messages could not be loaded. Reload the page to retry.';
+        }
+        throw error;
+      } finally {
+        if (generation === messagesGeneration) {
+          byId('list-messages').disabled = false;
+          byId('owned-messages').setAttribute('aria-busy', 'false');
+          byId('communication-inbox-panel').setAttribute('aria-busy', 'false');
+        }
+      }
+    }
+    function renderReplyPreview(preview) {
+      selectedReplyPreview = preview;
+      selectedParentMessage = communicationMessageSnapshot(preview.parent);
+      byId('load-reply-id').value = preview.reply_id;
+      byId('reply-id').value = preview.reply_id;
+      byId('selected-parent-state').textContent =
+        'Selected inbound message ' + preview.parent_message_id + '.';
+      byId('reply-parent-preview').textContent =
+        JSON.stringify(communicationMessageSnapshot(preview.parent), null, 2);
+      byId('reply-body-preview').textContent =
+        JSON.stringify(communicationMessageSnapshot(preview.reply), null, 2);
+      byId('reply-preview-state').textContent = preview.status === 'approved'
+        ? 'Approved. Approval only; no message has been sent. Version ' + preview.state_version + '.'
+        : 'Draft preview ready. Review the exact parent and reply before approval. Version ' +
+          preview.state_version + '.';
+      byId('reply-approval-confirm').checked = false;
+      byId('reply-approval-confirm').disabled = preview.status !== 'draft';
+      byId('approve-reply-preview').disabled = true;
+      setCommunicationWriteBusy(communicationWriteInFlight);
+    }
+    async function loadReplyPreview(replyId = byId('load-reply-id').value) {
+      if (!communicationIdentifier(replyId)) throw new Error('Enter a valid saved reply ID.');
+      const generation = ++replyPreviewGeneration;
+      byId('reply-preview-panel').setAttribute('aria-busy', 'true');
+      byId('reply-preview-state').textContent = 'Loading the saved reply preview…';
+      byId('approve-reply-preview').disabled = true;
+      try {
+        const preview = await call(
+          '/v1/candidate/communications/reply-drafts?reply_id=' + encodeURIComponent(replyId),
+          {}, 'Reply preview request failed.', true,
+        );
+        if (generation !== replyPreviewGeneration) return;
+        if (!validCommunicationPreview(preview) || preview.reply_id !== replyId) {
+          throw new Error('Invalid saved reply preview.');
+        }
+        renderReplyPreview(preview);
+      } catch (error) {
+        if (generation === replyPreviewGeneration) {
+          clearReplyPreview('Saved preview unavailable or stale. Verify the reply ID and reload.');
+          byId('load-reply-id').value = replyId;
+        }
+        throw error;
+      } finally {
+        if (generation === replyPreviewGeneration) {
+          byId('reply-preview-panel').setAttribute('aria-busy', 'false');
+        }
+      }
+    }
+    async function importSyntheticMessage() {
+      if (communicationWriteInFlight) throw new Error('Wait for the current communication write to finish.');
+      const messageId = byId('communication-message-id').value;
+      const body = {
+        schema_version: 1,
+        message_id: messageId,
+        thread_id: byId('communication-thread-id').value,
+        sender: byId('communication-sender').value,
+        subject: byId('communication-subject').value,
+        body: byId('communication-body').value,
+      };
+      if (!communicationIdentifier(messageId)) throw new Error('Enter a valid synthetic message ID.');
+      communicationWriteInFlight = true;
+      setCommunicationWriteBusy(true);
+      byId('communication-import-panel').setAttribute('aria-busy', 'true');
+      byId('communication-import-state').textContent = 'Importing synthetic message…';
+      try {
+        const result = await call(
+          '/v1/candidate/communications/import',
+          {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)},
+          'Synthetic message import failed.', true,
+        );
+        if (!exactCommunicationObject(result, ['schema_version', 'message']) ||
+            result.schema_version !== 1 || !validCommunicationMessage(result.message) ||
+            result.message.message_id !== messageId || result.message.direction !== 'inbound') {
+          throw new Error('Invalid synthetic message import response.');
+        }
+        byId('communication-import-state').textContent =
+          'Synthetic inbound message imported. Recipient was assigned from your authenticated identity.';
+        await loadMessages();
+      } finally {
+        communicationWriteInFlight = false;
+        setCommunicationWriteBusy(false);
+        byId('communication-import-panel').setAttribute('aria-busy', 'false');
+      }
+    }
+    async function createReplyDraft() {
+      if (communicationWriteInFlight) throw new Error('Wait for the current communication write to finish.');
+      if (!selectedParentMessage || selectedParentMessage.direction !== 'inbound') {
+        throw new Error('Select an owned inbound parent before creating a reply.');
+      }
+      const replyId = byId('reply-id').value;
+      if (!communicationIdentifier(replyId)) throw new Error('Enter a valid new reply ID.');
+      const parentId = selectedParentMessage.message_id;
+      const body = {
+        schema_version: 1,
+        reply_id: replyId,
+        parent_message_id: parentId,
+        subject: byId('reply-subject').value,
+        body: byId('reply-body').value,
+      };
+      clearReplyPreview('Creating a sandbox reply draft…');
+      const activeGeneration = replyPreviewGeneration;
+      communicationWriteInFlight = true;
+      setCommunicationWriteBusy(true);
+      byId('reply-compose-panel').setAttribute('aria-busy', 'true');
+      byId('reply-draft-state').textContent = 'Saving the reply draft and exact preview…';
+      try {
+        const preview = await call(
+          '/v1/candidate/communications/reply-drafts',
+          {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)},
+          'Reply draft creation failed.', true,
+        );
+        if (activeGeneration !== replyPreviewGeneration) return;
+        if (!validCommunicationPreview(preview) || preview.reply_id !== replyId ||
+            preview.parent_message_id !== parentId || preview.status !== 'draft') {
+          throw new Error('Invalid reply draft preview response.');
+        }
+        renderReplyPreview(preview);
+        byId('reply-draft-state').textContent =
+          'Draft saved in the local sandbox. Inspect both snapshots before approval.';
+      } catch (error) {
+        if (activeGeneration === replyPreviewGeneration) {
+          clearReplyPreview('Draft result is unavailable. Reload the saved reply ID before retrying.');
+          byId('load-reply-id').value = replyId;
+        }
+        throw error;
+      } finally {
+        communicationWriteInFlight = false;
+        setCommunicationWriteBusy(false);
+        byId('reply-compose-panel').setAttribute('aria-busy', 'false');
+      }
+    }
+    async function approveReplyPreview() {
+      if (communicationWriteInFlight) throw new Error('Wait for the current communication write to finish.');
+      const preview = selectedReplyPreview;
+      if (!preview || preview.status !== 'draft' || !byId('reply-approval-confirm').checked) {
+        throw new Error('Review the exact draft and explicitly confirm before approval.');
+      }
+      const generation = replyPreviewGeneration;
+      communicationWriteInFlight = true;
+      setCommunicationWriteBusy(true);
+      byId('reply-preview-panel').setAttribute('aria-busy', 'true');
+      byId('reply-preview-state').textContent = 'Recording the exact version-bound approval…';
+      try {
+        const approved = await call(
+          '/v1/candidate/communications/reply-drafts/approve',
+          {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              schema_version: 1, reply_id: preview.reply_id,
+              state_version: preview.state_version,
+              action_fingerprint: preview.action_fingerprint,
+            })},
+          'Reply approval result is uncertain. Reload the saved preview.', true,
+        );
+        if (generation !== replyPreviewGeneration) return;
+        if (!validCommunicationPreview(approved) || approved.reply_id !== preview.reply_id ||
+            approved.parent_message_id !== preview.parent_message_id ||
+            approved.action_fingerprint !== preview.action_fingerprint ||
+            approved.status !== 'approved' || approved.state_version !== preview.state_version + 1) {
+          throw new Error('Invalid reply approval receipt.');
+        }
+        renderReplyPreview(approved);
+        byId('reply-preview-state').textContent =
+          'Approved. Approval only; no message has been sent. Version ' + approved.state_version + '.';
+      } catch (error) {
+        if (generation === replyPreviewGeneration) {
+          const replyId = preview.reply_id;
+          clearReplyPreview(error.code === 'reply_preview_conflict'
+            ? 'Preview changed. Reload the saved preview before deciding again.'
+            : 'Approval outcome is uncertain. Reload the saved preview before deciding again.');
+          byId('load-reply-id').value = replyId;
+        }
+        throw error;
+      } finally {
+        communicationWriteInFlight = false;
+        setCommunicationWriteBusy(false);
+        byId('reply-preview-panel').setAttribute('aria-busy', 'false');
+      }
+    }
+    byId('import-message').addEventListener('click', () => guarded(importSyntheticMessage, true));
+    byId('list-messages').addEventListener('click', () => guarded(() => loadMessages(), true));
+    byId('next-messages').addEventListener('click', () => guarded(() =>
+      nextMessageCursor === null ? Promise.resolve() : loadMessages(nextMessageCursor), true));
+    byId('create-reply-draft').addEventListener('click', () => guarded(createReplyDraft, true));
+    byId('load-reply-preview').addEventListener('click', () => guarded(() => loadReplyPreview(), true));
+    byId('approve-reply-preview').addEventListener('click', () => guarded(approveReplyPreview, true));
+    byId('reply-approval-confirm').addEventListener('change', () =>
+      setCommunicationWriteBusy(communicationWriteInFlight));
+    byId('token').addEventListener('input', clearCommunications);
   </script>
 </body>
 </html>

@@ -1059,3 +1059,18 @@ is bound to fingerprints of both the persisted parent and the draft. A parent or
 draft change invalidates the approval. The approval receipt does **not** send a
 message or create a provider delivery attempt; execution/reconciliation remains a
 separate, explicitly gated integration step. See ADR 0088.
+
+
+## Candidate communications dashboard
+
+The candidate sandbox Messages section uses the authenticated owner-scoped communication
+API. It can import synthetic inbound messages (the recipient is always assigned from
+the authenticated candidate), load bounded inbox pages, compose a reply draft from an
+owned inbound parent, and reload an exact saved preview after a browser restart. The
+dashboard validates allowlisted parent/reply snapshots and renders them as text rather
+than HTML. Approval requires an explicit checkbox and the current state version plus
+action fingerprint. The receipt is approval only: it does not create a provider intent,
+attempt or delivery and does not send a message. This remains a no-network sandbox,
+not a real inbox or production messaging integration. Chromium coverage exercises the
+complete import → inbox → draft → preview → approval → restart flow and verifies zero
+provider delivery ledger rows.
