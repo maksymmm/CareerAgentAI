@@ -170,3 +170,76 @@ def test_service_requires_a_verifiable_provider():
         CommunicationService(
             messages, provider, external, require_provider_evidence=True
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "changed_value"),
+    [
+        ("message_id", "message-other"),
+        ("thread_id", "thread-other"),
+        ("sender", "other-candidate@example.test"),
+        ("recipient", "other-recruiter@example.test"),
+        ("subject", "Changed subject"),
+        ("body", "Changed body"),
+        ("in_reply_to", "other-parent"),
+    ],
+)
+def test_no_effect_operation_remains_bound_to_original_message_after_restart(
+    tmp_path, field, changed_value
+):
+    path = str(tmp_path / "messages.db")
+    first_plan_calls = []
+    database = SQLiteDatabase(path)
+    provider = SQLiteSandboxCommunicationProvider(
+        database,
+        lambda key, attempt: (
+            first_plan_calls.append((key, attempt))
+            or SandboxCommunicationOutcome.NO_EFFECT
+        ),
+    )
+    original = _message()
+    provider.draft(original)
+
+    with pytest.raises(PreDeliveryCommunicationError, match="no delivery"):
+        provider.send("send:evidence", original)
+    assert first_plan_calls == [("send:evidence", 1)]
+    assert provider.verify_delivery("send:evidence").state == DeliveryEvidenceState.ABSENT_CONFIRMED
+    database.close()
+
+    retry_plan_calls = []
+    restarted = SQLiteDatabase(path)
+    provider = SQLiteSandboxCommunicationProvider(
+        restarted,
+        lambda key, attempt: (
+            retry_plan_calls.append((key, attempt))
+            or SandboxCommunicationOutcome.SUCCESS
+        ),
+    )
+    changed = CommunicationMessage(**{**original.__dict__, field: changed_value})
+    with pytest.raises(PreDeliveryCommunicationError, match="different message intent"):
+        provider.send("send:evidence", changed)
+
+    assert retry_plan_calls == []
+    assert provider.delivery_count("send:evidence") == 0
+    assert restarted.connection.execute(
+        "SELECT operation_id, attempt_no, outcome "
+        "FROM sandbox_communication_attempts ORDER BY attempt_no"
+    ).fetchall() == [("send:evidence", 1, "no_effect")]
+
+    delivered = provider.send("send:evidence", original)
+    assert delivered.direction == MessageDirection.OUTBOUND
+    assert retry_plan_calls == [("send:evidence", 2)]
+    assert provider.delivery_count("send:evidence") == 1
+    assert restarted.connection.execute(
+        "SELECT operation_id, attempt_no, outcome "
+        "FROM sandbox_communication_attempts ORDER BY attempt_no"
+    ).fetchall() == [
+        ("send:evidence", 1, "no_effect"),
+        ("send:evidence", 2, "success"),
+    ]
+    assert restarted.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries "
+        "WHERE operation_id = ?",
+        ("send:evidence",),
+    ).fetchone() == (0,)
+    restarted.close()
