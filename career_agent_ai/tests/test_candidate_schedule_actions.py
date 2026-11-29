@@ -450,6 +450,10 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
             assert "reconciliation_required" in rows
             action_button = page.locator("#owned-schedule-actions button")
             assert "owned-event" in action_button.get_attribute("aria-label")
+            action_button.click()
+            page.wait_for_function(
+                "document.getElementById('schedule-action-detail').textContent.includes('owned-event')"
+            )
             detail = page.locator("#schedule-action-detail").text_content() or ""
             assert '"event_id": "owned-event"' in detail
             assert '"action_kind": "reschedule"' in detail
