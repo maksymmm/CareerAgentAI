@@ -34,17 +34,30 @@ class _CommunicationActionAdapter:
         message = self._repository.get(str(payload["message_id"]))
         if message is None:
             raise ValueError("Prepared communication message no longer exists.")
+        parent: CommunicationMessage | None = None
+        if action_type == "communication.reply":
+            parent = self._repository.get(str(payload["parent_message_id"]))
+            if parent is None:
+                raise PreDeliveryCommunicationError(
+                    "Prepared communication reply parent no longer exists."
+                )
+            if (
+                message.thread_id != parent.thread_id
+                or message.in_reply_to != parent.message_id
+            ):
+                raise PreDeliveryCommunicationError(
+                    "Prepared communication reply no longer matches its parent."
+                )
+        elif action_type != "communication.send":
+            raise ValueError("Unsupported communication action type.")
         self._repository.claim_delivery(message.message_id, operation_id)
         try:
             if action_type == "communication.send":
                 delivered = self._provider.send(operation_id, message)
-            elif action_type == "communication.reply":
-                parent = self._repository.get(str(payload["parent_message_id"]))
-                if parent is None:
-                    raise ValueError("Reply parent no longer exists.")
-                delivered = self._provider.reply(operation_id, parent, message)
             else:
-                raise ValueError("Unsupported communication action type.")
+                if parent is None:
+                    raise ValueError("Prepared communication reply parent is missing.")
+                delivered = self._provider.reply(operation_id, parent, message)
         except PreDeliveryCommunicationError:
             self._repository.release_delivery(message.message_id, operation_id)
             raise
@@ -286,6 +299,8 @@ class CommunicationService:
         """Persist and send a reply once, retaining its conversation identifiers."""
         self._validate_human_approval(human_approved)
         parent = self._require_message(parent_message_id)
+        if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
+            raise ValueError("Reply identifiers do not match the parent message.")
         payload = {"message_id": reply.message_id, "parent_message_id": parent.message_id}
         existing_operation = self._external_actions.get(operation_id)
         if existing_operation is not None:
@@ -297,8 +312,6 @@ class CommunicationService:
             return self._execute(operation_id, human_approved)
         if reply.direction != MessageDirection.DRAFT:
             raise ValueError("A reply must initially be a draft.")
-        if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
-            raise ValueError("Reply identifiers do not match the persisted parent.")
         self._repository.save(reply)
         self._external_actions.prepare(
             operation_id,

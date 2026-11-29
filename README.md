@@ -1041,3 +1041,19 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Communication reply retry integrity
+
+Every reply retry revalidates the persisted parent-message and thread binding before
+reusing a prepared operation. The action adapter repeats that check before claiming
+the reply draft, so a missing or changed parent fails before provider I/O and cannot
+leave a delivery claim behind. Service and adapter regressions cover stale persisted
+parent state.
+
+## Independent CI coverage gate
+
+The CI workflow runs both pytest-cov and a separate two-decimal
+`python -m coverage report --precision=2 --fail-under=90` check. The independent
+check runs after the test step even when pytest fails, unless the workflow is
+cancelled, so a failed test run does not hide the coverage result.
