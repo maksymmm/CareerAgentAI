@@ -32,6 +32,7 @@ or checking the persisted approved interview action.
 - When evidence confirms absence, persist a new `APPROVE_INTERVIEW` human gate
   containing the exact previously approved event details, clear the old approval,
   and return without calling the provider again.
+- The browser accepts the resulting `interview_approval` phase and directs the candidate to reload the fresh prompt.
 - Reuse the same durable operation ID only after the candidate submits a fresh,
   version- and fingerprint-bound approval. A fresh decline terminates the run without
   a provider retry.
