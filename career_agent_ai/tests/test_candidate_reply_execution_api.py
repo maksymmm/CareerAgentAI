@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -12,11 +12,14 @@ from career_agent_ai.application.api.candidate_communication_api import (
     CandidateCommunicationWSGIApp,
     candidate_communication_openapi_document,
 )
-from career_agent_ai.application.communication import CommunicationMessage, MessageDirection
+from career_agent_ai.application.communication import CommunicationMessage, CommunicationService, MessageDirection
 from career_agent_ai.application.communication.communication_adapter import PreDeliveryCommunicationError
 from career_agent_ai.application.storage.sqlite_candidate_communication import SQLiteCandidateCommunicationStore
 from career_agent_ai.application.storage.sqlite_communication_repository import SQLiteCommunicationRepository
+from career_agent_ai.application.storage.sqlite_external_action_repository import SQLiteExternalActionOperationRepository
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.external_actions import ExternalActionService
+from career_agent_ai.application.external_actions.external_action_operation import ExternalActionStatus
 from career_agent_ai.application.storage.sqlite_sandbox_communication_provider import (
     SQLiteSandboxCommunicationProvider,
     SandboxCommunicationOutcome,
@@ -384,6 +387,98 @@ def test_concurrent_approved_reply_submissions_have_one_provider_effect(tmp_path
     assert state["attempts"] == 1
     assert state["deliveries"] == 1
     assert state["operation_status"] == "succeeded"
+
+
+def _mark_reply_operation_in_progress(path, approved, *, stale):
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteCommunicationRepository(database)
+    provider = SQLiteSandboxCommunicationProvider(database)
+    operations = SQLiteExternalActionOperationRepository(database)
+    service = ExternalActionService(
+        operations, CommunicationService.action_adapter(provider, repository)
+    )
+    operation = operation_id("candidate-1", "reply-1", approved["action_fingerprint"])
+    service.prepare(
+        operation, "communication.reply",
+        {"message_id": "reply-1", "parent_message_id": "inbound-1"},
+    )
+    operations.transition(
+        operation, ExternalActionStatus.PREPARED, ExternalActionStatus.IN_PROGRESS
+    )
+    if stale:
+        updated = (datetime.now(timezone.utc) - timedelta(seconds=301)).isoformat()
+        database.connection.execute(
+            "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+            (updated, operation),
+        )
+        database.connection.commit()
+    database.close()
+    return operation
+
+
+def test_live_in_progress_reply_is_not_reconciled_or_replayed(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    import_inbound(app)
+    _, _, draft = create_reply(app)
+    _, _, approved = approve(app, draft)
+    operation = _mark_reply_operation_in_progress(path, approved, stale=False)
+
+    status, _, pending = reconcile(app, approved, delivered=False)
+    assert status == "202 Accepted"
+    assert pending["status"] == "in_progress"
+    assert counts(path, operation) == {
+        "intents": 0, "attempts": 0, "deliveries": 0,
+        "replays": 0, "operation_status": "in_progress",
+    }
+
+
+def test_stale_in_progress_reply_promotes_to_evidence_reconciliation_without_replay(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    import_inbound(app)
+    _, _, draft = create_reply(app)
+    _, _, approved = approve(app, draft)
+    operation = _mark_reply_operation_in_progress(path, approved, stale=True)
+
+    status, _, reset = reconcile(app, approved, delivered=False)
+    assert status == "200 OK"
+    assert reset["status"] == "reapproval_required"
+    assert reset["preview"]["status"] == "draft"
+    assert counts(path, operation) == {
+        "intents": 0, "attempts": 0, "deliveries": 0,
+        "replays": 0, "operation_status": "prepared",
+    }
+
+
+def test_false_no_effect_attestation_cannot_clear_a_confirmed_delivery(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(
+        path, lambda _key, _attempt: SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    import_inbound(app)
+    _, _, draft = create_reply(app)
+    _, _, approved = approve(app, draft)
+    operation = operation_id("candidate-1", "reply-1", approved["action_fingerprint"])
+    status, _, pending = request(
+        app, "POST", f"{PREFIX}/reply-drafts/execute", body=execution_body(approved)
+    )
+    assert status == "202 Accepted"
+    assert pending["status"] == "reconciliation_required"
+
+    status, _, rejected = reconcile(app, approved, delivered=False)
+    assert status == "409 Conflict"
+    assert rejected == {"error": "reply_execution_conflict"}
+    assert counts(path, operation) == {
+        "intents": 1, "attempts": 1, "deliveries": 1,
+        "replays": 0, "operation_status": "reconciliation_required",
+    }
+    status, _, preview = request(
+        app, "GET", f"{PREFIX}/reply-drafts", query="reply_id=reply-1"
+    )
+    assert status == "200 OK"
+    assert preview["state_version"] == approved["state_version"]
+    assert preview["status"] == "approved"
 
 
 def test_parent_change_after_preview_blocks_execution_before_provider_intent(tmp_path):
