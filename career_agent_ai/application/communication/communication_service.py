@@ -20,7 +20,12 @@ from .communication_adapter import (
     PreDeliveryCommunicationError,
 )
 from .communication_repository import CommunicationRepository
-from .models import CommunicationMessage, MessageDirection, validate_identifier
+from .models import (
+    CommunicationMessage,
+    MessageDirection,
+    validate_identifier,
+    validate_reply_addressing,
+)
 
 
 class _CommunicationActionAdapter:
@@ -42,6 +47,16 @@ class _CommunicationActionAdapter:
                 parent = self._repository.get(str(payload["parent_message_id"]))
                 if parent is None:
                     raise ValueError("Reply parent no longer exists.")
+                if message.thread_id != parent.thread_id or message.in_reply_to != parent.message_id:
+                    raise PreDeliveryCommunicationError(
+                        "Reply identifiers no longer match the persisted parent."
+                    )
+                try:
+                    validate_reply_addressing(parent, message)
+                except (TypeError, ValueError) as exc:
+                    raise PreDeliveryCommunicationError(
+                        "Reply addresses no longer match the persisted parent."
+                    ) from exc
                 delivered = self._provider.reply(operation_id, parent, message)
             else:
                 raise ValueError("Unsupported communication action type.")
@@ -286,6 +301,7 @@ class CommunicationService:
         """Persist and send a reply once, retaining its conversation identifiers."""
         self._validate_human_approval(human_approved)
         parent = self._require_message(parent_message_id)
+        validate_reply_addressing(parent, reply)
         payload = {"message_id": reply.message_id, "parent_message_id": parent.message_id}
         existing_operation = self._external_actions.get(operation_id)
         if existing_operation is not None:

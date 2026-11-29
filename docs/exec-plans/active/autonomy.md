@@ -1590,3 +1590,13 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate reply envelope integrity: the communication service and no-network
+provider boundary now require every reply sender/recipient pair to exactly reverse
+the persisted parent message addresses. Invalid addresses are rejected before the
+reply draft, durable operation, provider attempt, or delivery ledger can be written;
+retries re-check the same parent binding. SQLite sandbox regressions cover both
+rejection and a correctly addressed, evidence-verifiable single delivery.
+Next: expose owner-scoped candidate reply composition with a version-bound preview
+and explicit approval, then carry the same envelope binding through restart recovery.
