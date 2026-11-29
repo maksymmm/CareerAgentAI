@@ -31,6 +31,9 @@ or checking the persisted approved interview action.
 - Keep provider evidence verification in `SchedulingService`; inconclusive or
   mismatched evidence remains a conflict and cannot change loop state.
 - When evidence confirms completion, continue the existing idempotent success path.
+- Permit replay of a durable `SUCCEEDED` operation for a completed observation or
+  `PREPARED` operation for an absent observation when the loop snapshot write failed
+  after the operation commit; reject every other status combination.
 - When evidence confirms absence, persist a new `APPROVE_INTERVIEW` human gate
   containing the exact previously approved event details, clear the old approval,
   and return without calling the provider again.
@@ -47,5 +50,5 @@ or checking the persisted approved interview action.
 - The same operation identity is preserved, retaining provider idempotency and
   durable recovery history.
 - Rebound operation/event IDs and payload event IDs fail before provider evidence lookup.
-- Regression tests cover restart, fresh approval, decline, and operation/event/payload
+- Regression tests cover restart, fresh approval, decline, operation/event/payload, and the crash window between durable operation reconciliation and loop snapshot persistence
   identity tampering using only synthetic data and local fake providers.
