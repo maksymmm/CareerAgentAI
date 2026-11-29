@@ -568,6 +568,36 @@ class CandidateCommunicationWSGIApp:
             if operation is None:
                 raise KeyError("Unknown reply execution.")
             self._validate_operation(operation, reply_id, preview["parent_message_id"])
+            if operation.status.value == "in_progress":
+                parent = store.get_owned_message(owner, preview["parent_message_id"])
+                reply = CommunicationMessage(
+                    message_id=preview["reply"]["message_id"],
+                    thread_id=preview["reply"]["thread_id"],
+                    sender=preview["reply"]["sender"],
+                    recipient=preview["reply"]["recipient"],
+                    subject=preview["reply"]["subject"],
+                    body=preview["reply"]["body"],
+                    direction=MessageDirection(preview["reply"]["direction"]),
+                    created_at=datetime.fromisoformat(preview["reply"]["created_at"]),
+                    in_reply_to=preview["reply"]["in_reply_to"],
+                )
+                communication.reply(
+                    operation_id, parent.message_id, reply, human_approved=True
+                )
+                operation = communication.get_operation(operation_id)
+                if operation is None:
+                    raise ValueError("Reply operation disappeared during recovery.")
+                if operation.status.value == "in_progress":
+                    current = store.get_reply_preview(owner, reply_id)
+                    return self._respond(
+                        start_response, "202 Accepted",
+                        self._execution_snapshot(operation, current),
+                    )
+            if operation.status.value == "succeeded":
+                current = store.get_reply_preview(owner, reply_id)
+                return self._respond(
+                    start_response, "200 OK", self._execution_snapshot(operation, current)
+                )
             if operation.status.value != "reconciliation_required":
                 raise CandidateCommunicationConflictError(
                     "Reply operation is not awaiting provider reconciliation."
