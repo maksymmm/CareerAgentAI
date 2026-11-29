@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
@@ -32,26 +33,33 @@ class SQLiteCandidateCommunicationStore:
         """Bind one already-persisted message to exactly one candidate owner."""
         owner = validate_identifier(user_id, "user_id")
         identifier = validate_identifier(message_id, "message_id")
-        row = self._database.connection.execute(
-            "SELECT direction FROM communication_messages WHERE message_id = ?",
-            (identifier,),
-        ).fetchone()
-        if row is None:
-            raise KeyError("Communication message does not exist.")
-        existing = self._database.connection.execute(
-            "SELECT user_id FROM candidate_communication_message_owners WHERE message_id = ?",
-            (identifier,),
-        ).fetchone()
-        if existing is not None:
-            if existing[0] != owner:
-                raise PermissionError("Communication message belongs to another candidate.")
-            return
-        self._database.connection.execute(
-            "INSERT INTO candidate_communication_message_owners "
-            "(message_id, user_id, created_at_epoch_us) VALUES (?, ?, ?)",
-            (identifier, owner, self._now_epoch_microseconds()),
-        )
-        self._database.connection.commit()
+        self._begin_write()
+        try:
+            row = self._database.connection.execute(
+                "SELECT direction FROM communication_messages WHERE message_id = ?",
+                (identifier,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Communication message does not exist.")
+            existing = self._database.connection.execute(
+                "SELECT user_id FROM candidate_communication_message_owners WHERE message_id = ?",
+                (identifier,),
+            ).fetchone()
+            if existing is not None:
+                if existing[0] != owner:
+                    raise PermissionError("Communication message belongs to another candidate.")
+                self._database.connection.commit()
+                return
+            self._database.connection.execute(
+                "INSERT INTO candidate_communication_message_owners "
+                "(message_id, user_id, created_at_epoch_us) VALUES (?, ?, ?)",
+                (identifier, owner, self._now_epoch_microseconds()),
+            )
+            self._database.connection.commit()
+        except Exception:
+            if self._database.connection.in_transaction:
+                self._database.connection.rollback()
+            raise
 
     def get_owned_message(self, user_id: str, message_id: str) -> CommunicationMessage:
         """Load a message only after its trusted owner row matches the caller."""
@@ -144,36 +152,45 @@ class SQLiteCandidateCommunicationStore:
         action_fingerprint = self._action_fingerprint(
             parent_fingerprint, reply_fingerprint
         )
-        existing = self._database.connection.execute(
-            """SELECT user_id, parent_message_id, parent_fingerprint,
-                      reply_fingerprint, action_fingerprint, state_version, status
-               FROM candidate_reply_approvals WHERE reply_message_id = ?""",
-            (reply_id,),
-        ).fetchone()
-        if existing is not None:
-            expected = (
-                owner, parent_id, parent_fingerprint, reply_fingerprint,
-                action_fingerprint,
-            )
-            if tuple(existing[:5]) != expected:
-                raise CandidateCommunicationConflictError(
-                    "Reply ID is already bound to another candidate preview."
+        self._begin_write()
+        try:
+            existing = self._database.connection.execute(
+                """SELECT user_id, parent_message_id, parent_fingerprint,
+                          reply_fingerprint, action_fingerprint
+                   FROM candidate_reply_approvals WHERE reply_message_id = ?""",
+                (reply_id,),
+            ).fetchone()
+            if existing is not None:
+                expected = (
+                    owner, parent_id, parent_fingerprint, reply_fingerprint,
+                    action_fingerprint,
                 )
-            return self.get_reply_preview(owner, reply_id)
-        now = self._now_epoch_microseconds()
-        self._database.connection.execute(
-            """INSERT INTO candidate_reply_approvals (
-                   reply_message_id, user_id, parent_message_id,
-                   parent_fingerprint, reply_fingerprint, action_fingerprint,
-                   state_version, status, created_at_epoch_us, updated_at_epoch_us
-               ) VALUES (?, ?, ?, ?, ?, ?, 1, 'draft', ?, ?)""",
-            (
-                reply_id, owner, parent_id, parent_fingerprint,
-                reply_fingerprint, action_fingerprint, now, now,
-            ),
-        )
-        self._database.connection.commit()
-        return self.get_reply_preview(owner, reply_id)
+                if tuple(existing) != expected:
+                    raise CandidateCommunicationConflictError(
+                        "Reply ID is already bound to another candidate preview."
+                    )
+                result = self.get_reply_preview(owner, reply_id)
+                self._database.connection.commit()
+                return result
+            now = self._now_epoch_microseconds()
+            self._database.connection.execute(
+                """INSERT INTO candidate_reply_approvals (
+                       reply_message_id, user_id, parent_message_id,
+                       parent_fingerprint, reply_fingerprint, action_fingerprint,
+                       state_version, status, created_at_epoch_us, updated_at_epoch_us
+                   ) VALUES (?, ?, ?, ?, ?, ?, 1, 'draft', ?, ?)""",
+                (
+                    reply_id, owner, parent_id, parent_fingerprint,
+                    reply_fingerprint, action_fingerprint, now, now,
+                ),
+            )
+            result = self.get_reply_preview(owner, reply_id)
+            self._database.connection.commit()
+            return result
+        except Exception:
+            if self._database.connection.in_transaction:
+                self._database.connection.rollback()
+            raise
 
     def get_reply_preview(self, user_id: str, reply_message_id: str) -> dict[str, Any]:
         """Return the exact owner-bound parent/reply snapshot and approval version."""
@@ -225,47 +242,56 @@ class SQLiteCandidateCommunicationStore:
         expected_state_version: int,
         action_fingerprint: str,
     ) -> dict[str, Any]:
-        """Persist explicit approval only for the exact current parent/draft snapshot."""
-        if type(expected_state_version) is not int or expected_state_version < 1:
-            raise ValueError("state_version must be a positive integer.")
+        """Atomically approve only the exact current parent/draft snapshot."""
+        if type(expected_state_version) is not int or not 1 <= expected_state_version <= (2**63 - 1):
+            raise ValueError("state_version must be a positive SQLite integer.")
         if (
             not isinstance(action_fingerprint, str)
             or re.fullmatch(r"[0-9a-f]{64}", action_fingerprint) is None
         ):
             raise ValueError("action_fingerprint is malformed.")
-        current = self.get_reply_preview(user_id, reply_message_id)
-        if (
-            current["state_version"] != expected_state_version
-            or current["action_fingerprint"] != action_fingerprint
-        ):
-            raise CandidateCommunicationConflictError(
-                "Reply approval does not match the current preview version."
+        self._begin_write()
+        try:
+            current = self.get_reply_preview(user_id, reply_message_id)
+            if (
+                current["state_version"] != expected_state_version
+                or current["action_fingerprint"] != action_fingerprint
+            ):
+                raise CandidateCommunicationConflictError(
+                    "Reply approval does not match the current preview version."
+                )
+            if current["status"] == "approved":
+                self._database.connection.commit()
+                return current
+            if current["status"] != "draft":
+                raise CandidateCommunicationConflictError(
+                    "Reply draft is not awaiting approval."
+                )
+            cursor = self._database.connection.execute(
+                """UPDATE candidate_reply_approvals
+                   SET status = 'approved', state_version = state_version + 1,
+                       updated_at_epoch_us = ?
+                   WHERE reply_message_id = ? AND user_id = ?
+                     AND state_version = ? AND status = 'draft'
+                     AND action_fingerprint = ?""",
+                (
+                    self._now_epoch_microseconds(), current["reply_id"],
+                    validate_identifier(user_id, "user_id"), expected_state_version,
+                    action_fingerprint,
+                ),
             )
-        if current["status"] == "approved":
-            return current
-        if current["status"] != "draft":
-            raise CandidateCommunicationConflictError(
-                "Reply draft is not awaiting approval."
-            )
-        cursor = self._database.connection.execute(
-            """UPDATE candidate_reply_approvals
-               SET status = 'approved', state_version = state_version + 1,
-                   updated_at_epoch_us = ?
-               WHERE reply_message_id = ? AND user_id = ?
-                 AND state_version = ? AND status = 'draft'
-                 AND action_fingerprint = ?""",
-            (
-                self._now_epoch_microseconds(), current["reply_id"],
-                validate_identifier(user_id, "user_id"), expected_state_version,
-                action_fingerprint,
-            ),
-        )
-        self._database.connection.commit()
-        if cursor.rowcount != 1:
-            raise CandidateCommunicationConflictError(
-                "Reply approval lost a concurrent state-version race."
-            )
-        return self.get_reply_preview(user_id, reply_message_id)
+            if cursor.rowcount != 1:
+                raise CandidateCommunicationConflictError(
+                    "Reply approval lost a concurrent state-version race."
+                )
+            result = self.get_reply_preview(user_id, reply_message_id)
+            self._database.connection.commit()
+            return result
+        except Exception:
+            if self._database.connection.in_transaction:
+                self._database.connection.rollback()
+            raise
+
 
     @staticmethod
     def _message_snapshot(message: CommunicationMessage) -> dict[str, Any]:
@@ -300,6 +326,14 @@ class SQLiteCandidateCommunicationStore:
     @staticmethod
     def _now_epoch_microseconds() -> int:
         return int(datetime.now(timezone.utc).timestamp() * 1_000_000)
+
+    def _begin_write(self) -> None:
+        try:
+            self._database.connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise CandidateCommunicationConflictError(
+                "Candidate communication state is busy; no change was made."
+            ) from exc
 
     def _create_schema(self) -> None:
         connection = self._database.connection
