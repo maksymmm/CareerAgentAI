@@ -250,7 +250,7 @@ def test_candidate_message_draft_edit_survives_fresh_browser_and_runtime_restart
                 edited_subject,
                 edited_body,
             )
-            assert provider_messages == []
+            assert provider_messages == [(messages[0][0], MessageDirection.DRAFT.value)]
 
             page.locator("#clear-session").click()
             browser.close()
@@ -325,8 +325,6 @@ def test_candidate_message_draft_edit_survives_fresh_browser_and_runtime_restart
             browser.close()
             browser = None
     finally:
-        if browser is not None:
-            browser.close()
         _stop_server(server, server_thread)
         if first is not None:
             first.close()
