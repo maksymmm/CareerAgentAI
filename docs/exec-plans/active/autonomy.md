@@ -1590,3 +1590,11 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Communication reply parent validity: a reply may target an inbound or outbound message,
+but never an unsent draft. The service rejects a draft parent before persisting the reply
+or preparing an external action; the deterministic fake provider independently rejects
+direct calls to the same invalid boundary. Regressions prove both paths produce zero
+provider calls and no operation or reply row.
+Next: carry this invariant through the durable sandbox reply provider and authenticated
+candidate-facing reply workflow.

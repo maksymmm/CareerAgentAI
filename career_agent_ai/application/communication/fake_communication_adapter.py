@@ -45,6 +45,10 @@ class FakeCommunicationAdapter:
         self, operation_id: str, parent: CommunicationMessage, reply: CommunicationMessage
     ) -> CommunicationMessage:
         """Simulate an idempotent reply in the parent's thread."""
+        if parent.direction == MessageDirection.DRAFT:
+            raise PreDeliveryCommunicationError(
+                "A reply cannot target a draft parent message."
+            )
         if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
             raise ValueError("Reply identifiers do not match the parent message.")
         return self._deliver("reply", operation_id, reply)

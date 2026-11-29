@@ -13,6 +13,9 @@ from career_agent_ai.application.communication import (
     FakeCommunicationAdapter,
     MessageDirection,
 )
+from career_agent_ai.application.communication.communication_adapter import (
+    PreDeliveryCommunicationError,
+)
 from career_agent_ai.application.external_actions import (
     ExternalActionOperation,
     ExternalActionService,
@@ -425,6 +428,33 @@ def test_read_validates_and_persists_inbound_provider_content():
 
     assert service.read("message-1") == inbound
     assert repository.get("message-1") == inbound
+
+
+def test_reply_rejects_draft_parent_before_persisting_or_preparing_action():
+    service, repository, operations, provider = stack(SQLiteDatabase())
+    parent = message(direction=MessageDirection.DRAFT)
+    repository.save(parent)
+    reply = message("message-2", in_reply_to=parent.message_id)
+
+    with pytest.raises(ValueError, match="reply parent must already be delivered"):
+        service.reply(
+            "reply:draft-parent", parent.message_id, reply, human_approved=True
+        )
+
+    assert operations.get("reply:draft-parent") is None
+    assert repository.get(reply.message_id) is None
+    assert provider.calls == []
+
+
+def test_fake_provider_rejects_direct_reply_to_draft_parent_before_delivery():
+    provider = FakeCommunicationAdapter()
+    parent = message(direction=MessageDirection.DRAFT)
+    reply = message("message-2", in_reply_to=parent.message_id)
+
+    with pytest.raises(PreDeliveryCommunicationError, match="draft parent"):
+        provider.reply("reply:draft-parent", parent, reply)
+
+    assert provider.calls == []
 
 
 def test_reply_rejects_mismatched_parent_before_action_is_prepared():
