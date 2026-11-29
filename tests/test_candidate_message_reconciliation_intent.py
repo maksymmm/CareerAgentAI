@@ -328,7 +328,7 @@ def test_chromium_requires_exact_message_intent_before_attestation_and_clears_on
                 route.fulfill(status=404, json={"error": "not_found"})
 
         page.route("**/*", route_request)
-        page.goto("http://candidate.test/sandbox/candidate")
+        page.goto("http://localhost/sandbox/candidate")
         page.locator("#token").fill("sandbox-token")
         page.locator("#run-id").fill("run-1")
         page.locator("#status").click()
