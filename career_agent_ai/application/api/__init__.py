@@ -5,6 +5,10 @@ from .candidate_approval_api import (
     candidate_approval_openapi_document,
     start_owner_scoped_run,
 )
+from .candidate_communication_api import (
+    CandidateCommunicationWSGIApp,
+    candidate_communication_openapi_document,
+)
 
 from .operational_api import OperationalApiService, OperationalWSGIApp, openapi_document
 from .promotion_approval_api import (
@@ -17,6 +21,8 @@ __all__ = [
     "CandidateApprovalWSGIApp",
     "candidate_approval_openapi_document",
     "start_owner_scoped_run",
+    "CandidateCommunicationWSGIApp",
+    "candidate_communication_openapi_document",
     "OperationalApiService",
     "OperationalWSGIApp",
     "openapi_document",

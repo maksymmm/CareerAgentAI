@@ -91,6 +91,16 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
             raise KeyError(f"Unknown sandbox-provider message: {normalized!r}")
         return message
 
+    def seed_inbound(self, message: CommunicationMessage) -> CommunicationMessage:
+        """Import one synthetic inbound message without creating delivery evidence."""
+        if not isinstance(message, CommunicationMessage):
+            raise TypeError("message must be a CommunicationMessage.")
+        if message.direction != MessageDirection.INBOUND or message.in_reply_to is not None:
+            raise ValueError("Only a new inbound message can be imported into the sandbox.")
+        self.calls.append(("import_inbound", message.message_id))
+        self._save_message(message)
+        return message
+
     def _deliver(
         self, action: str, operation_id: str, message: CommunicationMessage
     ) -> CommunicationMessage:

@@ -1590,3 +1590,14 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate inbox and reply preview: the authenticated sandbox now supports a
+synthetic inbound-message import, owner-filtered inbox keyset pages, reply draft
+creation through the no-network SQLite communication provider, and a durable
+version-bound approval receipt. The receipt fingerprints both the persisted inbound
+parent and the complete reply draft; a parent/draft change invalidates it. Import,
+preview, and approval create no communication intent, attempt, or delivery and
+never contact a network provider. Next: connect the version-bound approval receipt
+to the hardened sandbox reply execution/reconciliation path, including exact parent
+binding, fresh approval after confirmed NO_EFFECT, and browser/runtime restart recovery.
