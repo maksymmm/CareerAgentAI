@@ -1613,3 +1613,15 @@ closed rather than silently adopting a new parent. Regressions cover stale reads
 parent mutation after a no-effect restart, and legacy unbound operations.
 Next: expose this provider contract through an owner-scoped candidate reply approval
 workflow with explicit no-effect recovery and browser/runtime restart acceptance.
+
+
+Sandbox reply parent writer-contention acceptance: the full
+CommunicationService -> external-action adapter -> SQLite provider path now has a
+two-connection regression for the time-of-check/time-of-use window. After the adapter
+loads the parent and claims the draft, a competing BEGIN IMMEDIATE writer changes
+the parent while the provider waits for its own write lock. Once the writer commits,
+the provider rejects the stale snapshot before consuming its outcome plan or writing
+reply intent, parent binding, attempt, or delivery; the local delivery claim is
+released and the operation is durably classified as failed. Next: expose the reply
+contract through an owner-scoped candidate approval workflow with explicit no-effect
+recovery and browser/runtime restart acceptance.
