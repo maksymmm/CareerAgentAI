@@ -360,10 +360,25 @@ class CandidateCommunicationWSGIApp:
 
     @classmethod
     def _execution_query(cls, environ: Mapping[str, Any]) -> tuple[str, str]:
-        reply_id = cls._canonical_identifier(
-            cls._single_query_value(environ, "reply_id"), "reply_id"
+        query = str(environ.get("QUERY_STRING", ""))
+        if len(query) > 1_000 or re.search(r"%(?![0-9A-Fa-f]{2})", query):
+            raise ValueError("Query string is malformed or too long.")
+        pairs = parse_qsl(
+            query,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=2,
+            errors="strict",
         )
-        fingerprint = cls._single_query_value(environ, "action_fingerprint")
+        values = dict(pairs)
+        if len(pairs) != 2 or len(values) != 2 or set(values) != {
+            "reply_id", "action_fingerprint"
+        }:
+            raise ValueError(
+                "Execution lookup requires exactly one reply_id and one action_fingerprint."
+            )
+        reply_id = cls._canonical_identifier(values["reply_id"], "reply_id")
+        fingerprint = values["action_fingerprint"]
         if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
             raise ValueError("action_fingerprint is malformed.")
         return reply_id, fingerprint

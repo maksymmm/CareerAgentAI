@@ -217,7 +217,19 @@ def test_crash_after_committed_effect_recovers_without_second_effect(path):
     assert crashing.status() == ExternalActionStatus.IN_PROGRESS
     crashing.close()
 
+    stale = sqlite3.connect(path)
+    stale.execute(
+        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        ("2000-01-01T00:00:00+00:00", OP),
+    )
+    stale.commit()
+    stale.close()
+
     recovered = Stack(path, always(OUTCOME.NO_EFFECT), evidence=True)
+    # A second service submission observes the expired in-progress claim and promotes
+    # it to reconciliation without invoking the provider a second time.
+    assert recovered.service.submit(OP, **_submit_kwargs()) is None
+    assert recovered.status() == REQUIRED
     recovered.service.resolve_reconciliation(OP, submitted=True, provider_submission_id=PID)
     assert recovered.status() == ExternalActionStatus.SUCCEEDED
     entries = recovered.provider.ledger_entries()

@@ -582,3 +582,22 @@ def test_candidate_reply_execution_openapi_is_strict_and_owner_authenticated(tmp
     assert headers["WWW-Authenticate"] == "Bearer"
     assert response == {"error": "unauthorized"}
     assert not path.exists()
+
+def test_execution_lookup_rejects_duplicate_and_unknown_query_fields_before_storage(tmp_path):
+    path = tmp_path / "not-created.sqlite"
+    app = CandidateCommunicationWSGIApp(
+        database_path=str(path),
+        resolve_bearer=lambda token: "candidate-1" if token == "candidate-token" else None,
+    )
+    fingerprint = "a" * 64
+    invalid_queries = (
+        f"reply_id=reply-1&reply_id=reply-2&action_fingerprint={fingerprint}",
+        f"reply_id=reply-1&action_fingerprint={fingerprint}&extra=1",
+    )
+    for query in invalid_queries:
+        status, _, response = request(
+            app, "GET", f"{PREFIX}/reply-drafts/execution", query=query
+        )
+        assert status == "400 Bad Request"
+        assert response == {"error": "invalid_request"}
+    assert not path.exists()

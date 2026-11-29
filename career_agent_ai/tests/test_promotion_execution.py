@@ -199,6 +199,11 @@ def test_restart_converts_in_progress_transition_to_reconciliation(tmp_path):
         ExternalActionStatus.PREPARED,
         ExternalActionStatus.IN_PROGRESS,
     )
+    first_database.connection.execute(
+        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        ("2000-01-01T00:00:00+00:00", "promote:restart"),
+    )
+    first_database.connection.commit()
     first_database.close()
 
     second_database = SQLiteDatabase(path)

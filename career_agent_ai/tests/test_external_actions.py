@@ -223,6 +223,11 @@ def test_restart_marks_in_progress_operation_for_reconciliation(tmp_path):
         ExternalActionStatus.PREPARED,
         ExternalActionStatus.IN_PROGRESS,
     )
+    first_database.connection.execute(
+        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        ("2000-01-01T00:00:00+00:00", "operation-1"),
+    )
+    first_database.connection.commit()
     first_database.close()
 
     adapter = RecordingAdapter()

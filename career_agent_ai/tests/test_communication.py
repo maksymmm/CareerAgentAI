@@ -34,11 +34,16 @@ def message(
     direction: MessageDirection = MessageDirection.DRAFT,
     in_reply_to: str | None = None,
 ) -> CommunicationMessage:
+    sender, recipient = (
+        ("recruiter@example.test", "candidate@example.test")
+        if direction == MessageDirection.INBOUND
+        else ("candidate@example.test", "recruiter@example.test")
+    )
     return CommunicationMessage(
         message_id=message_id,
         thread_id=thread_id,
-        sender="candidate@example.test",
-        recipient="recruiter@example.test",
+        sender=sender,
+        recipient=recipient,
         subject="Opportunity",
         body="Hello,\nI am interested.",
         direction=direction,
@@ -264,6 +269,11 @@ def test_ambiguous_in_flight_send_requires_reconciliation_without_provider_call(
     operations.transition(
         "send:1", ExternalActionStatus.PREPARED, ExternalActionStatus.IN_PROGRESS
     )
+    database.connection.execute(
+        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        ("2000-01-01T00:00:00+00:00", "send:1"),
+    )
+    database.connection.commit()
 
     assert service.send("send:1", "message-1", human_approved=True) is None
     assert operations.get("send:1").status == ExternalActionStatus.RECONCILIATION_REQUIRED

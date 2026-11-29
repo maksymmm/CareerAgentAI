@@ -246,8 +246,13 @@ class CommunicationService:
             }
         if dict(operation.payload) != expected_payload:
             raise ValueError("Communication reconciliation payload does not match its durable intent.")
-        if not delivered and message.direction != MessageDirection.DRAFT:
-            raise ValueError("No-delivery reconciliation requires a persisted draft.")
+        if not delivered and message.direction not in {
+            MessageDirection.DRAFT, MessageDirection.OUTBOUND
+        }:
+            raise ValueError(
+                "No-delivery reconciliation requires a persisted draft or a locally "
+                "promoted outbound message awaiting verified restoration."
+            )
         if delivered and operation.status == ExternalActionStatus.SUCCEEDED:
             if (
                 operation.result is None
