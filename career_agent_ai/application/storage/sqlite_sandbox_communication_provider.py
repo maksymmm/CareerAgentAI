@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from dataclasses import replace
 from enum import Enum
 from hashlib import sha256
@@ -129,8 +130,12 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         try:
             if expected_parent is not None:
                 persisted_parent = self._load_message(expected_parent.message_id)
+                communication_parent = self._load_communication_message(
+                    expected_parent.message_id
+                )
                 if (
                     persisted_parent != expected_parent
+                    or (communication_parent is not None and communication_parent != expected_parent)
                     or expected_parent.direction not in {
                         MessageDirection.INBOUND, MessageDirection.OUTBOUND
                     }
@@ -289,6 +294,27 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         if row is None:
             return None
         from datetime import datetime
+        return CommunicationMessage(
+            message_id=row[0], thread_id=row[1], sender=row[2], recipient=row[3],
+            subject=row[4], body=row[5], direction=MessageDirection(row[6]),
+            created_at=datetime.fromisoformat(row[7]), in_reply_to=row[8],
+        )
+
+    def _load_communication_message(self, message_id: str) -> CommunicationMessage | None:
+        """Read the application repository's parent snapshot under the same write lock."""
+        table = self._database.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'communication_messages'"
+        ).fetchone()
+        if table is None:
+            return None
+        row = self._database.connection.execute(
+            """SELECT message_id, thread_id, sender, recipient, subject, body,
+                      direction, created_at, in_reply_to
+               FROM communication_messages WHERE message_id = ?""",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return None
         return CommunicationMessage(
             message_id=row[0], thread_id=row[1], sender=row[2], recipient=row[3],
             subject=row[4], body=row[5], direction=MessageDirection(row[6]),
