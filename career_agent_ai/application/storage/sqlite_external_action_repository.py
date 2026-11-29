@@ -19,9 +19,10 @@ from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository):
     """SQLite persistence with atomic lifecycle transitions and JSON validation."""
 
-    def __init__(self, database: SQLiteDatabase) -> None:
+    def __init__(self, database: SQLiteDatabase, *, initialize: bool = True) -> None:
         self._database = database
-        self._create_schema()
+        if initialize:
+            self._create_schema()
 
     def create(self, operation: ExternalActionOperation) -> ExternalActionOperation:
         """Persist intent idempotently while rejecting identifier reuse."""
