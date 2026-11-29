@@ -1545,10 +1545,27 @@ class AutonomousCareerLoop:
                 durable_operation is not None
                 and durable_operation.status == ExternalActionStatus.FAILED
             ):
-                raise _RecoverableCareerLoopError(
-                    "Message delivery failed before any provider effect; "
-                    "the approved operation can be retried deliberately."
+                # A confirmed no-effect attempt does not authorize an automatic
+                # resend after continue/restart. Revoke the old approval and put
+                # the exact persisted draft back behind a fresh candidate decision.
+                state.approved_human_action = None
+                state.phase = CareerLoopPhase.MESSAGE_APPROVAL
+                state.pending_human_action = HumanActionEvent(
+                    kind=HumanActionKind.APPROVE_MESSAGE,
+                    title="Re-approve recruiter/employer message after confirmed no delivery",
+                    details={
+                        "message_id": state.message_id,
+                        "sender": persisted.sender,
+                        "recipient": persisted.recipient,
+                        "subject": persisted.subject,
+                        "body": persisted.body,
+                        "instruction": (
+                            "The provider confirmed that the previous attempt created no delivery. "
+                            "Review this exact draft and explicitly approve another attempt."
+                        ),
+                    },
                 )
+                return
             if (
                 durable_operation is not None
                 and durable_operation.status
