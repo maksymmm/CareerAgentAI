@@ -203,18 +203,6 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
         first.close()
         first = None
 
-        # Drop the injected write failure. continue_run must detect the durable
-        # failed send, revoke the stale approval and persist a fresh approval prompt
-        # instead of replaying the provider call.
-        database = SQLiteDatabase(database_path)
-        try:
-            database.connection.execute(
-                "DROP TRIGGER reject_message_reapproval_transition"
-            )
-            database.connection.commit()
-        finally:
-            database.close()
-
         second = build_runtime(second_success_plan)
         assert _message_evidence(database_path) == before_restart
 
