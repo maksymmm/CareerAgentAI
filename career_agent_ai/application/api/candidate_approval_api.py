@@ -68,6 +68,9 @@ class CandidateApprovalLoop(Protocol):
         self, run_id: str, *, user_id: str, delivered: bool,
         expected_state_version: int | None = None,
     ): ...
+    def get_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]: ...
     def resolve_interview_reconciliation(
         self, run_id: str, *, user_id: str, completed: bool,
         provider_event_id: str | None = None,
@@ -151,7 +154,8 @@ class CandidateApprovalWSGIApp:
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
-                             "message-reconciliation", "interview-reconciliation"}
+                             "message-reconciliation", "interview-reconciliation",
+                             "interview-reconciliation-intent"}
         )
         if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule:
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
@@ -389,6 +393,20 @@ class CandidateApprovalWSGIApp:
                 return self._respond(
                     start_response, "200 OK",
                     {"run_id": result.run_id, "phase": result.phase.value},
+                )
+            if parts[4] == "interview-reconciliation-intent":
+                if method != "GET":
+                    return self._respond(
+                        start_response, "405 Method Not Allowed",
+                        {"error": "method_not_allowed"}, [("Allow", "GET")],
+                    )
+                if str(environ.get("QUERY_STRING", "")):
+                    return self._respond(
+                        start_response, "400 Bad Request", {"error": "invalid_request"}
+                    )
+                return self._respond(
+                    start_response, "200 OK",
+                    self._loop.get_interview_reconciliation_intent(run_id, user_id=user_id),
                 )
             if parts[4] == "interview-reconciliation":
                 if method != "POST":
@@ -1300,6 +1318,58 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                         "405": {"description": "Only POST is allowed", "content": content(error_schema)},
                         "415": {"description": "Request body is not application/json", "content": content(error_schema)},
                     },
+                },
+            },
+        },
+    }
+    document["paths"]["/v1/candidate/runs/{run_id}/interview-reconciliation-intent"] = {
+        "parameters": [{
+            "name": "run_id", "in": "path", "required": True,
+            "schema": {"type": "string", "minLength": 1, "maxLength": 200,
+                       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]*$"},
+        }],
+        "get": {
+            "operationId": "getCandidateInterviewReconciliationIntent",
+            "security": [{"bearerAuth": []}],
+            "responses": {
+                "200": {
+                    "description": "Read-only allowlisted intent for the exact pending interview reconciliation",
+                    "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                    "content": content({
+                        "type": "object",
+                        "required": ["schema_version", "run_id", "state_version", "phase",
+                                     "action_kind", "title", "details"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "schema_version": {"const": 1},
+                            "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                            "state_version": {"type": "integer", "minimum": 0,
+                                              "maximum": 9223372036854775807},
+                            "phase": {"const": "interview_reconciliation"},
+                            "action_kind": {"const": "reconcile_interview_response"},
+                            "title": {"const": "Reconcile ambiguous interview/calendar response"},
+                            "details": {
+                                "type": "object",
+                                "required": ["event_id", "employer", "local_date",
+                                             "local_start_time", "timezone", "instruction"],
+                                "additionalProperties": False,
+                                "properties": {
+                                    "event_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "employer": {"type": "string", "minLength": 1, "maxLength": 500},
+                                    "local_date": {"type": "string", "format": "date"},
+                                    "local_start_time": {"type": "string", "minLength": 8, "maxLength": 32},
+                                    "timezone": {"type": "string", "minLength": 1, "maxLength": 100},
+                                    "instruction": {"const": "Verify with the calendar provider whether the interview acceptance was recorded before continuing."},
+                                },
+                            },
+                        },
+                    }),
+                },
+                **common_responses,
+                "405": {
+                    "description": "Only GET is allowed",
+                    "headers": {"Allow": {"schema": {"const": "GET"}}},
+                    "content": content(error_schema),
                 },
             },
         },

@@ -1041,3 +1041,17 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate interview reconciliation intent
+
+Authenticated `GET /v1/candidate/runs/{run_id}/interview-reconciliation-intent`
+returns a read-only, version-bound allowlist for the exact pending interview response.
+It exposes the candidate-owned event ID, employer, local date/time, timezone and
+verification instruction, but never the internal external-action operation ID or
+provider event ID. The projection checks owner metadata before decoding the stored
+snapshot, validates the phase/action/version and immutable event binding, and opens
+SQLite read-only. The dashboard loads this intent after status and keeps reconciliation
+attestation disabled until the exact response validates. A run/token/version change
+clears the displayed intent and all attestation controls. The GET path performs no
+provider I/O, lease acquisition, workflow mutation or calendar action.

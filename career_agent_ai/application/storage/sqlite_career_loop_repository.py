@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from math import isfinite
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
 
 from career_agent_ai.application.career.autonomous_loop_models import (
@@ -15,6 +16,7 @@ from career_agent_ai.application.career.autonomous_loop_models import (
     HumanActionEvent,
     HumanActionKind,
     candidate_snapshot_sha256,
+    validate_loop_identifier,
 )
 from career_agent_ai.application.career.autonomous_loop_repository import CareerLoopConflictError
 from career_agent_ai.application.jobs.adaptive_job_ranker import AdaptiveJobRanker
@@ -785,6 +787,136 @@ class SQLiteCandidateRunStatusProjection:
         if row is None or row[0] != owner:
             raise KeyError("Unknown autonomous career loop for this user.")
         return self._status_from_row(identifier, row, owner=owner)
+
+
+    def get_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Return a read-only, candidate-safe snapshot of one pending interview intent."""
+        identifier = validate_loop_identifier(run_id, "run_id", maximum=200)
+        owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
+        row = self._database.connection.execute(
+            """
+            SELECT owner_user_id, phase, payload_json, version
+            FROM autonomous_career_loops
+            WHERE run_id = ?
+            """,
+            (identifier,),
+        ).fetchone()
+        if row is None or row[0] != owner:
+            raise KeyError("Unknown autonomous career loop for this user.")
+        try:
+            payload = json.loads(
+                row[2],
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError("Invalid JSON constant.")
+                ),
+            )
+            if not isinstance(payload, dict) or payload.get("run_id") != identifier:
+                raise ValueError("Persisted run identity is malformed.")
+            payload_phase = payload.get("phase")
+            if payload_phase != row[1]:
+                raise ValueError("Persisted run phase is inconsistent.")
+            if payload_phase != CareerLoopPhase.INTERVIEW_RECONCILIATION.value:
+                raise KeyError("Interview reconciliation is not pending.")
+            version = payload.get("version")
+            if (
+                type(version) is not int
+                or not 0 <= version <= 9_223_372_036_854_775_807
+                or version != row[3]
+            ):
+                raise ValueError("Persisted run version is malformed.")
+            request = payload.get("request")
+            if not isinstance(request, dict) or request.get("user_id") != owner:
+                raise ValueError("Persisted run owner is inconsistent.")
+            action = payload.get("pending_human_action")
+            if not isinstance(action, dict):
+                raise KeyError("Interview reconciliation is not pending.")
+            if action.get("kind") != HumanActionKind.RECONCILE_INTERVIEW_RESPONSE.value:
+                raise KeyError("Interview reconciliation is not pending.")
+            title = action.get("title")
+            if title != "Reconcile ambiguous interview/calendar response":
+                raise ValueError("Persisted interview reconciliation title is malformed.")
+            details = action.get("details")
+            if not isinstance(details, dict):
+                raise ValueError("Persisted interview reconciliation details are malformed.")
+            operation_id = validate_loop_identifier(
+                details.get("operation_id"), "operation_id", maximum=200
+            )
+            event_id = validate_loop_identifier(
+                details.get("event_id"), "event_id", maximum=200
+            )
+            if not operation_id or request.get("schedule_event_id") != event_id:
+                raise ValueError("Persisted interview intent identity is inconsistent.")
+
+            employer = details.get("employer")
+            if (
+                not isinstance(employer, str)
+                or not employer
+                or len(employer) > 500
+                or employer != employer.strip()
+                or any(
+                    ord(character) < 32
+                    or 127 <= ord(character) <= 159
+                    or 0xD800 <= ord(character) <= 0xDFFF
+                    for character in employer
+                )
+            ):
+                raise ValueError("Persisted interview employer is malformed.")
+            employer.encode("utf-8")
+
+            local_date = details.get("local_date")
+            if (
+                not isinstance(local_date, str)
+                or len(local_date) != 10
+                or date.fromisoformat(local_date).isoformat() != local_date
+            ):
+                raise ValueError("Persisted interview date is malformed.")
+            local_start_time = details.get("local_start_time")
+            if not isinstance(local_start_time, str):
+                raise ValueError("Persisted interview time is malformed.")
+            parsed_time = time.fromisoformat(local_start_time)
+            if parsed_time.tzinfo is not None or parsed_time.isoformat() != local_start_time:
+                raise ValueError("Persisted interview time is malformed.")
+            timezone_name = details.get("timezone")
+            if (
+                not isinstance(timezone_name, str)
+                or not timezone_name
+                or len(timezone_name) > 100
+                or timezone_name != timezone_name.strip()
+            ):
+                raise ValueError("Persisted interview timezone is malformed.")
+            try:
+                ZoneInfo(timezone_name)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError("Persisted interview timezone is malformed.") from exc
+            instruction = details.get("instruction")
+            if instruction != (
+                "Verify with the calendar provider whether the interview "
+                "acceptance was recorded before continuing."
+            ):
+                raise ValueError("Persisted interview instruction is malformed.")
+        except KeyError:
+            raise
+        except (TypeError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Persisted interview reconciliation intent is malformed.") from exc
+
+        return {
+            "schema_version": 1,
+            "run_id": identifier,
+            "state_version": version,
+            "phase": CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
+            "action_kind": HumanActionKind.RECONCILE_INTERVIEW_RESPONSE.value,
+            "title": title,
+            "details": {
+                "event_id": event_id,
+                "employer": employer,
+                "local_date": local_date,
+                "local_start_time": local_start_time,
+                "timezone": timezone_name,
+                "instruction": instruction,
+            },
+        }
 
     @staticmethod
     def _status_from_row(identifier: str, row: tuple[Any, ...], *, owner: str) -> dict[str, Any]:

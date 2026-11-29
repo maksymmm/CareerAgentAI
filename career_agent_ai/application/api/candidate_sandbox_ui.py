@@ -121,6 +121,7 @@ _HTML = r"""<!doctype html>
   <fieldset id="interview-reconciliation-panel" tabindex="-1" aria-busy="false">
     <legend>Interview calendar reconciliation</legend>
     <p id="interview-reconciliation-state" role="status">Refresh a run in interview reconciliation before recording independently verified calendar evidence.</p>
+    <pre id="interview-reconciliation-intent" aria-live="polite"></pre>
     <label>Provider event ID
       <input id="provider-event-id" autocomplete="off" maxlength="1000" disabled>
     </label>
@@ -199,6 +200,7 @@ _HTML = r"""<!doctype html>
     let messageReconciliationVersion = null;
     let interviewReconciliationAvailable = false;
     let interviewReconciliationVersion = null;
+    let interviewIntentGeneration = 0;
     let latestStartRequest = 0;
     let approvalPromptGeneration = 0;
     let latestResultRequest = 0;
@@ -874,24 +876,67 @@ _HTML = r"""<!doctype html>
     }
     function invalidateInterviewReconciliation(message =
       'Refresh a run in interview reconciliation before recording independently verified calendar evidence.') {
+      interviewIntentGeneration += 1;
       interviewReconciliationAvailable = false;
       interviewReconciliationVersion = null;
       byId('interview-reconciliation-state').textContent = message;
+      byId('interview-reconciliation-intent').textContent = '';
       byId('provider-event-id').value = '';
       byId('provider-event-id').disabled = true;
       setReconciliationAttestation('interview-reconciliation-verified', false);
       byId('confirm-calendar-completed').disabled = true; byId('confirm-calendar-not-completed').disabled = true;
     }
     function enableInterviewReconciliation(version) {
+      interviewIntentGeneration += 1;
       if (interviewReconciliationVersion !== version) byId('provider-event-id').value = '';
+      interviewReconciliationAvailable = false;
+      interviewReconciliationVersion = version;
+      byId('interview-reconciliation-state').textContent =
+        'Loading the exact pending calendar intent…';
+      byId('interview-reconciliation-intent').textContent = 'Loading…';
+      byId('provider-event-id').disabled = true;
+      setReconciliationAttestation('interview-reconciliation-verified', false);
+      byId('confirm-calendar-completed').disabled = true;
+      byId('confirm-calendar-not-completed').disabled = true;
+    }
+    async function loadInterviewReconciliationIntent(version, runId, contextGeneration) {
+      const generation = ++interviewIntentGeneration;
+      const intent = await call(runPath('/interview-reconciliation-intent'), {},
+        'Interview reconciliation intent request failed.', true);
+      if (generation !== interviewIntentGeneration ||
+          contextGeneration !== inputContextGeneration || runId !== byId('run-id').value) return;
+      const fields = ['schema_version', 'run_id', 'state_version', 'phase',
+        'action_kind', 'title', 'details'];
+      const detailFields = ['event_id', 'employer', 'local_date',
+        'local_start_time', 'timezone', 'instruction'];
+      const details = intent && intent.details;
+      if (!intent || typeof intent !== 'object' || Array.isArray(intent) ||
+          Object.keys(intent).length !== fields.length || !fields.every(key => Object.hasOwn(intent, key)) ||
+          intent.schema_version !== 1 || intent.run_id !== runId ||
+          intent.state_version !== version || intent.phase !== 'interview_reconciliation' ||
+          intent.action_kind !== 'reconcile_interview_response' ||
+          intent.title !== 'Reconcile ambiguous interview/calendar response' ||
+          !details || typeof details !== 'object' || Array.isArray(details) ||
+          Object.keys(details).length !== detailFields.length ||
+          !detailFields.every(key => Object.hasOwn(details, key)) ||
+          !eventId(details.event_id) ||
+          !validApprovalText(details.employer, 500) || !details.employer.trim() ||
+          !calendarDate(details.local_date) || !localTime(details.local_start_time) ||
+          !timezoneName(details.timezone) ||
+          details.instruction !== 'Verify with the calendar provider whether the interview acceptance was recorded before continuing.') {
+        throw new Error('Invalid interview reconciliation intent.');
+      }
+      byId('interview-reconciliation-intent').textContent =
+        'Employer: ' + details.employer + '\n' +
+        'Event: ' + details.event_id + '\n' +
+        'Local date/time: ' + details.local_date + ' ' + details.local_start_time + '\n' +
+        'Timezone: ' + details.timezone + '\n\n' + details.instruction;
       interviewReconciliationAvailable = true;
       interviewReconciliationVersion = version;
       byId('interview-reconciliation-state').textContent =
-        'Verify the calendar provider outcome outside this sandbox, then record one result for the displayed version.';
+        'Review this exact pending intent, verify the calendar provider outcome independently, then attest to this run version.';
       byId('provider-event-id').disabled = false;
       setReconciliationAttestation('interview-reconciliation-verified', true);
-      byId('confirm-calendar-completed').disabled = true;
-      byId('confirm-calendar-not-completed').disabled = true;
     }
     function bindReconciliationAttestation(id, available, buttons) {
       byId(id).addEventListener('change', event => { const enabled = available() && event.currentTarget.checked;
@@ -1070,6 +1115,8 @@ _HTML = r"""<!doctype html>
         }
         if (snapshot.phase === 'interview_reconciliation' && snapshot.waiting_for_human) {
           enableInterviewReconciliation(snapshot.state_version);
+          await loadInterviewReconciliationIntent(
+            snapshot.state_version, runId, statusContextGeneration);
         } else {
           invalidateInterviewReconciliation();
         }

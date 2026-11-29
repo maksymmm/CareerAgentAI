@@ -16,6 +16,22 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Candidate interview reconciliation intent (ADR 0082): authenticated read-only
+`GET /v1/candidate/runs/{run_id}/interview-reconciliation-intent` restores the exact
+pending calendar-response context after restart. The projection filters by trusted
+owner before JSON parsing, binds the stored run/version/phase/action to the original
+schedule event, validates the local date/time and IANA timezone, and returns only the
+candidate-safe event ID, employer, local time and instruction. Internal operation and
+provider event IDs remain private. The dashboard requires a successful exact-version
+intent read before enabling candidate attestation; run/token/version changes clear the
+intent and controls. The GET path opens existing SQLite read-only and performs no
+provider I/O or workflow mutation. Regression coverage includes owner isolation,
+malformed owned state, absent/foreign runs, read-only byte stability, strict HTTP and
+OpenAPI contracts, and Chromium stale-context invalidation. Next: prove candidate-
+approved interview acceptance TIMEOUT_AFTER_EFFECT recovery across a fresh browser
+and runtime, with one sandbox calendar effect and zero provider replay.
+
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory

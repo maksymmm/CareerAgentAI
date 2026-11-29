@@ -189,6 +189,21 @@ class RuntimeCandidateApp:
         finally:
             database.close()
 
+
+    def get_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Read a candidate-safe interview intent without writes or calendar I/O."""
+        if self._closed:
+            raise RuntimeError("Candidate sandbox runtime is closed.")
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            return SQLiteCandidateRunStatusProjection(
+                database
+            ).get_interview_reconciliation_intent(run_id, user_id=user_id)
+        finally:
+            database.close()
+
     def list_applications(self, *, user_id: str, limit: int = 25,
                           after: str | None = None,
                           status: JobApplicationStatus | None = None) -> dict[str, Any]:
@@ -320,6 +335,19 @@ class _RequestCandidateLoop:
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
             return SQLiteCandidateRunStatusProjection(database).get(run_id, user_id=user_id)
+        finally:
+            database.close()
+
+
+    def get_interview_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Read the exact pending interview intent using request-local read-only storage."""
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            return SQLiteCandidateRunStatusProjection(
+                database
+            ).get_interview_reconciliation_intent(run_id, user_id=user_id)
         finally:
             database.close()
 
