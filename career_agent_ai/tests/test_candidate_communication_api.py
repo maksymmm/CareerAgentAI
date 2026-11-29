@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -19,6 +20,7 @@ from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_sandbox_communication_provider import (
     SQLiteSandboxCommunicationProvider,
 )
+from career_agent_ai.application.communication import CommunicationMessage, MessageDirection
 
 
 PREFIX = "/v1/candidate/communications"
@@ -450,3 +452,73 @@ def test_candidate_communication_write_requires_json_content_type(tmp_path):
         "sandbox_communication_attempts": 0,
         "sandbox_communication_deliveries": 0,
     }
+
+
+
+def test_synthetic_inbound_import_recovers_provider_only_persistence(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    database = SQLiteDatabase(str(path))
+    provider = SQLiteSandboxCommunicationProvider(database)
+    provider.seed_inbound(
+        CommunicationMessage(
+            message_id="inbound-1",
+            thread_id="thread-1",
+            sender="recruiter@example.test",
+            recipient="candidate-1",
+            subject="Interview invitation",
+            body="Would Tuesday work for a conversation?",
+            direction=MessageDirection.INBOUND,
+            created_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        )
+    )
+    database.close()
+
+    status, _, response = import_inbound(app)
+    assert status == "201 Created"
+    assert response["message"]["created_at"] == "2026-01-02T00:00:00+00:00"
+    status, _, page = request(app, "GET", f"{PREFIX}/messages")
+    assert status == "200 OK"
+    assert [item["message_id"] for item in page["items"]] == ["inbound-1"]
+
+
+def test_reply_draft_recovers_provider_only_persistence_and_missing_preview_receipt(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    assert import_inbound(app)[0] == "201 Created"
+
+    database = SQLiteDatabase(str(path))
+    provider = SQLiteSandboxCommunicationProvider(database)
+    provider.draft(
+        CommunicationMessage(
+            message_id="reply-1",
+            thread_id="thread-1",
+            sender="candidate-1",
+            recipient="recruiter@example.test",
+            subject="Re: Interview invitation",
+            body="Thank you. Tuesday works for me.",
+            direction=MessageDirection.DRAFT,
+            created_at=datetime(2026, 1, 3, tzinfo=timezone.utc),
+            in_reply_to="inbound-1",
+        )
+    )
+    database.close()
+
+    status, _, preview = create_reply(app)
+    assert status == "201 Created"
+    assert preview["status"] == "draft"
+    assert preview["reply"]["created_at"] == "2026-01-03T00:00:00+00:00"
+    assert database_counts(path) == {
+        "sandbox_communication_intents": 0,
+        "sandbox_communication_attempts": 0,
+        "sandbox_communication_deliveries": 0,
+    }
+
+
+def test_repeated_synthetic_import_is_idempotent_for_the_same_owner_and_content(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    first = import_inbound(app)[2]["message"]
+    second_status, _, second = import_inbound(app)
+    assert second_status == "201 Created"
+    assert second["message"] == first
