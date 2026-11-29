@@ -1091,3 +1091,8 @@ requires a new approval before reusing the same operation. Ambiguous outcomes re
 until an explicit, version-bound reconciliation request is checked against provider evidence.
 Live operations are protected by the bounded in-progress grace period. No real inbox or
 network provider is used.
+
+
+### Candidate reply execution dashboard
+
+The candidate Messages section now separates approval from execution. After reviewing the exact parent and reply, the candidate records the version-bound approval and then checks a second confirmation before executing through the local SQLite no-network provider. The dashboard reads durable execution status after reload, prevents a second send after delivery, and exposes explicit reconciliation only for ambiguous operations. Positive and negative reconciliation choices are verified against provider evidence; a confirmed no-effect result requires a fresh approval before retry. Chromium coverage verifies one sandbox delivery, zero replays, and restoration of the delivered state after browser reload.
