@@ -1590,3 +1590,17 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Calendar sandbox evidence integrity: positive evidence now requires the effect row's
+SHA-256 fingerprint to match its durable intent, a recognized action whose expected
+status matches the persisted event, and a non-empty provider event identity. The
+snapshot decoder rejects duplicate/escaped-equivalent JSON members, unknown or missing
+fields, nested values, non-finite constants, invalid types, oversized snapshots and
+versions outside SQLite's signed 64-bit range. Malformed evidence remains ambiguous;
+it cannot mark an operation succeeded or permit a retry. Regression tests corrupt each
+binding independently and prove the operation and source event remain unchanged.
+The full CI test job now runs an independent two-decimal coverage CLI gate after pytest,
+including when pytest fails unless cancelled.
+Next: continue candidate-facing calendar recovery and version-bound decline/reschedule
+workflows on isolated branches while independent review of existing PRs is pending.
