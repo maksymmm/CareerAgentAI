@@ -1585,10 +1585,6 @@ class AutonomousCareerLoop:
                 "recipient": message.recipient,
                 "subject": message.subject,
                 "body": message.body,
-                "instruction": (
-                    "The provider confirmed that the previous attempt created no delivery. "
-                    "Review this exact draft and explicitly approve another attempt."
-                ),
             },
         )
 
