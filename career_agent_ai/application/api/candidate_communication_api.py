@@ -36,6 +36,10 @@ from career_agent_ai.application.storage.sqlite_sandbox_communication_provider i
 )
 
 
+class UnsupportedCandidateCommunicationMediaType(ValueError):
+    """Raised when a candidate communication write uses a non-JSON content type."""
+
+
 class CandidateCommunicationWSGIApp:
     """Serve sandbox inbox/reply-preview routes and delegate all other candidate routes."""
 
@@ -243,6 +247,11 @@ class CandidateCommunicationWSGIApp:
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
         except (KeyError, PermissionError):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
+        except UnsupportedCandidateCommunicationMediaType:
+            return self._respond(
+                start_response, "415 Unsupported Media Type",
+                {"error": "unsupported_media_type"},
+            )
         except CandidateCommunicationConflictError:
             return self._respond(
                 start_response, "409 Conflict", {"error": "reply_preview_conflict"}
@@ -405,7 +414,9 @@ class CandidateCommunicationWSGIApp:
     def _require_json_content_type(environ: Mapping[str, Any]) -> None:
         media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
         if media_type.strip().casefold() != "application/json":
-            raise ValueError("Content-Type must be application/json.")
+            raise UnsupportedCandidateCommunicationMediaType(
+                "Content-Type must be application/json."
+            )
 
     @classmethod
     def _message_query(cls, environ: Mapping[str, Any]) -> tuple[int, str | None]:
@@ -465,7 +476,6 @@ def candidate_communication_openapi_document() -> dict[str, Any]:
         "type": "string", "minLength": 1, "maxLength": 200,
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]*$",
     }
-    text = {"type": "string", "minLength": 1}
     import_schema = {
         "type": "object",
         "required": ["schema_version", "message_id", "thread_id", "sender", "subject", "body"],
