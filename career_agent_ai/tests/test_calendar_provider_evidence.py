@@ -199,3 +199,122 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
     with pytest.raises(CalendarReconciliationEvidenceError, match="existing provider"):
         service.resolve_reconciliation("accept:evidence", completed=True)
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "duplicate_member",
+        "unknown_member",
+        "missing_nullable_member",
+        "boolean_version",
+        "non_finite_version",
+        "nested_value",
+        "oversized_snapshot",
+    ],
+)
+def test_malformed_calendar_effect_evidence_fails_closed(tmp_path, corruption):
+    database = SQLiteDatabase(str(tmp_path / "calendar.db"))
+    service, provider, operations = _stack(
+        database,
+        lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT,
+    )
+    source = _event()
+    service.add_event(source)
+    assert service.accept(
+        "accept:evidence", source.event_id, human_approved=True
+    ) is None
+    row = database.connection.execute(
+        "SELECT event_json FROM sandbox_calendar_effects WHERE operation_id = ?",
+        ("accept:evidence",),
+    ).fetchone()
+    encoded = row[0]
+    value = json.loads(encoded)
+
+    if corruption == "duplicate_member":
+        encoded = encoded.replace(
+            '"status":"accepted"',
+            '"status":"declined","sta\u0074us":"accepted"',
+            1,
+        )
+    elif corruption == "unknown_member":
+        value["unexpected"] = "not part of the persisted event schema"
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    elif corruption == "missing_nullable_member":
+        del value["end_at"]
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    elif corruption == "boolean_version":
+        value["version"] = True
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    elif corruption == "non_finite_version":
+        encoded = encoded.replace(
+            f'"version":{value["version"]}', '"version":NaN', 1
+        )
+    elif corruption == "nested_value":
+        value["status"] = {"value": "accepted"}
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    elif corruption == "oversized_snapshot":
+        encoded += " " * (32 * 1024 + 1)
+
+    database.connection.execute(
+        "UPDATE sandbox_calendar_effects SET event_json = ? WHERE operation_id = ?",
+        (encoded, "accept:evidence"),
+    )
+    database.connection.commit()
+
+    with pytest.raises(CalendarReconciliationEvidenceError, match="evidence lookup failed"):
+        service.resolve_reconciliation("accept:evidence", completed=True)
+
+    assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert service.get_event(source.event_id).status == ScheduleStatus.PROPOSED
+    assert provider.effect_count("accept:evidence") == 1
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    ["missing_intent", "mismatched_fingerprint", "unknown_action", "action_status_mismatch"],
+)
+def test_calendar_effect_evidence_must_match_its_durable_intent_and_action(
+    tmp_path, corruption
+):
+    database = SQLiteDatabase(str(tmp_path / "calendar.db"))
+    service, provider, operations = _stack(
+        database,
+        lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT,
+    )
+    source = _event()
+    service.add_event(source)
+    assert service.accept(
+        "accept:evidence", source.event_id, human_approved=True
+    ) is None
+
+    if corruption == "missing_intent":
+        database.connection.execute(
+            "DELETE FROM sandbox_calendar_intents WHERE operation_id = ?",
+            ("accept:evidence",),
+        )
+    elif corruption == "mismatched_fingerprint":
+        database.connection.execute(
+            "UPDATE sandbox_calendar_intents SET fingerprint = ? WHERE operation_id = ?",
+            ("0" * 64, "accept:evidence"),
+        )
+    elif corruption == "unknown_action":
+        database.connection.execute(
+            "UPDATE sandbox_calendar_effects SET action = ? WHERE operation_id = ?",
+            ("calendar.accept", "accept:evidence"),
+        )
+    elif corruption == "action_status_mismatch":
+        database.connection.execute(
+            "UPDATE sandbox_calendar_effects SET action = ? WHERE operation_id = ?",
+            ("decline", "accept:evidence"),
+        )
+    database.connection.commit()
+
+    with pytest.raises(CalendarReconciliationEvidenceError, match="evidence lookup failed"):
+        service.resolve_reconciliation("accept:evidence", completed=True)
+
+    assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert service.get_event(source.event_id).status == ScheduleStatus.PROPOSED
+    assert provider.effect_count("accept:evidence") == 1
+    database.close()
