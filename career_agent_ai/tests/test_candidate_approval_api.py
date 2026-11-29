@@ -47,7 +47,7 @@ class Loop:
         self.submission = submission
         return SimpleNamespace(run_id="run-1", phase=SimpleNamespace(value="message_approval"))
 
-    def edit_candidate_message_draft(
+    def update_candidate_message_draft(
         self, run_id, *, user_id, expected_state_version, subject, body
     ):
         assert (run_id, user_id) == ("run-1", "candidate-1")
@@ -949,7 +949,7 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
                 }
             )
 
-        def edit_candidate_message_draft(
+        def update_candidate_message_draft(
             self, run_id, *, user_id, expected_state_version, subject, body
         ):
             assert (run_id, user_id) == (self.run_id, "candidate-1")
