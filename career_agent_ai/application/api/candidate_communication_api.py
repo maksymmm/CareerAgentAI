@@ -481,8 +481,8 @@ class CandidateCommunicationWSGIApp:
                     evidence = provider.verify_delivery(operation_id)
                     if evidence.state != DeliveryEvidenceState.ABSENT_CONFIRMED:
                         return self._respond(
-                            start_response, "202 Accepted",
-                            self._execution_snapshot(operation, preview),
+                            start_response, "409 Conflict",
+                            {"error": "reply_execution_conflict"},
                         )
                     store.reset_reply_approval_for_reapproval(
                         owner, reply_id, expected_state_version=state_version,
@@ -528,9 +528,7 @@ class CandidateCommunicationWSGIApp:
                         start_response, "409 Conflict", {"error": "reply_reapproval_required"}
                     )
                 return self._respond(
-                    start_response, "202 Accepted",
-                    {"schema_version": 1, "reply_id": reply_id, "operation_id": operation_id,
-                     "status": "reconciliation_required"},
+                    start_response, "409 Conflict", {"error": "reply_execution_conflict"}
                 )
             latest = store.get_reply_preview(owner, reply_id)
             result = self._execution_snapshot(operation, latest)
@@ -726,47 +724,6 @@ class CandidateCommunicationWSGIApp:
         if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
             raise ValueError("action_fingerprint is malformed.")
         return reply_id, version, fingerprint
-
-    @classmethod
-    def _execution_payload(cls, payload: Mapping[str, Any]) -> dict[str, Any]:
-        cls._schema_version(payload)
-        expected = {"schema_version", "reply_id", "state_version", "action_fingerprint", "confirm_send"}
-        if set(payload) != expected or payload["confirm_send"] is not True:
-            raise ValueError("Reply execution requires exact fields and explicit confirmation.")
-        reply_id = cls._canonical_identifier(payload["reply_id"], "reply_id")
-        version = payload["state_version"]
-        if type(version) is not int or not 1 <= version <= (2**63 - 1):
-            raise ValueError("state_version must be a positive SQLite integer.")
-        fingerprint = payload["action_fingerprint"]
-        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
-            raise ValueError("action_fingerprint is malformed.")
-        return {"reply_id": reply_id, "state_version": version, "action_fingerprint": fingerprint}
-
-    @classmethod
-    def _reconciliation_payload(cls, payload: Mapping[str, Any]) -> dict[str, Any]:
-        cls._schema_version(payload)
-        expected = {"schema_version", "reply_id", "state_version", "action_fingerprint", "delivered", "confirm_outcome"}
-        if set(payload) != expected or payload["confirm_outcome"] is not True:
-            raise ValueError("Reply reconciliation requires exact fields and explicit confirmation.")
-        reply_id = cls._canonical_identifier(payload["reply_id"], "reply_id")
-        version = payload["state_version"]
-        if type(version) is not int or not 1 <= version <= (2**63 - 1):
-            raise ValueError("state_version must be a positive SQLite integer.")
-        fingerprint = payload["action_fingerprint"]
-        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
-            raise ValueError("action_fingerprint is malformed.")
-        if type(payload["delivered"]) is not bool:
-            raise ValueError("delivered must be a boolean.")
-        return {"reply_id": reply_id, "state_version": version, "action_fingerprint": fingerprint,
-                "delivered": payload["delivered"]}
-
-    @classmethod
-    def _execution_query(cls, environ: Mapping[str, Any]) -> tuple[str, str]:
-        reply_id = cls._canonical_identifier(cls._single_query_value(environ, "reply_id"), "reply_id")
-        fingerprint = cls._single_query_value(environ, "action_fingerprint")
-        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
-            raise ValueError("action_fingerprint is malformed.")
-        return reply_id, fingerprint
 
     @staticmethod
     def _canonical_identifier(value: Any, field: str) -> str:
