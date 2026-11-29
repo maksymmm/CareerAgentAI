@@ -326,6 +326,9 @@ _HTML = r"""<!doctype html>
         throw new Error('Interview reconciliation source and current event do not match.');
       }
       return {
+        schema_version: value.schema_version,
+        run_id: value.run_id,
+        state_version: value.state_version,
         action_kind: value.action_kind,
         event_transitioned: value.event_transitioned,
         event,
