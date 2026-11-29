@@ -1229,3 +1229,77 @@ def test_stale_in_progress_decline_is_projected_read_only_then_reconciled_and_re
     assert retry["outcome"] == "completed"
     assert retry["event"]["status"] == "declined"
     assert _effect_count(path) == 1
+
+
+def test_future_decline_timestamp_remains_live_and_non_reconcilable(tmp_path, monkeypatch):
+    from career_agent_ai.application.external_actions.external_action_operation import (
+        ExternalActionStatus,
+    )
+
+    path = tmp_path / "decline-future-in-progress.sqlite"
+    _seed(path, _event())
+    operation_id = _leave_decline_operation_in_progress(monkeypatch, path)
+    connection = sqlite3.connect(path)
+    try:
+        future_time = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        connection.execute(
+            "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+            (future_time, operation_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    restarted = Candidate(path)
+    assert restarted.pending()[1]["outcome"] == "in_progress"
+    assert restarted.reconcile(False) == (
+        "409 Conflict",
+        {"error": "approval_conflict"},
+    )
+    connection = sqlite3.connect(path)
+    try:
+        status = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert status == ExternalActionStatus.IN_PROGRESS.value
+
+
+def test_timezone_naive_decline_timestamp_fails_closed(tmp_path, monkeypatch):
+    from career_agent_ai.application.external_actions.external_action_operation import (
+        ExternalActionStatus,
+    )
+
+    path = tmp_path / "decline-naive-in-progress.sqlite"
+    _seed(path, _event())
+    operation_id = _leave_decline_operation_in_progress(monkeypatch, path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+            ("2026-11-29T05:00:00", operation_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    restarted = Candidate(path)
+    assert restarted.pending() == (
+        "409 Conflict",
+        {"error": "approval_conflict"},
+    )
+    assert restarted.reconcile(False) == (
+        "409 Conflict",
+        {"error": "approval_conflict"},
+    )
+    connection = sqlite3.connect(path)
+    try:
+        status = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert status == ExternalActionStatus.IN_PROGRESS.value
