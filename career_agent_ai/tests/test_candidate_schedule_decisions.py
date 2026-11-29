@@ -1111,16 +1111,17 @@ def _leave_decline_operation_in_progress(monkeypatch, path):
             error=error,
         )
 
-    monkeypatch.setattr(
-        SQLiteExternalActionOperationRepository,
-        "transition",
-        keep_ambiguous_status,
-    )
-    candidate = Candidate(
-        path,
-        lambda _key, _attempt: SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT,
-    )
-    assert candidate.decline()[0] == "500 Internal Server Error"
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            SQLiteExternalActionOperationRepository,
+            "transition",
+            keep_ambiguous_status,
+        )
+        candidate = Candidate(
+            path,
+            lambda _key, _attempt: SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT,
+        )
+        assert candidate.decline()[0] == "500 Internal Server Error"
     operation_id = CandidateScheduleDeclineWSGIApp._operation_id(OWNER, EVENT_ID, 1)
     connection = sqlite3.connect(path)
     try:
