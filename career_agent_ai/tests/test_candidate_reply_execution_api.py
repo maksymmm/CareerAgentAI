@@ -603,3 +603,25 @@ def test_execution_lookup_rejects_duplicate_and_unknown_query_fields_before_stor
         assert status == "400 Bad Request"
         assert response == {"error": "invalid_request"}
     assert not path.exists()
+
+
+def test_execution_request_does_not_reinitialize_existing_schemas(tmp_path, monkeypatch):
+    path = tmp_path / "candidate.sqlite"
+    app = build_app(path)
+    import_inbound(app)
+    _, _, draft = create_reply(app)
+    _, _, approved = approve(app, draft)
+
+    def unexpected_schema_write(*_args, **_kwargs):
+        pytest.fail("Execution hot path must not initialize or mutate provider schemas.")
+
+    monkeypatch.setattr(SQLiteCandidateCommunicationStore, "_create_schema", unexpected_schema_write)
+    monkeypatch.setattr(SQLiteCommunicationRepository, "_create_schema", unexpected_schema_write)
+    monkeypatch.setattr(SQLiteSandboxCommunicationProvider, "_create_schema", unexpected_schema_write)
+    monkeypatch.setattr(SQLiteExternalActionOperationRepository, "_create_schema", unexpected_schema_write)
+
+    status, _, result = request(
+        app, "POST", f"{PREFIX}/reply-drafts/execute", body=execution_body(approved)
+    )
+    assert status == "200 OK"
+    assert result["status"] == "delivered"

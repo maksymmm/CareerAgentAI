@@ -43,11 +43,19 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         self,
         database: SQLiteDatabase,
         plan: SandboxCommunicationOutcomePlan | None = None,
+        *,
+        initialize: bool = True,
     ) -> None:
+        if not isinstance(initialize, bool):
+            raise TypeError("initialize must be a boolean.")
         super().__init__()
         self._database = database
         self._plan = plan or (lambda _key, _attempt: SandboxCommunicationOutcome.SUCCESS)
-        connection = database.connection
+        if initialize:
+            self._create_schema()
+
+    def _create_schema(self) -> None:
+        connection = self._database.connection
         connection.execute(
             """CREATE TABLE IF NOT EXISTS sandbox_communication_messages (
                 message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL,

@@ -451,10 +451,12 @@ class CandidateCommunicationWSGIApp:
     def _execute_reply(self, owner: str, request: Mapping[str, Any], start_response):
         database = SQLiteDatabase(self._database_path)
         try:
-            store = SQLiteCandidateCommunicationStore(database)
-            repository = SQLiteCommunicationRepository(database)
-            provider = SQLiteSandboxCommunicationProvider(database, self._sandbox_outcome_plan)
-            operations = SQLiteExternalActionOperationRepository(database)
+            store = SQLiteCandidateCommunicationStore(database, initialize=False)
+            repository = SQLiteCommunicationRepository(database, initialize=False)
+            provider = SQLiteSandboxCommunicationProvider(
+                database, self._sandbox_outcome_plan, initialize=False
+            )
+            operations = SQLiteExternalActionOperationRepository(database, initialize=False)
             communication = CommunicationService(
                 repository,
                 provider,
@@ -559,10 +561,12 @@ class CandidateCommunicationWSGIApp:
     def _reconcile_reply(self, owner: str, request: Mapping[str, Any], start_response):
         database = SQLiteDatabase(self._database_path)
         try:
-            store = SQLiteCandidateCommunicationStore(database)
-            repository = SQLiteCommunicationRepository(database)
-            provider = SQLiteSandboxCommunicationProvider(database, self._sandbox_outcome_plan)
-            operations = SQLiteExternalActionOperationRepository(database)
+            store = SQLiteCandidateCommunicationStore(database, initialize=False)
+            repository = SQLiteCommunicationRepository(database, initialize=False)
+            provider = SQLiteSandboxCommunicationProvider(
+                database, self._sandbox_outcome_plan, initialize=False
+            )
+            operations = SQLiteExternalActionOperationRepository(database, initialize=False)
             communication = CommunicationService(
                 repository,
                 provider,
