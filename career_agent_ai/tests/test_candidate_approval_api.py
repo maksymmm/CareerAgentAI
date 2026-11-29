@@ -3183,9 +3183,11 @@ def test_candidate_api_json_nesting_limit_allows_boundary_and_ignores_string_del
     nested = "[" * (CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1) + "0" + "]" * (
         CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1
     )
+    brace_text = "{" * 80 + "}" * 80
     raw_text = (
         '{"nested":' + nested +
-        ',"text":"braces [{]} and escaped quote \\" remain inside this string"}'
+        ',"text":"braces [{]} and escaped quote \\"' +
+        brace_text + ' remain inside this string"}'
     )
     raw_json = raw_text.encode("utf-8")
     payload = application._read_json({
@@ -3194,4 +3196,6 @@ def test_candidate_api_json_nesting_limit_allows_boundary_and_ignores_string_del
     })
 
     assert payload["nested"] == [0] * (CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1)
-    assert payload["text"] == 'braces [{]} and escaped quote " remain inside this string'
+    assert payload["text"] == (
+        'braces [{]} and escaped quote "' + brace_text + ' remain inside this string'
+    )
