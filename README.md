@@ -1041,3 +1041,21 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+### Candidate inbox and reply previews
+
+The authenticated candidate sandbox now exposes an owner-scoped synthetic inbox at
+`GET /v1/candidate/communications/messages`. A candidate may import a synthetic
+inbound message with `POST /v1/candidate/communications/import`, create a reply
+draft with `POST /v1/candidate/communications/reply-drafts`, inspect its exact
+parent/reply snapshot with `GET /v1/candidate/communications/reply-drafts?reply_id=...`,
+and record a version-bound approval with
+`POST /v1/candidate/communications/reply-drafts/approve`.
+
+Inbound import and reply drafting use only the no-network SQLite sandbox provider.
+The owner index is checked before message payloads are loaded, and the reply preview
+is bound to fingerprints of both the persisted parent and the draft. A parent or
+draft change invalidates the approval. The approval receipt does **not** send a
+message or create a provider delivery attempt; execution/reconciliation remains a
+separate, explicitly gated integration step. See ADR 0088.
