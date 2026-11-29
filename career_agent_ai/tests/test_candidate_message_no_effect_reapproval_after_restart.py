@@ -163,15 +163,27 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
                 page.locator("#prompt").click()
                 expect(page.locator("#action-title")).to_contain_text("message")
                 expect(page.locator("#approve")).to_be_enabled()
-                page.locator("#approve").click()
 
-                # The NO_EFFECT result must return the exact persisted draft to a
-                # new approval boundary rather than leave a resumable send phase.
-                page.locator("#status").click()
-                expect(page.locator("#run-overview")).to_contain_text("message approval")
-                page.locator("#prompt").click()
-                expect(page.locator("#action-title")).to_contain_text("Re-approve")
-                expect(page.locator("#approve")).to_be_enabled()
+                # Simulate the crash window where the provider's durable NO_EFFECT
+                # result commits but the candidate-loop reapproval snapshot cannot.
+                database = SQLiteDatabase(database_path)
+                try:
+                    database.connection.execute(
+                        """
+                        CREATE TRIGGER reject_message_reapproval_transition
+                        BEFORE UPDATE ON autonomous_career_loops
+                        WHEN OLD.phase = 'message_send'
+                         AND NEW.phase = 'message_approval'
+                        BEGIN
+                            SELECT RAISE(ABORT, 'injected reapproval snapshot failure');
+                        END
+                        """
+                    )
+                    database.connection.commit()
+                finally:
+                    database.close()
+
+                page.locator("#approve").click()
 
                 before_restart = _message_evidence(database_path)
                 intents, attempts, deliveries, operations, messages, provider_messages = before_restart
@@ -193,6 +205,16 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
                 assert first_plan_calls == [(operation_id, 1)]
                 assert second_plan_calls == []
 
+                database = SQLiteDatabase(database_path)
+                try:
+                    stale_state = SQLiteCareerLoopRepository(database).get(run_id)
+                    assert stale_state is not None
+                    assert stale_state.phase is CareerLoopPhase.MESSAGE_SEND
+                    assert stale_state.pending_human_action is None
+                    assert stale_state.approved_human_action is not None
+                finally:
+                    database.close()
+
                 page.locator("#clear-session").click()
             finally:
                 first_browser.close()
@@ -203,13 +225,34 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
         first.close()
         first = None
 
-        # A fresh runtime cannot continue a run that is waiting for a new
-        # candidate decision. This must not reach the provider plan.
+        # Drop the injected write failure. continue_run must detect the durable
+        # failed send, revoke the stale approval and persist a fresh approval prompt
+        # instead of replaying the provider call.
+        database = SQLiteDatabase(database_path)
+        try:
+            database.connection.execute(
+                "DROP TRIGGER reject_message_reapproval_transition"
+            )
+            database.connection.commit()
+        finally:
+            database.close()
+
         second = build_runtime(second_success_plan)
         with pytest.raises(HumanActionRequiredError):
             second.continue_run(run_id, user_id="candidate-1")
         assert second_plan_calls == []
         assert _message_evidence(database_path) == before_restart
+
+        database = SQLiteDatabase(database_path)
+        try:
+            recovered_state = SQLiteCareerLoopRepository(database).get(run_id)
+            assert recovered_state is not None
+            assert recovered_state.phase is CareerLoopPhase.MESSAGE_APPROVAL
+            assert recovered_state.pending_human_action is not None
+            assert recovered_state.pending_human_action.kind.value == "approve_message"
+            assert recovered_state.approved_human_action is None
+        finally:
+            database.close()
 
         server = make_server("127.0.0.1", 0, second, handler_class=QuietHandler)
         second_port = server.server_port
