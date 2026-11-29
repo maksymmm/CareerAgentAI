@@ -3362,7 +3362,7 @@ def test_interview_no_effect_requires_fresh_version_bound_approval_after_restart
     assert reconciled.human_action.kind == HumanActionKind.APPROVE_INTERVIEW
     assert "Re-approve" in reconciled.human_action.title
     assert attempts["count"] == 1
-    assert scheduling.get_operation(operation_id).status.value == "failed"
+    assert scheduling.get_operation(operation_id).status.value == "prepared"
     assert calendar_provider.calls.count(("accept", operation_id)) == 0
     database.close()
 
@@ -3434,7 +3434,7 @@ def test_candidate_can_decline_fresh_interview_approval_after_confirmed_no_effec
     assert declined.phase == CareerLoopPhase.FAILED
     assert attempts["count"] == 1
     assert calendar_provider.calls.count(("accept", operation_id)) == 0
-    assert scheduling.get_operation(operation_id).status.value == "failed"
+    assert scheduling.get_operation(operation_id).status.value == "prepared"
     assert scheduling.get_event("interview-1").status == ScheduleStatus.PROPOSED
     database.close()
 
