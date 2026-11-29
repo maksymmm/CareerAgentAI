@@ -1598,9 +1598,10 @@ preserves the exact previously approved event details as a new version-bound
 `APPROVE_INTERVIEW` prompt, clears the prior approval, and stops before calling the
 calendar provider again. Only a fresh candidate approval can reopen and execute the
 same durable operation; a decline leaves the event unchanged and the operation prepared but unexecuted. The dashboard accepts the new `interview_approval` response and directs the candidate to reload the fresh prompt.
-The reconciliation POST also binds the pending operation ID and event ID to the
-run-derived operation key, requested schedule event, and persisted approved action
-before consulting provider evidence. Restart, fresh approve, fresh decline, and
+The reconciliation POST also binds the pending operation ID, pending event ID,
+persisted approved action, and durable `calendar.accept` payload event ID to the
+run-derived operation key and requested schedule event before consulting provider
+evidence. Restart, fresh approve, fresh decline, and
 operation/event rebinding regressions cover the boundary.
 Next: exact-head full CI with both 90% coverage gates and independent security review,
 then extend the same explicit re-approval contract to any remaining candidate
