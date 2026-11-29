@@ -1648,3 +1648,17 @@ inside the same transaction as the idempotency intent and delivery evidence. The
 edit route still performs no provider I/O; the exact candidate-approved text reaches
 the provider only at the send boundary. Existing outbound rows remain immutable on
 replay, and identity mismatches fail closed.
+
+
+Candidate edited-message no-effect recovery: a full Chromium acceptance now composes
+the authenticated draft editor with the durable mailbox no-effect retry boundary.
+It edits and saves the message, proves the pre-edit approval is stale, performs one
+explicit send attempt that returns confirmed `NO_EFFECT`, and restarts the browser,
+WSGI listener and runtime against the same SQLite file. The edited draft and fresh
+reapproval fingerprint survive; both pre-edit and pre-send approvals remain rejected.
+Status and prompt reads create no provider attempts. Only a new explicit post-restart
+approval may perform attempt two, producing exactly one delivery with the edited text
+in both candidate and sandbox-provider ledgers and zero replays. No real outbound
+message is sent.
+Next: exact-head full CI and independent code/security review, then extend the
+same workflow to ambiguous delivery and terminal-persistence recovery for edited drafts.
