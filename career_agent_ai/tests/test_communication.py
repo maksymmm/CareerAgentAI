@@ -13,6 +13,9 @@ from career_agent_ai.application.communication import (
     FakeCommunicationAdapter,
     MessageDirection,
 )
+from career_agent_ai.application.communication.communication_adapter import (
+    PreDeliveryCommunicationError,
+)
 from career_agent_ai.application.external_actions import (
     ExternalActionOperation,
     ExternalActionService,
@@ -764,3 +767,69 @@ def test_read_normalizes_identifier_before_provider_lookup():
     assert loaded == inbound
     assert provider.calls[-1] == ("read", "message-1")
     assert repository.get("message-1") == inbound
+
+
+def test_reply_retry_revalidates_parent_thread_before_prepared_operation_execution():
+    database = SQLiteDatabase()
+    service, repository, operations, provider = stack(database)
+    parent = message(direction=MessageDirection.INBOUND)
+    reply = message("message-2", in_reply_to="message-1")
+    repository.save(parent)
+    repository.save(reply)
+    operations.create(
+        ExternalActionOperation(
+            "reply:parent-revalidation",
+            "communication.reply",
+            {"message_id": "message-2", "parent_message_id": "message-1"},
+        )
+    )
+    database.connection.execute(
+        "UPDATE communication_messages SET thread_id = ? WHERE message_id = ?",
+        ("changed-thread", parent.message_id),
+    )
+    database.connection.commit()
+
+    with pytest.raises(ValueError, match="Reply identifiers do not match"):
+        service.reply(
+            "reply:parent-revalidation",
+            parent.message_id,
+            reply,
+            human_approved=True,
+        )
+
+    assert operations.get("reply:parent-revalidation").status == ExternalActionStatus.PREPARED
+    assert provider.calls == []
+    claim = database.connection.execute(
+        "SELECT delivery_operation_id FROM communication_messages WHERE message_id = ?",
+        (reply.message_id,),
+    ).fetchone()
+    assert claim[0] is None
+
+
+def test_reply_action_adapter_rejects_parent_mismatch_before_delivery_claim():
+    database = SQLiteDatabase()
+    service, repository, _, provider = stack(database)
+    parent = message(direction=MessageDirection.INBOUND)
+    reply = message("message-2", in_reply_to="message-1")
+    repository.save(parent)
+    repository.save(reply)
+    database.connection.execute(
+        "UPDATE communication_messages SET thread_id = ? WHERE message_id = ?",
+        ("changed-thread", parent.message_id),
+    )
+    database.connection.commit()
+    adapter = CommunicationService.action_adapter(provider, repository)
+
+    with pytest.raises(PreDeliveryCommunicationError, match="does not match its parent"):
+        adapter.execute(
+            "reply:parent-revalidation",
+            "communication.reply",
+            {"message_id": reply.message_id, "parent_message_id": parent.message_id},
+        )
+
+    assert provider.calls == []
+    claim = database.connection.execute(
+        "SELECT delivery_operation_id FROM communication_messages WHERE message_id = ?",
+        (reply.message_id,),
+    ).fetchone()
+    assert claim[0] is None
