@@ -238,21 +238,7 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
             database.close()
 
         second = build_runtime(second_success_plan)
-        with pytest.raises(HumanActionRequiredError):
-            second.continue_run(run_id, user_id="candidate-1")
-        assert second_plan_calls == []
         assert _message_evidence(database_path) == before_restart
-
-        database = SQLiteDatabase(database_path)
-        try:
-            recovered_state = SQLiteCareerLoopRepository(database).get(run_id)
-            assert recovered_state is not None
-            assert recovered_state.phase is CareerLoopPhase.MESSAGE_APPROVAL
-            assert recovered_state.pending_human_action is not None
-            assert recovered_state.pending_human_action.kind.value == "approve_message"
-            assert recovered_state.approved_human_action is None
-        finally:
-            database.close()
 
         server = make_server("127.0.0.1", 0, second, handler_class=QuietHandler)
         second_port = server.server_port
@@ -268,12 +254,29 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
                 page.locator("#run-id").fill(run_id)
 
                 page.locator("#status").click()
+                expect(page.locator("#run-overview")).to_contain_text("message send")
+                page.locator("#continue").click()
+
+                # The authenticated recovery endpoint repairs the stale
+                # message_send snapshot into a fresh approval boundary.
+                page.locator("#status").click()
                 expect(page.locator("#run-overview")).to_contain_text("message approval")
                 page.locator("#prompt").click()
                 expect(page.locator("#action-title")).to_contain_text("Re-approve")
                 expect(page.locator("#approve")).to_be_enabled()
                 assert second_plan_calls == []
                 assert _message_evidence(database_path) == before_restart
+
+                database = SQLiteDatabase(database_path)
+                try:
+                    recovered_state = SQLiteCareerLoopRepository(database).get(run_id)
+                    assert recovered_state is not None
+                    assert recovered_state.phase is CareerLoopPhase.MESSAGE_APPROVAL
+                    assert recovered_state.pending_human_action is not None
+                    assert recovered_state.pending_human_action.kind.value == "approve_message"
+                    assert recovered_state.approved_human_action is None
+                finally:
+                    database.close()
 
                 # Only this fresh, prompt-bound approval may reopen the failed
                 # operation and advance the sandbox provider to attempt two.
