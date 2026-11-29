@@ -61,6 +61,11 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
             )"""
         )
         connection.execute(
+            """CREATE TABLE IF NOT EXISTS sandbox_communication_reply_parents (
+                operation_id TEXT PRIMARY KEY, parent_fingerprint TEXT NOT NULL
+            )"""
+        )
+        connection.execute(
             """CREATE TABLE IF NOT EXISTS sandbox_communication_attempts (
                 operation_id TEXT NOT NULL, attempt_no INTEGER NOT NULL,
                 outcome TEXT NOT NULL,
@@ -91,14 +96,48 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
             raise KeyError(f"Unknown sandbox-provider message: {normalized!r}")
         return message
 
+    def reply(
+        self,
+        operation_id: str,
+        parent: CommunicationMessage,
+        reply: CommunicationMessage,
+    ) -> CommunicationMessage:
+        """Deliver a reply only while its exact durable parent snapshot is current."""
+        if not isinstance(parent, CommunicationMessage) or not isinstance(
+            reply, CommunicationMessage
+        ):
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply requires validated parent and reply messages."
+            )
+        if (
+            reply.direction != MessageDirection.DRAFT
+            or reply.thread_id != parent.thread_id
+            or reply.in_reply_to != parent.message_id
+        ):
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply identifiers do not match the parent message."
+            )
+        return self._deliver("reply", operation_id, reply, parent=parent)
+
     def _deliver(
-        self, action: str, operation_id: str, message: CommunicationMessage
+        self,
+        action: str,
+        operation_id: str,
+        message: CommunicationMessage,
+        *,
+        parent: CommunicationMessage | None = None,
     ) -> CommunicationMessage:
         operation_id = validate_identifier(operation_id, "operation_id")
         fingerprint = self._fingerprint(action, message)
         connection = self._database.connection
         self._begin()
         try:
+            if parent is not None:
+                if action != "reply":
+                    raise PreDeliveryCommunicationError(
+                        "Only reply operations may bind a parent message."
+                    )
+                self._bind_reply_parent(operation_id, parent, message)
             row = connection.execute(
                 "SELECT fingerprint FROM sandbox_communication_intents WHERE operation_id = ?",
                 (operation_id,),
@@ -207,6 +246,82 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
             raise PreDeliveryCommunicationError(
                 "Sandbox communication provider is busy; nothing was attempted."
             ) from exc
+
+    def _bind_reply_parent(
+        self,
+        operation_id: str,
+        parent: CommunicationMessage,
+        reply: CommunicationMessage,
+    ) -> None:
+        """Validate and durably bind the complete parent snapshot under the write lock."""
+        if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply identifiers do not match the parent message."
+            )
+        try:
+            row = self._database.connection.execute(
+                """SELECT message_id, thread_id, sender, recipient, subject, body,
+                          direction, created_at, in_reply_to
+                   FROM communication_messages WHERE message_id = ?""",
+                (parent.message_id,),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply parent cannot be verified in the candidate ledger."
+            ) from exc
+        if row is None:
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply parent is missing from the candidate ledger."
+            )
+        try:
+            from datetime import datetime
+
+            persisted_parent = CommunicationMessage(
+                message_id=row[0],
+                thread_id=row[1],
+                sender=row[2],
+                recipient=row[3],
+                subject=row[4],
+                body=row[5],
+                direction=MessageDirection(row[6]),
+                created_at=datetime.fromisoformat(row[7]),
+                in_reply_to=row[8],
+            )
+        except (TypeError, ValueError) as exc:
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply parent is malformed in the candidate ledger."
+            ) from exc
+        if persisted_parent != parent:
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply parent changed before provider delivery."
+            )
+
+        parent_fingerprint = self._fingerprint("reply-parent", parent)
+        bound_parent = self._database.connection.execute(
+            "SELECT parent_fingerprint FROM sandbox_communication_reply_parents "
+            "WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        if bound_parent is None:
+            legacy_operation = self._database.connection.execute(
+                """SELECT
+                       EXISTS(SELECT 1 FROM sandbox_communication_intents WHERE operation_id = ?)
+                       OR EXISTS(SELECT 1 FROM sandbox_communication_attempts WHERE operation_id = ?)
+                       OR EXISTS(SELECT 1 FROM sandbox_communication_deliveries WHERE operation_id = ?)""",
+                (operation_id, operation_id, operation_id),
+            ).fetchone()[0]
+            if legacy_operation:
+                raise PreDeliveryCommunicationError(
+                    "Legacy reply operation has no durable parent binding; refusing replay."
+                )
+            self._database.connection.execute(
+                "INSERT INTO sandbox_communication_reply_parents VALUES (?, ?)",
+                (operation_id, parent_fingerprint),
+            )
+        elif bound_parent[0] != parent_fingerprint:
+            raise PreDeliveryCommunicationError(
+                "Sandbox reply operation is bound to a different parent snapshot."
+            )
 
     def _save_message(self, message: CommunicationMessage, *, commit: bool = True) -> None:
         existing = self._load_message(message.message_id)
