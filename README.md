@@ -1118,3 +1118,10 @@ perform no provider I/O. Only a fresh post-restart approval can produce the seco
 attempt and one delivery. The SQLite sandbox provider must persist the exact edited
 outbound content, with zero replays. All evidence uses synthetic data and a no-network
 provider.
+
+
+If the provider's durable `NO_EFFECT` result commits but persisting the candidate
+reapproval snapshot fails, `continue_run()` revalidates the failed communication
+operation and exact persisted draft under the per-run execution lease. It clears the
+stale approved action and persists a fresh message-approval prompt without invoking
+the provider; only a later explicit candidate decision can reopen the same operation.
