@@ -155,6 +155,41 @@ class CommunicationService:
         """Return one locally persisted message without contacting the provider."""
         return self._repository.get(message_id)
 
+    def update_draft(
+        self,
+        expected: CommunicationMessage,
+        replacement: CommunicationMessage,
+    ) -> CommunicationMessage:
+        """Persist candidate edits locally without invoking the communication provider."""
+        if not isinstance(expected, CommunicationMessage) or not isinstance(
+            replacement, CommunicationMessage
+        ):
+            raise TypeError("Draft updates require validated communication messages.")
+        if (
+            expected.direction is not MessageDirection.DRAFT
+            or replacement.direction is not MessageDirection.DRAFT
+        ):
+            raise ValueError("Only an unsent draft can be edited.")
+        expected_identity = (
+            expected.message_id,
+            expected.thread_id,
+            expected.sender,
+            expected.recipient,
+            expected.created_at,
+            expected.in_reply_to,
+        )
+        replacement_identity = (
+            replacement.message_id,
+            replacement.thread_id,
+            replacement.sender,
+            replacement.recipient,
+            replacement.created_at,
+            replacement.in_reply_to,
+        )
+        if expected_identity != replacement_identity:
+            raise ValueError("Draft edits cannot change provider identity.")
+        return self._repository.update_draft(expected, replacement)
+
     def get_operation(self, operation_id: str) -> ExternalActionOperation | None:
         """Return durable communication operation state without executing it."""
         return self._external_actions.get(operation_id)
