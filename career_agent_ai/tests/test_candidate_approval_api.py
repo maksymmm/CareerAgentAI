@@ -1734,9 +1734,9 @@ def test_candidate_sandbox_browser_submits_versioned_message_reconciliation():
             sender = "candidate@example.test"
             recipient = "jobs@example.test"
             subject = "Application follow-up"
-            body = "Hello,\\nI remain interested in this opportunity."
+            body = "Hello,\nI remain interested in this opportunity."
             digest = sha256(
-                (sender + "\\n" + recipient + "\\n" + subject + "\\n" + body).encode("utf-8")
+                (sender + "\n" + recipient + "\n" + subject + "\n" + body).encode("utf-8")
             ).hexdigest()
             return {
                 "schema_version": 1,
@@ -1785,7 +1785,7 @@ def test_candidate_sandbox_browser_submits_versioned_message_reconciliation():
             ).wait_for()
             displayed_intent = page.locator("#message-reconciliation-intent").text_content()
             assert "Subject: Application follow-up" in displayed_intent
-            assert "Hello,\\nI remain interested in this opportunity." in displayed_intent
+            assert "Hello,\nI remain interested in this opportunity." in displayed_intent
             assert "Content SHA-256: " in displayed_intent
             assert not page.locator("#message-reconciliation-verified").is_disabled()
             assert page.locator("#confirm-delivered").is_disabled()
