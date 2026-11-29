@@ -101,14 +101,47 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         self._save_message(message)
         return message
 
+    def reply(
+        self, operation_id: str, parent: CommunicationMessage, reply: CommunicationMessage
+    ) -> CommunicationMessage:
+        """Deliver a reply only while its exact parent snapshot remains current."""
+        if (
+            not isinstance(parent, CommunicationMessage)
+            or parent.direction not in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
+            or reply.thread_id != parent.thread_id
+            or reply.in_reply_to != parent.message_id
+            or reply.sender != parent.recipient
+            or reply.recipient != parent.sender
+        ):
+            raise PreDeliveryCommunicationError(
+                "Reply envelope does not match the persisted parent snapshot."
+            )
+        return self._deliver("reply", operation_id, reply, expected_parent=parent)
+
     def _deliver(
         self, action: str, operation_id: str, message: CommunicationMessage
+        *, expected_parent: CommunicationMessage | None = None
     ) -> CommunicationMessage:
         operation_id = validate_identifier(operation_id, "operation_id")
         fingerprint = self._fingerprint(action, message)
         connection = self._database.connection
         self._begin()
         try:
+            if expected_parent is not None:
+                persisted_parent = self._load_message(expected_parent.message_id)
+                if (
+                    persisted_parent != expected_parent
+                    or expected_parent.direction not in {
+                        MessageDirection.INBOUND, MessageDirection.OUTBOUND
+                    }
+                    or message.thread_id != expected_parent.thread_id
+                    or message.in_reply_to != expected_parent.message_id
+                    or message.sender != expected_parent.recipient
+                    or message.recipient != expected_parent.sender
+                ):
+                    raise PreDeliveryCommunicationError(
+                        "Reply parent changed before sandbox provider execution."
+                    )
             row = connection.execute(
                 "SELECT fingerprint FROM sandbox_communication_intents WHERE operation_id = ?",
                 (operation_id,),
