@@ -820,7 +820,7 @@ def test_reply_action_adapter_rejects_parent_mismatch_before_delivery_claim():
     database.connection.commit()
     adapter = CommunicationService.action_adapter(provider, repository)
 
-    with pytest.raises(PreDeliveryCommunicationError, match="does not match its parent"):
+    with pytest.raises(PreDeliveryCommunicationError, match="no longer matches its parent"):
         adapter.execute(
             "reply:parent-revalidation",
             "communication.reply",
