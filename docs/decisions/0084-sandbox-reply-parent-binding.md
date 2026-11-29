@@ -42,3 +42,11 @@ inside the provider transaction. Existing send behavior and message fingerprints
 unchanged. Legacy reply operations without a parent binding require explicit
 reconciliation outside this provider path; the provider fails closed rather than
 guessing. All acceptance uses synthetic messages and a no-network SQLite provider.
+
+
+A two-connection service-level regression now exercises the exact read-to-provider
+race: after the adapter reads the parent and claims the reply draft, a competing
+BEGIN IMMEDIATE writer changes the parent. The provider waits for that writer,
+then rechecks the parent under its own write lock and rejects the stale snapshot.
+The operation is classified as failed, the local delivery claim is released, and
+no sandbox reply intent, parent binding, attempt, or delivery is recorded.
