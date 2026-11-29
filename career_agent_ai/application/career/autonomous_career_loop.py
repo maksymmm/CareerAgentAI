@@ -21,6 +21,7 @@ from career_agent_ai.application.career.application_submission import (
 )
 from career_agent_ai.application.career.approval_contract import (
     ApprovalDecision,
+    CandidateApprovalConflictError,
     CandidateApprovalPrompt,
     CandidateApprovalSubmission,
     build_candidate_approval_prompt,
@@ -325,6 +326,14 @@ class AutonomousCareerLoop:
             decision = validate_candidate_approval_submission(
                 state, user_id=user_id, submission=submission
             )
+            if (
+                decision is ApprovalDecision.APPROVE
+                and state.pending_human_action is not None
+                and state.pending_human_action.kind == HumanActionKind.APPROVE_MESSAGE
+            ):
+                self._refresh_message_approval_for_changed_draft(
+                    state, expected_owner_id=approval_owner
+                )
             result = self._apply_human_decision(
                 state,
                 approved=decision is ApprovalDecision.APPROVE,
@@ -339,6 +348,45 @@ class AutonomousCareerLoop:
         if result.phase in {CareerLoopPhase.COMPLETE, CareerLoopPhase.FAILED}:
             return result
         return self._continue(state)
+
+    def _refresh_message_approval_for_changed_draft(
+        self,
+        state: CareerLoopState,
+        *,
+        expected_owner_id: str,
+    ) -> None:
+        """Rebind a stale approval prompt to the exact current persisted draft."""
+        action = state.pending_human_action
+        if action is None or action.kind != HumanActionKind.APPROVE_MESSAGE:
+            return
+        message_id = action.details.get("message_id")
+        if not isinstance(message_id, str) or message_id != state.message_id:
+            raise CandidateApprovalConflictError(
+                "Message approval no longer matches the persisted run intent."
+            )
+        message = self._communication.get_persisted(message_id)
+        if message is None or message.direction != MessageDirection.DRAFT:
+            raise CandidateApprovalConflictError(
+                "The persisted message draft is no longer available for approval."
+            )
+        current_details = {
+            "message_id": message.message_id,
+            "sender": message.sender,
+            "recipient": message.recipient,
+            "subject": message.subject,
+            "body": message.body,
+        }
+        if dict(action.details) == current_details:
+            return
+        state.pending_human_action = self._message_approval_action(
+            message, title="Review updated recruiter/employer message"
+        )
+        state.approved_human_action = None
+        state.touch()
+        self._persist(state, expected_owner_id=expected_owner_id)
+        raise CandidateApprovalConflictError(
+            "The persisted message draft changed; review the updated draft before approving."
+        )
 
     def _apply_human_decision(
         self,
@@ -1495,15 +1543,24 @@ class AutonomousCareerLoop:
             raise RuntimeError("Persisted loop message does not match the prepared intent.")
         state.message_id = message_id
         state.phase = CareerLoopPhase.MESSAGE_APPROVAL
-        state.pending_human_action = HumanActionEvent(
+        state.pending_human_action = self._message_approval_action(
+            message, title="Approve recruiter/employer message"
+        )
+
+    @staticmethod
+    def _message_approval_action(
+        message: CommunicationMessage, *, title: str
+    ) -> HumanActionEvent:
+        """Build a candidate approval event from one exact persisted draft."""
+        return HumanActionEvent(
             kind=HumanActionKind.APPROVE_MESSAGE,
-            title="Approve recruiter/employer message",
+            title=title,
             details={
-                "message_id": message_id,
-                "sender": state.request.sender,
-                "recipient": state.request.recipient,
-                "subject": state.request.message_subject,
-                "body": state.request.message_body,
+                "message_id": message.message_id,
+                "sender": message.sender,
+                "recipient": message.recipient,
+                "subject": message.subject,
+                "body": message.body,
             },
         )
 

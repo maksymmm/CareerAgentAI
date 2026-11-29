@@ -1049,3 +1049,16 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+## Candidate message approval binds the persisted draft
+
+Before consuming an `approve_message` decision, the career loop reloads the exact
+SQLite draft under the run execution lease and compares its message ID, sender,
+recipient, subject and body with the candidate-visible prompt. If the draft changed
+after the prompt was read, the stale submission returns the existing
+`409 approval_conflict` contract and persists a new prompt for the current draft.
+The state version and action fingerprint advance; no mailbox provider attempt occurs
+until the candidate reloads and explicitly approves that updated prompt. The send
+boundary retains its own exact-draft check as defense in depth. The current sandbox
+does not expose a draft-edit endpoint; regressions simulate a concurrent editor write
+for each message field using only temporary SQLite and the no-network provider.
