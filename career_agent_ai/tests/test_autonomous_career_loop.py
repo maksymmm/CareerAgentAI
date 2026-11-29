@@ -3560,7 +3560,7 @@ def test_message_reconciliation_rejects_stale_observation_before_provider_retry(
     database.close()
 
 
-def test_interview_reconciliation_rejects_stale_observation_before_provider_retry(
+def test_interview_no_effect_after_restart_requires_fresh_approval_and_rejects_stale_observation(
     tmp_path, monkeypatch
 ):
     path = str(tmp_path / "stale-interview-reconciliation.sqlite")
@@ -3592,18 +3592,24 @@ def test_interview_reconciliation_rejects_stale_observation_before_provider_retr
         raise RuntimeError("second ambiguous calendar outcome")
 
     monkeypatch.setattr(calendar_provider, "accept", ambiguous_after_restart)
-    assert loop.resolve_interview_reconciliation(
+    reconciled = loop.resolve_interview_reconciliation(
         run_id, user_id="user-1", completed=False,
         expected_state_version=observed_version,
-    ).phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
-    assert restarted_attempts["count"] == 1
+    )
+    assert reconciled.phase == CareerLoopPhase.INTERVIEW_APPROVAL
+    assert reconciled.human_action is not None
+    assert reconciled.human_action.kind == HumanActionKind.APPROVE_INTERVIEW
+    assert loop.get_candidate_approval_prompt(
+        run_id, user_id="user-1"
+    ).action_kind == HumanActionKind.APPROVE_INTERVIEW.value
+    assert restarted_attempts["count"] == 0
 
     with pytest.raises(CareerLoopConflictError, match="state changed"):
         loop.resolve_interview_reconciliation(
             run_id, user_id="user-1", completed=False,
             expected_state_version=observed_version,
         )
-    assert restarted_attempts["count"] == 1
+    assert restarted_attempts["count"] == 0
     database.close()
 
 
