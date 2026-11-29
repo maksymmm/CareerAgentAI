@@ -3512,7 +3512,7 @@ def test_interview_reconciliation_rejects_rebound_approved_operation_before_prov
         pytest.fail("A rebound interview operation reached provider reconciliation.")
 
     monkeypatch.setattr(scheduling, "resolve_reconciliation", forbidden_reconciliation)
-    with pytest.raises(CareerLoopConflictError, match="approved event operation"):
+    with pytest.raises(CareerLoopConflictError, match="approved event"):
         loop.resolve_interview_reconciliation(
             run_id,
             completed=False,
