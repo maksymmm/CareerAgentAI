@@ -1125,3 +1125,17 @@ reapproval snapshot fails, `continue_run()` revalidates the failed communication
 operation and exact persisted draft under the per-run execution lease. It clears the
 stale approved action and persists a fresh message-approval prompt without invoking
 the provider; only a later explicit candidate decision can reopen the same operation.
+
+
+## Edited candidate message timeout-after-effect reconciliation
+
+The candidate draft-edit workflow now covers an ambiguous mailbox delivery after
+the provider has durably recorded the exact edited message but the response is lost.
+After a full browser, WSGI listener and runtime restart, the candidate must refresh
+the run state and explicitly attest to the displayed reconciliation version. A
+mismatched provider-side message body is rejected and clears the browser attestation;
+only after a fresh status read and a new attestation can matching durable evidence
+complete the run. The acceptance verifies one timeout-after-effect attempt, one
+delivery, zero replays, no provider retry during reconciliation, and identical edited
+outbound content in the candidate and provider ledgers. All evidence is synthetic and
+uses the no-network SQLite sandbox mailbox.
