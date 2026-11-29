@@ -119,7 +119,7 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         return self._deliver("reply", operation_id, reply, expected_parent=parent)
 
     def _deliver(
-        self, action: str, operation_id: str, message: CommunicationMessage
+        self, action: str, operation_id: str, message: CommunicationMessage,
         *, expected_parent: CommunicationMessage | None = None
     ) -> CommunicationMessage:
         operation_id = validate_identifier(operation_id, "operation_id")
