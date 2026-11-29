@@ -1588,5 +1588,36 @@ fractional/negative values, non-finite JSON constants and values above the stora
 range return sanitized 400 responses without reaching a provider resolver. OpenAPI
 publishes the same bound; HTTP regressions cover all three reconciliation routes,
 including the maximum accepted value. No provider I/O or durable mutation is added.
-Next: finish durable recovery for pending candidate interview actions, including
-owner-scoped intent discovery after browser reload and version-bound reconciliation.
+Next: provide an owner-scoped, version-bound interview reconciliation context after
+browser/runtime restart, without provider I/O or writable SQLite access.
+
+
+
+Candidate interview reconciliation context: authenticated GET on the existing
+interview-reconciliation resource now returns a query-only, single-snapshot projection.
+It checks run ownership before parsing state, binds the pending human action to the
+durable `calendar.accept` operation and exact source slot, and cross-checks the event's
+active-action pointer. The only pointerless state accepted is the exact version+1
+accepted event whose terminal operation write is still pending reconciliation. The
+dashboard validates the allowlisted projection against the run state version and clears
+it on token changes. Internal operation, provider, candidate and application IDs are
+not returned; the GET path performs no provider I/O or database writes. The existing
+version-bound POST remains the only reconciliation mutation and still requires provider
+evidence in `SchedulingService`.
+The CI workflow now runs both pytest-cov and an independent `coverage report --fail-under=90`
+check on the same commit. WAL-mode reads are rejected before SQLite opens, and local
+file-URI options are normalized away before the read-only connection is created.
+Next: exact-head full CI with both coverage gates and independent security review, then
+continue evidence-backed candidate calendar reconciliation and sandbox recovery.
+
+
+
+Strict read-only boundary for interview reconciliation: the new projection preflights
+the SQLite file header and rejects WAL mode before connecting, because a WAL reader can
+create or update the `-shm` sidecar even with URI `mode=ro`. It also enables and verifies
+`PRAGMA query_only` to block temporary/attached writes. The projection deliberately
+does not use `immutable=1`, checkpoint, or convert the database. A regression keeps a
+live WAL writer open and proves the main file and both sidecars remain byte/mtime
+identical after the rejected read.
+Next: exact-head full CI and independent security review, then continue evidence-backed
+candidate calendar reconciliation and sandbox recovery.

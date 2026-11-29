@@ -64,6 +64,9 @@ from career_agent_ai.application.storage.sqlite_career_loop_repository import (
 from career_agent_ai.application.storage.sqlite_communication_repository import (
     SQLiteCommunicationRepository,
 )
+from career_agent_ai.application.storage.sqlite_candidate_interview_reconciliation import (
+    SQLiteCandidateInterviewReconciliationProjection,
+)
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_external_action_repository import (
     SQLiteExternalActionOperationRepository,
@@ -4156,3 +4159,139 @@ def test_legacy_application_approval_is_upgraded_with_candidate_digest(
     )
     database.close()
 
+
+
+
+def test_candidate_interview_reconciliation_projection_is_read_only_owner_scoped_and_redacted(
+    tmp_path, monkeypatch
+):
+    path = str(tmp_path / "candidate-interview-reconciliation-projection.sqlite")
+    run_id = "interview-projection-read-only"
+    database, loop, _, _, scheduling, _, _, calendar_provider = build_stack(path)
+    add_interview(scheduling, f"{run_id}:application")
+    loop.start(request(), run_id=run_id)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_APPROVAL
+
+    def ambiguous_accept(*args, **kwargs):
+        raise RuntimeError("calendar outcome unknown")
+
+    monkeypatch.setattr(calendar_provider, "accept", ambiguous_accept)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+    provider_calls = tuple(calendar_provider.calls)
+    with open(path, "rb") as database_file:
+        before = database_file.read()
+
+    projection = SQLiteCandidateInterviewReconciliationProjection(path)
+    strict_database = projection._open_read_only_database(
+        f"file:{path}?mode=ro&immutable=1"
+    )
+    try:
+        assert strict_database.connection.execute("PRAGMA query_only").fetchone() == (1,)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            strict_database.connection.execute(
+                "CREATE TEMP TABLE forbidden_projection_write (value TEXT)"
+            )
+    finally:
+        strict_database.close()
+    snapshot = projection.get_snapshot(run_id, user_id="user-1")
+
+    with open(path, "rb") as database_file:
+        after = database_file.read()
+    assert after == before
+    assert tuple(calendar_provider.calls) == provider_calls
+    assert snapshot["schema_version"] == 1
+    assert snapshot["run_id"] == run_id
+    assert snapshot["action_kind"] == "calendar.accept"
+    assert snapshot["event_transitioned"] is False
+    assert snapshot["event"]["event_id"] == "interview-1"
+    assert snapshot["event"]["status"] == "proposed"
+    assert snapshot["source_event"]["state_version"] == 1
+    assert snapshot["source_event"]["status"] == "proposed"
+    encoded = repr(snapshot)
+    for private_field in (
+        "operation_id", "provider_event_id", "candidate_id", "application_id",
+    ):
+        assert private_field not in encoded
+
+    with pytest.raises(KeyError):
+        projection.get_snapshot(run_id, user_id="another-candidate")
+    with open(path, "rb") as database_file:
+        assert database_file.read() == before
+
+    database.connection.execute(
+        "UPDATE scheduling_events SET active_action_operation_id = ? WHERE event_id = ?",
+        ("different-operation", "interview-1"),
+    )
+    database.connection.commit()
+    with pytest.raises(CareerLoopConflictError, match="active operation pointer"):
+        projection.get_snapshot(run_id, user_id="user-1")
+    database.close()
+
+
+def test_candidate_interview_reconciliation_projection_recovers_pointerless_applied_event(
+    tmp_path, monkeypatch
+):
+    path = str(tmp_path / "candidate-interview-reconciliation-pointerless.sqlite")
+    run_id = "interview-projection-pointerless"
+    database, loop, _, _, scheduling, _, _, calendar_provider = build_stack(path)
+    add_interview(scheduling, f"{run_id}:application")
+    loop.start(request(), run_id=run_id)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_APPROVAL
+
+    def ambiguous_accept(*args, **kwargs):
+        raise RuntimeError("calendar outcome unknown")
+
+    monkeypatch.setattr(calendar_provider, "accept", ambiguous_accept)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+    state = loop._states.get(run_id)
+    operation_id = state.pending_human_action.details["operation_id"]
+    current = scheduling.get_event("interview-1")
+    transitioned = current.transition(ScheduleStatus.ACCEPTED)
+    scheduling._repository.complete_action(
+        transitioned, operation_id, expected_version=current.version
+    )
+
+    snapshot = SQLiteCandidateInterviewReconciliationProjection(path).get_snapshot(
+        run_id, user_id="user-1"
+    )
+    assert snapshot["event_transitioned"] is True
+    assert snapshot["event"]["status"] == "accepted"
+    assert snapshot["event"]["state_version"] == snapshot["source_event"]["state_version"] + 1
+    assert snapshot["source_event"]["status"] == "proposed"
+    database.close()
+
+
+
+def test_candidate_interview_reconciliation_projection_rejects_wal_without_side_effects(
+    tmp_path,
+):
+    path = tmp_path / "candidate-interview-wal.sqlite"
+    writer = sqlite3.connect(path)
+    assert writer.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    writer.execute("CREATE TABLE records (value TEXT NOT NULL)")
+    writer.execute("INSERT INTO records(value) VALUES ('visible in WAL')")
+    writer.commit()
+    wal_path = tmp_path / f"{path.name}-wal"
+    shm_path = tmp_path / f"{path.name}-shm"
+    assert wal_path.exists() and shm_path.exists()
+    before = {
+        item: (item.read_bytes(), item.stat().st_mtime_ns)
+        for item in (path, wal_path, shm_path)
+    }
+
+    with pytest.raises(CareerLoopConflictError, match="WAL-mode"):
+        SQLiteCandidateInterviewReconciliationProjection(str(path)).get_snapshot(
+            "missing-run", user_id="user-1"
+        )
+
+    after = {
+        item: (item.read_bytes(), item.stat().st_mtime_ns)
+        for item in (path, wal_path, shm_path)
+    }
+    assert after == before
+    assert writer.execute("SELECT value FROM records").fetchall() == [
+        ("visible in WAL",)
+    ]
+    writer.close()

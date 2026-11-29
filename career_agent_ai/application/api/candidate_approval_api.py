@@ -46,6 +46,9 @@ class CandidateApprovalLoop(Protocol):
     ): ...
     def get_candidate_approval_prompt(self, run_id: str, *, user_id: str): ...
     def get_candidate_run_status(self, run_id: str, *, user_id: str) -> dict[str, Any]: ...
+    def get_candidate_interview_reconciliation(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]: ...
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]: ...
 
@@ -391,10 +394,18 @@ class CandidateApprovalWSGIApp:
                     {"run_id": result.run_id, "phase": result.phase.value},
                 )
             if parts[4] == "interview-reconciliation":
+                if method == "GET":
+                    return self._respond(
+                        start_response,
+                        "200 OK",
+                        self._loop.get_candidate_interview_reconciliation(
+                            run_id, user_id=user_id
+                        ),
+                    )
                 if method != "POST":
                     return self._respond(
                         start_response, "405 Method Not Allowed",
-                        {"error": "method_not_allowed"}, [("Allow", "POST")],
+                        {"error": "method_not_allowed"}, [("Allow", "GET, POST")],
                     )
                 media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
                 if media_type.strip().casefold() != "application/json":
@@ -834,6 +845,60 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
             "then": {"required": ["provider_event_id"]},
             "else": {"not": {"required": ["provider_event_id"]}},
         }],
+    }
+    interview_reconciliation_projection_schema = {
+        "type": "object",
+        "required": [
+            "schema_version", "run_id", "state_version", "action_kind",
+            "event_transitioned", "event", "source_event",
+        ],
+        "properties": {
+            "schema_version": {"type": "integer", "const": 1},
+            "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+            "state_version": {"type": "integer", "minimum": 0, "maximum": MAX_SQLITE_STATE_VERSION},
+            "action_kind": {"type": "string", "const": "calendar.accept"},
+            "event_transitioned": {"type": "boolean"},
+            "event": {
+                "type": "object",
+                "required": [
+                    "event_id", "employer_name", "event_type", "location", "status",
+                    "state_version", "start_at", "end_at", "local_date",
+                    "local_start_time", "local_end_date", "local_end_time",
+                    "timezone_name", "utc_offset", "end_utc_offset",
+                ],
+                "properties": {
+                    "event_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "employer_name": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "event_type": {"type": "string", "enum": ["interview", "trial_day", "phone_call", "video_call", "other"]},
+                    "location": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "status": {"type": "string", "enum": ["proposed", "accepted", "reschedule_requested"]},
+                    "state_version": {"type": "integer", "minimum": 1, "maximum": MAX_SQLITE_STATE_VERSION},
+                    "start_at": {"type": "string", "format": "date-time"},
+                    "end_at": {"type": ["string", "null"], "format": "date-time"},
+                    "local_date": {"type": "string", "format": "date"},
+                    "local_start_time": {"type": "string"},
+                    "local_end_date": {"type": ["string", "null"], "format": "date"},
+                    "local_end_time": {"type": ["string", "null"]},
+                    "timezone_name": {"type": "string", "minLength": 1, "maxLength": 100},
+                    "utc_offset": {"type": "string"},
+                    "end_utc_offset": {"type": ["string", "null"]},
+                },
+                "additionalProperties": False,
+            },
+            "source_event": {
+                "type": "object",
+                "required": ["state_version", "status", "start_at", "end_at", "timezone_name"],
+                "properties": {
+                    "state_version": {"type": "integer", "minimum": 1, "maximum": MAX_SQLITE_STATE_VERSION},
+                    "status": {"type": "string", "enum": ["proposed", "reschedule_requested"]},
+                    "start_at": {"type": "string", "format": "date-time"},
+                    "end_at": {"type": ["string", "null"], "format": "date-time"},
+                    "timezone_name": {"type": "string", "minLength": 1, "maxLength": 100},
+                },
+                "additionalProperties": False,
+            },
+        },
+        "additionalProperties": False,
     }
     start_schema = {
         "type": "object",
@@ -1282,6 +1347,21 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "schema": {"type": "string", "minLength": 1, "maxLength": 200,
                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]*$"},
                 }],
+                "get": {
+                    "operationId": "getCandidateInterviewReconciliation",
+                    "security": [{"bearerAuth": []}],
+                    "responses": {
+                        "200": {
+                            "description": "Owner-scoped read-only interview reconciliation context; no provider I/O or writes",
+                            "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+                            "content": content(interview_reconciliation_projection_schema),
+                        },
+                        **common_responses,
+                        "409": {"description": "The pending interview snapshot or active operation pointer is inconsistent",
+                                "content": content(approval_conflict_schema)},
+                        "405": {"description": "Only GET and POST are allowed", "content": content(error_schema)},
+                    },
+                },
                 "post": {
                     "operationId": "resolveCandidateInterviewReconciliation",
                     "security": [{"bearerAuth": []}],
@@ -1297,7 +1377,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                         **common_responses,
                         "409": {"description": "Observed state is stale or another execution owns the run",
                                 "content": content(approval_conflict_schema)},
-                        "405": {"description": "Only POST is allowed", "content": content(error_schema)},
+                        "405": {"description": "Only GET and POST are allowed", "content": content(error_schema)},
                         "415": {"description": "Request body is not application/json", "content": content(error_schema)},
                     },
                 },

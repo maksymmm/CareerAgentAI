@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from career_agent_ai.application.storage.sqlite_candidate_schedule import SQLiteCandidateSchedule
+from career_agent_ai.application.storage.sqlite_candidate_interview_reconciliation import (
+    SQLiteCandidateInterviewReconciliationProjection,
+)
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
@@ -254,6 +257,14 @@ class _RequestCandidateLoop:
     def get_schedule_event(self, event_id: str, *, user_id: str) -> dict[str, Any]:
         """Read authenticated owner's event without writable storage or calendar I/O."""
         return SQLiteCandidateSchedule(self._database_path).get_snapshot(event_id, user_id=user_id)
+
+    def get_candidate_interview_reconciliation(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Read exact pending interview context through a query-only SQLite snapshot."""
+        return SQLiteCandidateInterviewReconciliationProjection(
+            self._database_path
+        ).get_snapshot(run_id, user_id=user_id)
 
     def list_schedule_events(self, *, user_id: str, limit: int = 25,
                              after: str | None = None,
