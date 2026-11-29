@@ -943,6 +943,7 @@ Implemented foundations:
 - Human-gated resume support
 - Durable SQLite recovery for paused career runs
 - Crash-safe SQLite operation records for consequential external actions
+- Concurrent external-action claims use a bounded live-call grace period and compare-and-swap winner validation to prevent duplicate provider effects across candidate workflows.
 - Explicit human approval and reconciliation gates around external-action adapters
 - Provider-neutral, human-gated communication with a no-I/O fake provider
 - Restart-safe persistence of communication thread, message, and reply identifiers
