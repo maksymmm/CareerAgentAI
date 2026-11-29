@@ -38,3 +38,8 @@ token-change invalidation, and zero provider delivery ledger rows.
 The next integration step remains separate: execute an approved reply through the
 SQLite sandbox provider and prove NO_EFFECT/restart recovery and exactly-once delivery.
 No real inbox, production credential, network provider, or outbound message is used.
+
+
+## Follow-up — explicit sandbox execution
+
+ADR 0092 adds a separate execution panel after the approval receipt. The UI requires a second literal confirmation, reads the durable operation after browser reload, and exposes reconciliation only when the operation is ambiguous. This follow-up does not change the immutable, version-bound approval receipt or enable any network provider.

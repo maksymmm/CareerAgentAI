@@ -1634,3 +1634,6 @@ authentication.
 
 Next: exact-head full CI and independent code/security review; then add the execution and
 reconciliation controls to the candidate dashboard and verify the full browser workflow.
+
+
+Candidate reply execution dashboard (ADR 0092): the browser Messages section now completes the approved reply workflow through the local SQLite no-network provider. Execution is a separate step after the immutable approval receipt and requires a second explicit confirmation. The UI restores durable execution status after reload, disables duplicate send controls after delivery, and exposes evidence-backed reconciliation only for ambiguous operations. A confirmed no-effect result increments the preview version and requires fresh approval before retry. Chromium coverage asserts one intent, one attempt, one delivery, zero replays, and reload recovery. No real inbox, production credential, network provider, or real outbound message is used.

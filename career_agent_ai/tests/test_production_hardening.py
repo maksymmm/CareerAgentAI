@@ -97,6 +97,8 @@ def test_candidate_dashboard_narrow_layout_preserves_long_text():
                 assert pane.evaluate("node => node.scrollWidth <= node.clientWidth")
             for button in page.locator("button").all():
                 bounds = button.bounding_box()
+                if bounds is None:
+                    continue  # Hidden workflow controls are not part of the rendered layout.
                 assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
             columns = page.locator(".actions").first.evaluate(
                 "node => getComputedStyle(node).gridTemplateColumns.split(' ').length")

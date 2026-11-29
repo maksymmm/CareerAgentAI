@@ -222,7 +222,20 @@ _HTML = r"""<!doctype html>
       <p id="reply-preview-state" role="status">Load a saved preview or create a new draft.</p>
       <label class="attestation"><input id="reply-approval-confirm" type="checkbox" disabled> I reviewed the exact parent and reply shown above.</label>
       <button id="approve-reply-preview" type="button" disabled>Record approval for this exact reply</button>
-      <p class="muted">Approval creates a version-bound receipt only. It does not create a provider intent, attempt or delivery, and it does not send a message. After an uncertain response, reload the saved preview before deciding again.</p>
+      <p class="muted">Approval creates a version-bound receipt only. It does not create a provider intent, attempt or delivery. Execution is a separate step and requires a second explicit confirmation.</p>
+      <div id="reply-execution-panel" hidden>
+        <h3 id="reply-execution-title">Sandbox reply delivery</h3>
+        <p id="reply-execution-state" role="status">Approve the exact reply before executing it in the no-network sandbox.</p>
+        <label class="attestation"><input id="reply-send-confirm" type="checkbox" disabled> I explicitly confirm sending this exact approved reply through the no-network sandbox provider.</label>
+        <button id="execute-reply" type="button" disabled>Execute approved reply in sandbox</button>
+        <button id="refresh-reply-execution" type="button" disabled>Refresh execution status</button>
+        <label class="attestation"><input id="reply-reconcile-confirm" type="checkbox" disabled> I reviewed the provider evidence for this exact reply operation.</label>
+        <div class="actions">
+          <button id="confirm-reply-delivered" type="button" disabled>Confirm provider evidence: delivered</button>
+          <button id="confirm-reply-not-delivered" type="button" disabled>Confirm provider evidence: no delivery</button>
+        </div>
+        <p class="muted">Ambiguous outcomes remain blocked until provider evidence is checked. A confirmed no-effect result resets approval and requires a fresh approval before retry. These controls use only the local no-network sandbox provider.</p>
+      </div>
     </fieldset>
   </section>
   <h2 id="result-title">Result</h2>
@@ -1466,11 +1479,18 @@ _HTML = r"""<!doctype html>
       'schema_version', 'reply_id', 'parent_message_id', 'thread_id',
       'state_version', 'status', 'action_fingerprint', 'parent', 'reply',
     ];
+    const communicationExecutionFields = [
+      'schema_version', 'reply_id', 'parent_message_id', 'thread_id',
+      'state_version', 'action_fingerprint', 'operation_id', 'status', 'reply',
+    ];
     let messagesGeneration = 0;
     let nextMessageCursor = null;
     let selectedParentMessage = null;
     let replyPreviewGeneration = 0;
+    let replyExecutionGeneration = 0;
     let selectedReplyPreview = null;
+    let selectedReplyExecution = null;
+    let replyExecutionKnown = false;
     let communicationWriteInFlight = false;
     const communicationText = (value, maximum) =>
       typeof value === 'string' && value.length > 0 && Array.from(value).length <= maximum;
@@ -1497,12 +1517,33 @@ _HTML = r"""<!doctype html>
         validCommunicationMessage(preview.parent) && validCommunicationMessage(preview.reply) &&
         preview.parent.message_id === preview.parent_message_id &&
         preview.reply.message_id === preview.reply_id &&
-        preview.parent.direction === 'inbound' && preview.reply.direction === 'draft' &&
+        preview.parent.direction === 'inbound' &&
+        (preview.reply.direction === 'draft' ||
+          (preview.reply.direction === 'outbound' && preview.status === 'approved')) &&
         preview.parent.thread_id === preview.thread_id &&
         preview.reply.thread_id === preview.parent.thread_id &&
         preview.reply.in_reply_to === preview.parent.message_id &&
         preview.reply.sender === preview.parent.recipient &&
         preview.reply.recipient === preview.parent.sender;
+    }
+    function validReplyExecution(execution) {
+      return exactCommunicationObject(execution, communicationExecutionFields) &&
+        execution.schema_version === 1 &&
+        communicationIdentifier(execution.reply_id) &&
+        communicationIdentifier(execution.parent_message_id) &&
+        communicationIdentifier(execution.thread_id) &&
+        Number.isSafeInteger(execution.state_version) && execution.state_version >= 1 &&
+        typeof execution.action_fingerprint === 'string' &&
+        /^[0-9a-f]{64}$/.test(execution.action_fingerprint) &&
+        communicationIdentifier(execution.operation_id) &&
+        ['prepared', 'in_progress', 'reconciliation_required', 'delivered', 'failed'].includes(execution.status) &&
+        validCommunicationMessage(execution.reply) &&
+        execution.reply.message_id === execution.reply_id &&
+        execution.reply.thread_id === execution.thread_id &&
+        execution.reply.in_reply_to === execution.parent_message_id &&
+        (execution.status === 'delivered'
+          ? execution.reply.direction === 'outbound'
+          : execution.reply.direction === 'draft');
     }
     function compareCommunicationIds(left, right) {
       const leftScalars = Array.from(left, character => character.codePointAt(0));
@@ -1522,10 +1563,28 @@ _HTML = r"""<!doctype html>
         !selectedParentMessage || selectedParentMessage.direction !== 'inbound';
       byId('approve-reply-preview').disabled = busy || !selectedReplyPreview ||
         selectedReplyPreview.status !== 'draft' || !byId('reply-approval-confirm').checked;
+      const approved = Boolean(selectedReplyPreview && selectedReplyPreview.status === 'approved');
+      const execution = selectedReplyExecution;
+      const canExecute = approved && replyExecutionKnown &&
+        selectedReplyPreview.reply.direction === 'draft' &&
+        (!execution || execution.status === 'prepared');
+      byId('reply-send-confirm').disabled = busy || !canExecute;
+      byId('execute-reply').disabled = busy || !canExecute || !byId('reply-send-confirm').checked;
+      byId('refresh-reply-execution').disabled = busy || !approved;
+      const canReconcile = approved && replyExecutionKnown && execution &&
+        execution.status === 'reconciliation_required';
+      byId('reply-reconcile-confirm').disabled = busy || !canReconcile;
+      byId('confirm-reply-delivered').disabled = busy || !canReconcile ||
+        !byId('reply-reconcile-confirm').checked;
+      byId('confirm-reply-not-delivered').disabled = busy || !canReconcile ||
+        !byId('reply-reconcile-confirm').checked;
     }
     function clearReplyPreview(message = 'Load a saved preview or create a new draft.') {
       replyPreviewGeneration += 1;
+      replyExecutionGeneration += 1;
       selectedReplyPreview = null;
+      selectedReplyExecution = null;
+      replyExecutionKnown = false;
       byId('reply-parent-preview').textContent = '';
       byId('reply-body-preview').textContent = '';
       byId('reply-preview-state').textContent = message;
@@ -1533,6 +1592,17 @@ _HTML = r"""<!doctype html>
       byId('reply-approval-confirm').checked = false;
       byId('reply-approval-confirm').disabled = true;
       byId('approve-reply-preview').disabled = true;
+      byId('reply-execution-panel').hidden = true;
+      byId('reply-execution-state').textContent =
+        'Approve the exact reply before executing it in the no-network sandbox.';
+      byId('reply-send-confirm').checked = false;
+      byId('reply-reconcile-confirm').checked = false;
+      byId('reply-send-confirm').disabled = true;
+      byId('reply-reconcile-confirm').disabled = true;
+      byId('execute-reply').disabled = true;
+      byId('refresh-reply-execution').disabled = true;
+      byId('confirm-reply-delivered').disabled = true;
+      byId('confirm-reply-not-delivered').disabled = true;
     }
     function clearSelectedCommunicationParent() {
       selectedParentMessage = null;
@@ -1652,6 +1722,9 @@ _HTML = r"""<!doctype html>
       }
     }
     function renderReplyPreview(preview) {
+      replyExecutionGeneration += 1;
+      selectedReplyExecution = null;
+      replyExecutionKnown = preview.status !== 'approved';
       selectedReplyPreview = preview;
       selectedParentMessage = communicationMessageSnapshot(preview.parent);
       byId('load-reply-id').value = preview.reply_id;
@@ -1662,13 +1735,21 @@ _HTML = r"""<!doctype html>
         JSON.stringify(communicationMessageSnapshot(preview.parent), null, 2);
       byId('reply-body-preview').textContent =
         JSON.stringify(communicationMessageSnapshot(preview.reply), null, 2);
-      byId('reply-preview-state').textContent = preview.status === 'approved'
-        ? 'Approved. Approval only; no message has been sent. Version ' + preview.state_version + '.'
-        : 'Draft preview ready. Review the exact parent and reply before approval. Version ' +
-          preview.state_version + '.';
+      byId('reply-preview-state').textContent = preview.reply.direction === 'outbound'
+        ? 'Reply delivered in the sandbox. Operation status is shown below.'
+        : preview.status === 'approved'
+          ? 'Approved. Approval only; no message has been sent. Version ' + preview.state_version + '.'
+          : 'Draft preview ready. Review the exact parent and reply before approval. Version ' +
+            preview.state_version + '.';
       byId('reply-approval-confirm').checked = false;
       byId('reply-approval-confirm').disabled = preview.status !== 'draft';
       byId('approve-reply-preview').disabled = true;
+      byId('reply-execution-panel').hidden = preview.status !== 'approved';
+      byId('reply-execution-state').textContent = preview.status === 'approved'
+        ? 'Checking the durable sandbox execution state…'
+        : 'Approve the exact reply before executing it in the no-network sandbox.';
+      byId('reply-send-confirm').checked = false;
+      byId('reply-reconcile-confirm').checked = false;
       setCommunicationWriteBusy(communicationWriteInFlight);
     }
     async function loadReplyPreview(replyId = byId('load-reply-id').value) {
@@ -1687,6 +1768,10 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid saved reply preview.');
         }
         renderReplyPreview(preview);
+        if (preview.status === 'approved') {
+          try { await refreshReplyExecution(preview, generation); }
+          catch (_) { /* Keep the exact preview visible; status remains fail-closed. */ }
+        }
       } catch (error) {
         if (generation === replyPreviewGeneration) {
           clearReplyPreview('Saved preview unavailable or stale. Verify the reply ID and reload.');
@@ -1814,6 +1899,8 @@ _HTML = r"""<!doctype html>
         renderReplyPreview(approved);
         byId('reply-preview-state').textContent =
           'Approved. Approval only; no message has been sent. Version ' + approved.state_version + '.';
+        try { await refreshReplyExecution(approved, generation); }
+        catch (_) { /* Keep the approved preview visible; execution status remains unavailable. */ }
       } catch (error) {
         if (generation === replyPreviewGeneration) {
           const replyId = preview.reply_id;
@@ -1829,6 +1916,191 @@ _HTML = r"""<!doctype html>
         byId('reply-preview-panel').setAttribute('aria-busy', 'false');
       }
     }
+    async function refreshReplyExecution(preview, generation = replyPreviewGeneration) {
+      if (!preview || preview.status !== 'approved') return;
+      const executionGeneration = ++replyExecutionGeneration;
+      selectedReplyExecution = null;
+      replyExecutionKnown = false;
+      byId('reply-execution-panel').hidden = false;
+      byId('reply-execution-state').textContent = 'Checking the durable sandbox execution state…';
+      setCommunicationWriteBusy(communicationWriteInFlight);
+      const query = 'reply_id=' + encodeURIComponent(preview.reply_id) +
+        '&action_fingerprint=' + encodeURIComponent(preview.action_fingerprint);
+      try {
+        const execution = await call(
+          '/v1/candidate/communications/reply-drafts/execution?' + query,
+          {}, 'Sandbox execution status is unavailable. Refresh before retrying.', true,
+        );
+        if (generation !== replyPreviewGeneration ||
+            executionGeneration !== replyExecutionGeneration) return;
+        if (!validReplyExecution(execution) ||
+            execution.reply_id !== preview.reply_id ||
+            execution.parent_message_id !== preview.parent_message_id ||
+            execution.thread_id !== preview.thread_id ||
+            execution.state_version !== preview.state_version ||
+            execution.action_fingerprint !== preview.action_fingerprint) {
+          throw new Error('Invalid sandbox reply execution snapshot.');
+        }
+        renderReplyExecution(execution);
+      } catch (error) {
+        if (generation === replyPreviewGeneration &&
+            executionGeneration === replyExecutionGeneration) {
+          if (error.status === 404 && error.code === 'not_found') {
+            selectedReplyExecution = null;
+            replyExecutionKnown = true;
+            byId('reply-execution-state').textContent =
+              'No sandbox execution is recorded. A second explicit confirmation is required to execute this approved reply.';
+            setCommunicationWriteBusy(communicationWriteInFlight);
+            return;
+          }
+          replyExecutionKnown = false;
+          byId('reply-execution-state').textContent =
+            'Execution status could not be verified. Do not retry until you refresh this status.';
+          setCommunicationWriteBusy(communicationWriteInFlight);
+        }
+        throw error;
+      }
+    }
+    function renderReplyExecution(execution) {
+      selectedReplyExecution = execution;
+      replyExecutionKnown = true;
+      byId('reply-send-confirm').checked = false;
+      byId('reply-reconcile-confirm').checked = false;
+      const messages = {
+        prepared: 'The approved reply is prepared but has not started. You may explicitly execute it.',
+        in_progress: 'A sandbox provider call is still live. Do not retry; refresh the status.',
+        reconciliation_required: 'The provider outcome is ambiguous. Check the provider evidence before choosing an outcome.',
+        delivered: 'Delivered in the no-network sandbox. Further send attempts are disabled.',
+        failed: 'The operation failed. Reload the exact preview and verify its current approval state.',
+      };
+      byId('reply-execution-state').textContent =
+        messages[execution.status] + ' Operation: ' + execution.operation_id + '.';
+      setCommunicationWriteBusy(communicationWriteInFlight);
+    }
+    async function executeReplyPreview() {
+      if (communicationWriteInFlight) throw new Error('Wait for the current communication write to finish.');
+      const preview = selectedReplyPreview;
+      if (!preview || preview.status !== 'approved' ||
+          preview.reply.direction !== 'draft' || !replyExecutionKnown ||
+          (selectedReplyExecution && selectedReplyExecution.status !== 'prepared') ||
+          !byId('reply-send-confirm').checked) {
+        throw new Error('Review the exact approved reply and explicitly confirm sandbox execution.');
+      }
+      const generation = replyPreviewGeneration;
+      communicationWriteInFlight = true;
+      setCommunicationWriteBusy(true);
+      byId('reply-preview-panel').setAttribute('aria-busy', 'true');
+      byId('reply-execution-state').textContent = 'Executing the explicitly approved reply in the no-network sandbox…';
+      try {
+        const execution = await call(
+          '/v1/candidate/communications/reply-drafts/execute',
+          {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              schema_version: 1, reply_id: preview.reply_id,
+              state_version: preview.state_version,
+              action_fingerprint: preview.action_fingerprint,
+              confirm_send: true,
+            })},
+          'Reply execution outcome is uncertain. Refresh the durable execution status before retrying.',
+          true,
+        );
+        if (generation !== replyPreviewGeneration) return;
+        if (!validReplyExecution(execution) ||
+            execution.reply_id !== preview.reply_id ||
+            execution.parent_message_id !== preview.parent_message_id ||
+            execution.thread_id !== preview.thread_id ||
+            execution.state_version !== preview.state_version ||
+            execution.action_fingerprint !== preview.action_fingerprint) {
+          throw new Error('Invalid sandbox reply execution response.');
+        }
+        if (execution.status === 'delivered') {
+          renderReplyPreview({...preview, reply: execution.reply});
+        }
+        renderReplyExecution(execution);
+        if (execution.status === 'delivered') {
+          byId('reply-preview-state').textContent =
+            'Reply delivered in the no-network sandbox. No real message was sent.';
+        }
+      } catch (error) {
+        if (generation === replyPreviewGeneration) {
+          if (error.code === 'reply_reapproval_required') {
+            await loadReplyPreview(preview.reply_id);
+            byId('reply-preview-state').textContent =
+              'The provider confirmed no delivery. Review the exact reply and record a fresh approval before retrying.';
+            return;
+          }
+          clearReplyPreview(
+            'Reply execution outcome is uncertain. Reload the saved preview and check the durable execution status before deciding again.'
+          );
+          byId('load-reply-id').value = preview.reply_id;
+        }
+        throw error;
+      } finally {
+        communicationWriteInFlight = false;
+        setCommunicationWriteBusy(false);
+        byId('reply-preview-panel').setAttribute('aria-busy', 'false');
+      }
+    }
+    async function reconcileReplyExecution(delivered) {
+      if (communicationWriteInFlight) throw new Error('Wait for the current communication write to finish.');
+      const preview = selectedReplyPreview;
+      if (!preview || preview.status !== 'approved' || !selectedReplyExecution ||
+          selectedReplyExecution.status !== 'reconciliation_required' ||
+          !byId('reply-reconcile-confirm').checked || typeof delivered !== 'boolean') {
+        throw new Error('Refresh the ambiguous execution and explicitly confirm the provider outcome.');
+      }
+      const generation = replyPreviewGeneration;
+      communicationWriteInFlight = true;
+      setCommunicationWriteBusy(true);
+      byId('reply-preview-panel').setAttribute('aria-busy', 'true');
+      byId('reply-execution-state').textContent = 'Checking the selected outcome against durable provider evidence…';
+      try {
+        const result = await call(
+          '/v1/candidate/communications/reply-drafts/reconcile',
+          {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              schema_version: 1, reply_id: preview.reply_id,
+              state_version: preview.state_version,
+              action_fingerprint: preview.action_fingerprint,
+              delivered, confirm_outcome: true,
+            })},
+          'Reconciliation result is uncertain. Refresh the durable execution status.',
+          true,
+        );
+        if (generation !== replyPreviewGeneration) return;
+        if (delivered) {
+          if (!validReplyExecution(result) ||
+              result.reply_id !== preview.reply_id ||
+              result.parent_message_id !== preview.parent_message_id ||
+              result.state_version !== preview.state_version ||
+              result.action_fingerprint !== preview.action_fingerprint ||
+              result.status !== 'delivered') {
+            throw new Error('Invalid delivered reconciliation response.');
+          }
+          renderReplyPreview({...preview, reply: result.reply});
+          renderReplyExecution(result);
+          byId('reply-preview-state').textContent =
+            'Provider evidence confirmed delivery in the no-network sandbox.';
+        } else {
+          if (!exactCommunicationObject(result, ['schema_version', 'status', 'preview']) ||
+              result.schema_version !== 1 || result.status !== 'reapproval_required' ||
+              !validCommunicationPreview(result.preview) ||
+              result.preview.reply_id !== preview.reply_id ||
+              result.preview.state_version !== preview.state_version + 1 ||
+              result.preview.status !== 'draft' ||
+              result.preview.action_fingerprint !== preview.action_fingerprint) {
+            throw new Error('Invalid no-delivery reconciliation response.');
+          }
+          renderReplyPreview(result.preview);
+          byId('reply-preview-state').textContent =
+            'Provider evidence confirmed no delivery. Review the exact reply and record a fresh approval before retrying.';
+        }
+      } finally {
+        communicationWriteInFlight = false;
+        setCommunicationWriteBusy(false);
+        byId('reply-preview-panel').setAttribute('aria-busy', 'false');
+      }
+    }
     byId('import-message').addEventListener('click', () => guarded(importSyntheticMessage, true));
     byId('list-messages').addEventListener('click', () => guarded(() => loadMessages(), true));
     byId('next-messages').addEventListener('click', () => guarded(() =>
@@ -1838,6 +2110,19 @@ _HTML = r"""<!doctype html>
     byId('approve-reply-preview').addEventListener('click', () => guarded(approveReplyPreview, true));
     byId('reply-approval-confirm').addEventListener('change', () =>
       setCommunicationWriteBusy(communicationWriteInFlight));
+    byId('reply-send-confirm').addEventListener('change', () =>
+      setCommunicationWriteBusy(communicationWriteInFlight));
+    byId('reply-reconcile-confirm').addEventListener('change', () =>
+      setCommunicationWriteBusy(communicationWriteInFlight));
+    byId('execute-reply').addEventListener('click', () => guarded(executeReplyPreview, true));
+    byId('refresh-reply-execution').addEventListener('click', () => guarded(async () => {
+      if (!selectedReplyPreview) throw new Error('Load the exact approved reply first.');
+      await refreshReplyExecution(selectedReplyPreview);
+    }, true));
+    byId('confirm-reply-delivered').addEventListener('click', () =>
+      guarded(() => reconcileReplyExecution(true), true));
+    byId('confirm-reply-not-delivered').addEventListener('click', () =>
+      guarded(() => reconcileReplyExecution(false), true));
     byId('token').addEventListener('input', clearCommunications);
   </script>
 </body>
