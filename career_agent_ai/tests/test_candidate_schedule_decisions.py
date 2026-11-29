@@ -394,9 +394,9 @@ def test_openapi_and_dashboard_publish_candidate_decline_workflow():
         "decline-reconciliation-verified",
         "confirm-decline-completed",
         "confirm-decline-no-effect",
-        "five-minute grace period",
     ):
         assert 'id="' + identifier + '"' in html
+    assert "five-minute grace period" in html
 
 
 def test_candidate_sandbox_browser_can_decline_an_owned_interview(tmp_path):
