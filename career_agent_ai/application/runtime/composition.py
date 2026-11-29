@@ -374,6 +374,31 @@ class _RequestCandidateLoop:
         finally:
             database.close()
 
+    def update_candidate_message_draft(
+        self,
+        run_id: str,
+        *,
+        user_id: str,
+        expected_state_version: int,
+        subject: str,
+        body: str,
+    ):
+        """Edit one owner-scoped message draft using request-thread storage."""
+        database = SQLiteDatabase(self._database_path)
+        try:
+            return _build_candidate_loop(
+                database, self._jobs, self._outcome_plan,
+                self._communication_outcome_plan, self._calendar_outcome_plan
+            ).update_candidate_message_draft(
+                run_id,
+                user_id=user_id,
+                expected_state_version=expected_state_version,
+                subject=subject,
+                body=body,
+            )
+        finally:
+            database.close()
+
     def resume_candidate_submission(self, *, user_id: str, submission):
         """Resume one owner-scoped run using request-thread storage."""
         database = SQLiteDatabase(self._database_path)

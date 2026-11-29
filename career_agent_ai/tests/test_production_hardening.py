@@ -97,6 +97,8 @@ def test_candidate_dashboard_narrow_layout_preserves_long_text():
                 assert pane.evaluate("node => node.scrollWidth <= node.clientWidth")
             for button in page.locator("button").all():
                 bounds = button.bounding_box()
+                if bounds is None:
+                    continue
                 assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
             columns = page.locator(".actions").first.evaluate(
                 "node => getComputedStyle(node).gridTemplateColumns.split(' ').length")

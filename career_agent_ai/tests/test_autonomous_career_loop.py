@@ -313,6 +313,69 @@ def test_changed_persisted_message_requires_fresh_prompt_bound_approval(
     database.close()
 
 
+def test_candidate_message_draft_edit_rebinds_prompt_and_requires_fresh_approval(tmp_path):
+    database, loop, _, messages, _, _, communication_provider, _ = build_stack(
+        str(tmp_path / "candidate-message-draft-edit.sqlite"),
+        with_schedule=False,
+    )
+    run_id = "candidate-message-draft-edit"
+    started = loop.start(request(with_schedule=False), run_id=run_id)
+    assert started.phase == CareerLoopPhase.APPLICATION_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+
+    stale_prompt = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    original_subject = stale_prompt.details["subject"]
+    original_body = stale_prompt.details["body"]
+    edited_subject = "Revised application follow-up"
+    edited_body = "Thank you for considering my application. I can provide further details."
+
+    edited = loop.update_candidate_message_draft(
+        run_id,
+        user_id="user-1",
+        expected_state_version=stale_prompt.state_version,
+        subject=edited_subject,
+        body=edited_body,
+    )
+    assert edited.phase == CareerLoopPhase.MESSAGE_APPROVAL
+
+    refreshed = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    assert refreshed.state_version == stale_prompt.state_version + 1
+    assert refreshed.action_fingerprint != stale_prompt.action_fingerprint
+    assert refreshed.title == "Review edited recruiter/employer message"
+    assert refreshed.details["subject"] == edited_subject
+    assert refreshed.details["body"] == edited_body
+    assert refreshed.details["sender"] == stale_prompt.details["sender"]
+    assert refreshed.details["recipient"] == stale_prompt.details["recipient"]
+
+    with pytest.raises(CareerLoopConflictError):
+        loop.resume_candidate_submission(
+            user_id="user-1",
+            submission=_submission_for(stale_prompt),
+        )
+    assert communication_provider.calls == [("draft", f"{run_id}:message")]
+    assert loop._communication.get_operation(f"{run_id}:message-send") is None
+
+    completed = loop.resume_candidate_submission(
+        user_id="user-1",
+        submission=_submission_for(refreshed),
+    )
+    assert completed.completed is True
+    assert communication_provider.calls == [
+        ("draft", f"{run_id}:message"),
+        ("send", f"{run_id}:message-send"),
+    ]
+    persisted = messages.get(refreshed.details["message_id"])
+    assert persisted is not None
+    assert persisted.direction is MessageDirection.OUTBOUND
+    assert persisted.subject == edited_subject
+    assert persisted.body == edited_body
+    operation = loop._communication.get_operation(f"{run_id}:message-send")
+    assert operation is not None
+    assert operation.status is ExternalActionStatus.SUCCEEDED
+    assert original_subject != edited_subject and original_body != edited_body
+    database.close()
+
+
 @pytest.mark.parametrize(
     "field",
     ["thread_id", "created_at", "in_reply_to", "missing_message"],

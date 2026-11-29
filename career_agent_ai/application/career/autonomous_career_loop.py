@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import timezone
 from hashlib import sha256
 from math import isfinite
@@ -20,8 +21,10 @@ from career_agent_ai.application.career.application_submission import (
     ApplicationSubmissionService,
 )
 from career_agent_ai.application.career.approval_contract import (
+    MAX_SQLITE_STATE_VERSION,
     ApprovalDecision,
     CandidateApprovalConflictError,
+    CandidateApprovalUnavailableError,
     CandidateApprovalPrompt,
     CandidateApprovalSubmission,
     build_candidate_approval_prompt,
@@ -304,6 +307,88 @@ class AutonomousCareerLoop:
         return build_candidate_approval_prompt(
             self._owned_state(run_id, user_id), user_id=user_id
         )
+
+    def update_candidate_message_draft(
+        self,
+        run_id: str,
+        *,
+        user_id: str,
+        expected_state_version: int,
+        subject: str,
+        body: str,
+    ) -> CareerLoopResult:
+        """Edit an unsent message draft under the run lease and rebind approval."""
+        if (
+            type(expected_state_version) is not int
+            or expected_state_version < 0
+            or expected_state_version > MAX_SQLITE_STATE_VERSION
+        ):
+            raise ValueError("expected_state_version must be a SQLite state version.")
+        state = self._owned_state(run_id, user_id)
+        edit_owner = f"draft-edit:{uuid4().hex}"
+        self._states.claim_execution(
+            state.run_id,
+            edit_owner,
+            expected_version=expected_state_version,
+            lease_seconds=self.EXECUTION_LEASE_SECONDS,
+        )
+        try:
+            action = state.pending_human_action
+            if (
+                state.phase is not CareerLoopPhase.MESSAGE_APPROVAL
+                or action is None
+                or action.kind is not HumanActionKind.APPROVE_MESSAGE
+                or state.approved_human_action is not None
+            ):
+                raise CandidateApprovalUnavailableError(
+                    "A message draft can only be edited before its first send attempt."
+                )
+            self._refresh_message_approval_for_changed_draft(
+                state, expected_owner_id=edit_owner
+            )
+            action = state.pending_human_action
+            if action is None:
+                raise CandidateApprovalUnavailableError(
+                    "The candidate message approval is no longer available."
+                )
+            message_id = action.details.get("message_id")
+            if not isinstance(message_id, str) or message_id != state.message_id:
+                raise CandidateApprovalConflictError(
+                    "Message draft no longer matches the durable run intent."
+                )
+            message = self._communication.get_persisted(message_id)
+            if (
+                message is None
+                or message.direction is not MessageDirection.DRAFT
+                or not self._message_identity_matches_run(state, message)
+            ):
+                self._fail_message_approval_identity(
+                    state, expected_owner_id=edit_owner
+                )
+            operation_id = _bounded_run_child_id(state.run_id, ":message-send")
+            if self._communication.get_operation(operation_id) is not None:
+                raise CandidateApprovalUnavailableError(
+                    "A message cannot be edited after a send attempt has started."
+                )
+            replacement = replace(message, subject=subject, body=body)
+            try:
+                updated = self._communication.update_draft(message, replacement)
+            except ValueError as exc:
+                raise CandidateApprovalConflictError(
+                    "The persisted message draft changed or is no longer editable."
+                ) from exc
+            state.pending_human_action = self._message_approval_action(
+                updated, title="Review edited recruiter/employer message"
+            )
+            state.approved_human_action = None
+            state.touch()
+            self._persist(state, expected_owner_id=edit_owner)
+            return self._result(state)
+        finally:
+            try:
+                self._states.release_execution(state.run_id, edit_owner)
+            except CareerLoopConflictError:
+                pass
 
     def resume_candidate_submission(
         self,

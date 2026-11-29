@@ -90,6 +90,17 @@ _HTML = r"""<!doctype html>
     <legend>Pending candidate decision</legend>
     <p id="action-title">Load a prompt before deciding.</p>
     <pre id="action-details"></pre>
+    <fieldset id="message-draft-editor" hidden>
+      <legend>Edit recruiter/employer message</legend>
+      <label>Subject
+        <input id="message-draft-subject" autocomplete="off" maxlength="500">
+      </label>
+      <label>Message body
+        <textarea id="message-draft-body" rows="8" maxlength="100000"></textarea>
+      </label>
+      <p class="muted">Sender and recipient are fixed for this run. Saving edits invalidates the old approval and requires a fresh review.</p>
+      <button id="save-message-draft" type="button" disabled>Save draft and request fresh approval</button>
+    </fieldset>
     <div class="actions">
       <button id="approve" type="button" disabled>Approve displayed action</button>
       <button id="decline" type="button" disabled>Decline displayed action</button>
@@ -187,6 +198,7 @@ _HTML = r"""<!doctype html>
     'use strict';
     let approvalPrompt = null;
     let decisionInFlight = false;
+    let draftEditInFlight = false;
     let activePromptLoadGeneration = null;
     let promptInFlight = false;
     let recoveryInFlight = false;
@@ -827,10 +839,14 @@ _HTML = r"""<!doctype html>
       approvalPrompt = null;
       byId('action-title').textContent = message;
       byId('action-details').textContent = '';
+      byId('message-draft-editor').hidden = true;
+      byId('message-draft-subject').value = '';
+      byId('message-draft-body').value = '';
+      byId('save-message-draft').disabled = true;
       byId('approve').disabled = true;
       byId('decline').disabled = true;
       activePromptLoadGeneration = null;
-      byId('prompt').disabled = startInFlight || statusInFlight || decisionInFlight || recoveryInFlight || promptInFlight;
+      byId('prompt').disabled = startInFlight || statusInFlight || decisionInFlight || recoveryInFlight || promptInFlight || draftEditInFlight;
     }
     function setReconciliationAttestation(id, enabled) {
       const checkbox = byId(id); checkbox.checked = false; checkbox.disabled = !enabled; }
@@ -1102,6 +1118,7 @@ _HTML = r"""<!doctype html>
     }));
     byId('continue').addEventListener('click', () => guarded(async () => {
       if (startInFlight) throw new Error('Wait for the run start to finish.');
+      if (draftEditInFlight) throw new Error('Wait for the draft update to finish.');
       if (decisionInFlight) throw new Error('Wait for the current decision to finish.');
       if (promptInFlight) throw new Error('Wait for the approval prompt to finish loading.');
       if (statusInFlight) throw new Error('Wait for the status refresh to finish.');
@@ -1147,6 +1164,7 @@ _HTML = r"""<!doctype html>
     }));
     byId('prompt').addEventListener('click', () => guarded(async () => {
       if (startInFlight) throw new Error('Wait for the run start to finish.');
+      if (draftEditInFlight) throw new Error('Wait for the draft update to finish.');
       if (decisionInFlight) throw new Error('Wait for the current decision to finish.');
       if (recoveryInFlight) throw new Error('Wait for recovery to finish.');
       if (statusInFlight) throw new Error('Wait for the status refresh to finish.');
@@ -1192,6 +1210,13 @@ _HTML = r"""<!doctype html>
         selectedRunVersion = loadedPrompt.state_version;
         invalidateReconciliationForVersion(selectedRunVersion);
         approvalPrompt = loadedPrompt;
+        const editableMessage = loadedPrompt.action_kind === 'approve_message';
+        byId('message-draft-editor').hidden = !editableMessage;
+        if (editableMessage) {
+          byId('message-draft-subject').value = loadedPrompt.details.subject;
+          byId('message-draft-body').value = loadedPrompt.details.body;
+        }
+        byId('save-message-draft').disabled = true;
         byId('action-title').textContent = loadedPrompt.title;
         byId('action-details').textContent = JSON.stringify(loadedPrompt.details, null, 2);
         byId('approve').disabled = false;
@@ -1210,11 +1235,84 @@ _HTML = r"""<!doctype html>
         if (activePromptLoadGeneration === promptGeneration) {
           activePromptLoadGeneration = null;
         }
-        byId('prompt').disabled = startInFlight || statusInFlight || decisionInFlight || recoveryInFlight;
+        byId('prompt').disabled = startInFlight || statusInFlight || decisionInFlight || recoveryInFlight || draftEditInFlight;
       }
     }));
+    function refreshMessageDraftEditButton() {
+      const editable = approvalPrompt && approvalPrompt.action_kind === 'approve_message' &&
+        !draftEditInFlight;
+      const unchanged = editable &&
+        byId('message-draft-subject').value === approvalPrompt.details.subject &&
+        byId('message-draft-body').value === approvalPrompt.details.body;
+      byId('save-message-draft').disabled = !editable || unchanged;
+    }
+    byId('message-draft-subject').addEventListener('input', refreshMessageDraftEditButton);
+    byId('message-draft-body').addEventListener('input', refreshMessageDraftEditButton);
+    async function saveMessageDraft() {
+      if (!approvalPrompt || approvalPrompt.action_kind !== 'approve_message') {
+        throw new Error('Load the current message approval prompt first.');
+      }
+      if (startInFlight || statusInFlight || promptInFlight || recoveryInFlight ||
+          decisionInFlight || reconciliationInFlight || draftEditInFlight) {
+        throw new Error('Wait for the current workflow request to finish.');
+      }
+      const prompt = approvalPrompt;
+      const subject = byId('message-draft-subject').value;
+      const body = byId('message-draft-body').value;
+      if (subject === prompt.details.subject && body === prompt.details.body) {
+        throw new Error('Change the subject or message body before saving.');
+      }
+      draftEditInFlight = true;
+      byId('save-message-draft').disabled = true;
+      byId('start').disabled = true;
+      byId('status').disabled = true;
+      byId('prompt').disabled = true;
+      byId('continue').disabled = true;
+      byId('approve').disabled = true;
+      byId('decline').disabled = true;
+      let completionMessage = 'Draft update is uncertain. Refresh run status before editing again.';
+      try {
+        const result = await call(
+          '/v1/candidate/runs/' + encodeURIComponent(prompt.run_id) + '/message-draft',
+          {
+            method: 'PATCH',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              schema_version: 1,
+              state_version: prompt.state_version,
+              subject,
+              body,
+            }),
+          },
+          'Draft update failed.',
+        );
+        if (!result || typeof result !== 'object' || Array.isArray(result) ||
+            Object.keys(result).length !== 2 || result.run_id !== prompt.run_id ||
+            !Object.hasOwn(result, 'phase') || !runPhases.includes(result.phase)) {
+          throw new Error('Invalid draft update response.');
+        }
+        show({status: 200, payload: {run_id: result.run_id, phase: result.phase}});
+        completionMessage = 'Draft saved. Load the updated approval prompt.';
+      } catch (error) {
+        if (error.code === 'approval_conflict') {
+          completionMessage = 'Draft changed. Refresh run status before editing again.';
+        } else if (error.code === 'approval_unavailable') {
+          completionMessage = 'Draft editing is no longer available. Refresh run status.';
+        }
+        throw error;
+      } finally {
+        draftEditInFlight = false;
+        invalidateApprovalPrompt(completionMessage);
+        byId('start').disabled = false;
+        byId('status').disabled = false;
+        byId('continue').disabled = false;
+      }
+    }
+    byId('save-message-draft').addEventListener('click', () =>
+      guarded(() => saveMessageDraft()));
     async function decide(decision) {
       if (startInFlight) throw new Error('Wait for the run start to finish.');
+      if (draftEditInFlight) throw new Error('Wait for the draft update to finish.');
       if (recoveryInFlight) throw new Error('Wait for recovery to finish.');
       if (promptInFlight) throw new Error('Wait for the approval prompt to finish loading.');
       if (statusInFlight) throw new Error('Wait for the status refresh to finish.');
