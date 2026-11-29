@@ -80,11 +80,12 @@ def _stack(path, plan=None):
 
 
 def _attempts(database: SQLiteDatabase):
-    return database.connection.execute(
+    rows = database.connection.execute(
         "SELECT attempt_no, outcome FROM sandbox_communication_attempts "
         "WHERE operation_id = ? ORDER BY attempt_no",
         (OPERATION_ID,),
     ).fetchall()
+    return [tuple(row) for row in rows]
 
 
 def _delivery_replays(database: SQLiteDatabase) -> int:
