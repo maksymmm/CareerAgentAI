@@ -22,7 +22,10 @@ from career_agent_ai.application.career.application_submission import (
 from career_agent_ai.application.career.approval_contract import (
     CandidateApprovalSubmission,
 )
-from career_agent_ai.application.career.autonomous_career_loop import AutonomousCareerLoop
+from career_agent_ai.application.career.autonomous_career_loop import (
+    AutonomousCareerLoop,
+    HumanActionRequiredError,
+)
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
     CareerLoopRequest,
@@ -3789,15 +3792,85 @@ def test_definite_pre_delivery_message_failure_is_recoverable(tmp_path):
     communication_provider.failure = RuntimeError("provider unavailable before delivery")
     partial = loop.resume(run_id, approved=True, user_id="user-1")
 
-    assert partial.phase == CareerLoopPhase.MESSAGE_SEND
+    assert partial.phase == CareerLoopPhase.MESSAGE_APPROVAL
     assert partial.completed is False
-    assert "retried deliberately" in (partial.error or "")
+    assert partial.human_action is not None
+    assert partial.human_action.kind == HumanActionKind.APPROVE_MESSAGE
+
+    with pytest.raises(HumanActionRequiredError):
+        loop.continue_run(run_id, user_id="user-1")
 
     communication_provider.failure = None
-    completed = loop.continue_run(run_id, user_id="user-1")
+    completed = loop.resume(run_id, approved=True, user_id="user-1")
 
     assert completed.completed is True
     assert communication_provider.calls.count(("send", f"{run_id}:message-send")) == 2
+    database.close()
+
+
+def test_no_effect_reapproval_snapshot_failure_is_repaired_on_continue(tmp_path):
+    path = str(tmp_path / "message-no-effect-reapproval-snapshot-failure.sqlite")
+    run_id = "message-no-effect-reapproval-snapshot-failure"
+    database, loop, _, _, _, _, communication_provider, _ = build_stack(
+        path, with_schedule=False
+    )
+    request_value = CareerLoopRequest(
+        user_id="user-1",
+        keyword="Logistics",
+        candidate_profile=PROFILE,
+        sender="candidate@example.test",
+        recipient="recruiter@example.test",
+    )
+    assert loop.start(request_value, run_id=run_id).phase == CareerLoopPhase.APPLICATION_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+
+    database.connection.execute(
+        """
+        CREATE TRIGGER reject_message_reapproval_transition
+        BEFORE UPDATE ON autonomous_career_loops
+        WHEN OLD.phase = 'message_send'
+         AND NEW.phase = 'message_approval'
+        BEGIN
+            SELECT RAISE(ABORT, 'injected reapproval snapshot failure');
+        END
+        """
+    )
+    database.connection.commit()
+    communication_provider.failure = RuntimeError("provider unavailable before delivery")
+
+    with pytest.raises(CareerLoopConflictError):
+        loop.resume(run_id, approved=True, user_id="user-1")
+
+    operation_id = f"{run_id}:message-send"
+    operation = loop._communication.get_operation(operation_id)
+    assert operation is not None
+    assert operation.status == ExternalActionStatus.FAILED
+    stale = loop._states.get(run_id)
+    assert stale is not None
+    assert stale.phase == CareerLoopPhase.MESSAGE_SEND
+    assert stale.pending_human_action is None
+    assert stale.approved_human_action is not None
+    assert communication_provider.calls.count(("send", operation_id)) == 1
+
+    database.connection.execute("DROP TRIGGER reject_message_reapproval_transition")
+    database.connection.commit()
+
+    with pytest.raises(HumanActionRequiredError):
+        loop.continue_run(run_id, user_id="user-1")
+
+    recovered = loop._states.get(run_id)
+    assert recovered is not None
+    assert recovered.phase == CareerLoopPhase.MESSAGE_APPROVAL
+    assert recovered.pending_human_action is not None
+    assert recovered.pending_human_action.kind == HumanActionKind.APPROVE_MESSAGE
+    assert recovered.approved_human_action is None
+    assert communication_provider.calls.count(("send", operation_id)) == 1
+
+    communication_provider.failure = None
+    completed = loop.resume(run_id, approved=True, user_id="user-1")
+    assert completed.completed is True
+    assert communication_provider.calls.count(("send", operation_id)) == 2
+    assert loop._communication.get_operation(operation_id).status == ExternalActionStatus.SUCCEEDED
     database.close()
 
 

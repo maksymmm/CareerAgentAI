@@ -582,6 +582,72 @@ class AutonomousCareerLoop:
             raise HumanActionRequiredError(
                 "Career loop is waiting for explicit human action."
             )
+        if (
+            state.phase == CareerLoopPhase.MESSAGE_SEND
+            and state.message_id is not None
+        ):
+            operation_id = _bounded_run_child_id(state.run_id, ":message-send")
+            operation = self._communication.get_operation(operation_id)
+            if (
+                operation is not None
+                and operation.status == ExternalActionStatus.FAILED
+            ):
+                if (
+                    operation.action_type != "communication.send"
+                    or operation.payload.get("message_id") != state.message_id
+                ):
+                    raise RuntimeError(
+                        "Failed message operation does not match the persisted run intent."
+                    )
+                recovery_owner = f"reapproval:{uuid4().hex}"
+                self._states.claim_execution(
+                    state.run_id,
+                    recovery_owner,
+                    expected_version=state.version,
+                    lease_seconds=self.EXECUTION_LEASE_SECONDS,
+                )
+                try:
+                    current = self._states.get(state.run_id)
+                    if current is None or current.version != state.version:
+                        raise CareerLoopConflictError(
+                            "Career loop changed before no-effect recovery."
+                        )
+                    if current.pending_human_action is not None:
+                        raise HumanActionRequiredError(
+                            "Career loop is waiting for explicit human action."
+                        )
+                    if (
+                        current.phase != CareerLoopPhase.MESSAGE_SEND
+                        or current.message_id != state.message_id
+                    ):
+                        raise CareerLoopConflictError(
+                            "Message phase changed before no-effect recovery."
+                        )
+                    current_operation = self._communication.get_operation(operation_id)
+                    if (
+                        current_operation is None
+                        or current_operation.status != ExternalActionStatus.FAILED
+                        or current_operation.action_type != "communication.send"
+                        or current_operation.payload.get("message_id") != current.message_id
+                    ):
+                        raise CareerLoopConflictError(
+                            "Message operation changed before no-effect recovery."
+                        )
+                    message = self._communication.get_persisted(current.message_id)
+                    if message is None or message.direction != MessageDirection.DRAFT:
+                        raise RuntimeError(
+                            "A failed message send must retain its original draft before reapproval."
+                        )
+                    current.approved_human_action = None
+                    current.pending_human_action = self._message_reapproval_action(message)
+                    current.phase = CareerLoopPhase.MESSAGE_APPROVAL
+                    current.touch()
+                    self._persist(current, expected_owner_id=recovery_owner)
+                finally:
+                    self._states.release_execution(state.run_id, recovery_owner)
+                raise HumanActionRequiredError(
+                    "Message delivery had no effect; fresh candidate approval is required."
+                )
         if state.phase in {CareerLoopPhase.COMPLETE, CareerLoopPhase.FAILED}:
             return self._result(state)
         return self._continue(state)
@@ -1507,6 +1573,21 @@ class AutonomousCareerLoop:
             },
         )
 
+    @staticmethod
+    def _message_reapproval_action(message: CommunicationMessage) -> HumanActionEvent:
+        """Build a fresh approval prompt for the exact draft after confirmed no effect."""
+        return HumanActionEvent(
+            kind=HumanActionKind.APPROVE_MESSAGE,
+            title="Re-approve recruiter/employer message after confirmed no delivery",
+            details={
+                "message_id": message.message_id,
+                "sender": message.sender,
+                "recipient": message.recipient,
+                "subject": message.subject,
+                "body": message.body,
+            },
+        )
+
     def _send_message(self, state: CareerLoopState) -> None:
         if state.message_id is None:
             raise RuntimeError("Message send phase has no prepared message.")
@@ -1545,10 +1626,13 @@ class AutonomousCareerLoop:
                 durable_operation is not None
                 and durable_operation.status == ExternalActionStatus.FAILED
             ):
-                raise _RecoverableCareerLoopError(
-                    "Message delivery failed before any provider effect; "
-                    "the approved operation can be retried deliberately."
-                )
+                # A confirmed no-effect attempt does not authorize an automatic
+                # resend after continue/restart. Revoke the old approval and put
+                # the exact persisted draft back behind a fresh candidate decision.
+                state.approved_human_action = None
+                state.phase = CareerLoopPhase.MESSAGE_APPROVAL
+                state.pending_human_action = self._message_reapproval_action(persisted)
+                return
             if (
                 durable_operation is not None
                 and durable_operation.status

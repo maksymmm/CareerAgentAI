@@ -1603,3 +1603,25 @@ with no network provider or production credential.
 Next: exercise a browser-reloaded interview reconciliation against a scripted
 calendar timeout-after-effect, then verify durable provider evidence from a second
 runtime without replaying the calendar effect.
+
+
+Candidate mailbox confirmed no-effect retry safety: when the sandbox communication
+provider records `NO_EFFECT`, the prior message approval is invalidated and the exact
+persisted draft returns to the candidate approval phase. A restarted runtime's
+`continue_run()`, status read, and prompt read cannot reopen or execute the failed
+send; only a fresh prompt-bound candidate approval reopens the stable operation ID.
+Chromium acceptance proves one no-effect attempt, full browser/runtime restart,
+no automatic retry, a second explicit approval, one durable delivery, contiguous
+attempt history, and zero provider replays. The test uses only the local SQLite
+sandbox mailbox and synthetic message data.
+Next: extend the same explicit-authorization audit to candidate message editing and
+draft fingerprint changes before a retry, then verify the mailbox workflow against
+the full exact-head CI and independent code/security review.
+
+A separate service-level SQLite-trigger regression injects failure of the
+candidate-loop state write after the provider's `NO_EFFECT` attempt commits. A
+restarted `continue_run()` rechecks the stable failed operation under the run
+execution lease, validates its action/message binding and retained draft, then
+persists the fresh approval prompt without invoking the provider. This closes the
+stale-approved-snapshot crash window in addition to the Chromium browser/runtime
+restart acceptance.
