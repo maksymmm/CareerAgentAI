@@ -1660,8 +1660,8 @@ Status and prompt reads create no provider attempts. Only a new explicit post-re
 approval may perform attempt two, producing exactly one delivery with the edited text
 in both candidate and sandbox-provider ledgers and zero replays. No real outbound
 message is sent.
-Next: exact-head full CI and independent code/security review, then extend the
-same workflow to ambiguous delivery and terminal-persistence recovery for edited drafts.
+Next: obtain independent code/security review when available, then extend the
+same workflow to ambiguous-delivery reconciliation for edited drafts.
 
 
 The no-effect acceptance also covers the terminal persistence crash window. A
