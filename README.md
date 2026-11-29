@@ -1041,3 +1041,18 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Sandbox calendar evidence integrity
+
+The SQLite sandbox calendar provider now binds every positive evidence result to the
+matching durable intent fingerprint and recognized action. Its event snapshot decoder
+rejects duplicate or unknown JSON members, missing fields, nested values, non-finite
+constants, invalid types, out-of-range versions, and snapshots larger than 32 KiB.
+Malformed or rebound evidence remains inconclusive; it cannot complete an operation,
+become confirmed absence, or authorize a retry. The check is performed from one
+writer-reserved SQLite snapshot and performs no provider effect.
+
+CI also enforces coverage independently after pytest with
+python -m coverage report --precision=2 --fail-under=90; this second gate still runs
+after a failed pytest step unless the job is cancelled.
