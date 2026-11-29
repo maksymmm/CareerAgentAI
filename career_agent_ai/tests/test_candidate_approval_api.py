@@ -1729,6 +1729,36 @@ def test_candidate_sandbox_browser_submits_versioned_message_reconciliation():
                     "phase": "message_reconciliation", "waiting_for_human": True,
                     "terminal": False}
 
+        def get_message_reconciliation_intent(self, run_id, *, user_id):
+            assert (run_id, user_id) == ("run-1", "candidate-1")
+            sender = "candidate@example.test"
+            recipient = "jobs@example.test"
+            subject = "Application follow-up"
+            body = "Hello,\nI remain interested in this opportunity."
+            digest = sha256(
+                (sender + "\n" + recipient + "\n" + subject + "\n" + body).encode("utf-8")
+            ).hexdigest()
+            return {
+                "schema_version": 1,
+                "run_id": run_id,
+                "state_version": self.status_version,
+                "phase": "message_reconciliation",
+                "action_kind": "reconcile_message_delivery",
+                "title": "Reconcile ambiguous recruiter/employer message delivery",
+                "details": {
+                    "message_id": "message-1",
+                    "sender": sender,
+                    "recipient": recipient,
+                    "subject": subject,
+                    "body": body,
+                    "content_sha256": digest,
+                    "instruction": (
+                        "Verify with the communication provider whether this exact "
+                        "message was delivered before continuing."
+                    ),
+                },
+            }
+
         def resolve_message_reconciliation(self, run_id, **kwargs):
             self.resolutions.append((run_id, kwargs))
             return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="track"))
@@ -1750,8 +1780,14 @@ def test_candidate_sandbox_browser_submits_versioned_message_reconciliation():
             page.locator("#run-id").fill("run-1")
             page.locator("#status").click()
             page.locator("#message-reconciliation-state").get_by_text(
-                "Verify the provider outcome outside this sandbox", exact=False
+                "Review this exact message, verify delivery independently, then attest to this run version.",
+                exact=True,
             ).wait_for()
+            displayed_intent = page.locator("#message-reconciliation-intent").text_content()
+            assert "Subject: Application follow-up" in displayed_intent
+            assert "Hello,\nI remain interested in this opportunity." in displayed_intent
+            assert "Content SHA-256: " in displayed_intent
+            assert not page.locator("#message-reconciliation-verified").is_disabled()
             assert page.locator("#confirm-delivered").is_disabled()
             page.locator("#message-reconciliation-verified").check()
             loop.status_version = 18

@@ -16,6 +16,22 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Candidate mailbox reconciliation intent (ADR 0083): authenticated read-only
+`GET /v1/candidate/runs/{run_id}/message-reconciliation-intent` restores the exact
+pending delivery context after browser/runtime restart. The projection checks trusted
+owner metadata before parsing, binds the durable run ID/version/phase/action and
+message ID, validates sender, recipient, subject, body and the content SHA-256, and
+returns only the candidate-owned message intent. Internal operation IDs, provider
+message IDs, evidence and private loop payload remain hidden. The dashboard renders
+the exact message with textContent and keeps attestation disabled until the response
+matches the current status version; run/token changes clear the intent and controls.
+The GET path opens existing SQLite read-only and performs no provider I/O, retry or
+workflow mutation. Regression coverage includes owner isolation, malformed state,
+content-digest mismatch, read-only byte stability, HTTP/OpenAPI and Chromium context
+invalidation. Next: prove candidate message reconciliation after browser/runtime
+restart against sandbox provider evidence with one delivery and zero replay.
+
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory

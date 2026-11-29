@@ -64,6 +64,9 @@ class CandidateApprovalLoop(Protocol):
         provider_submission_id: str | None = None,
         expected_state_version: int | None = None,
     ): ...
+    def get_message_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]: ...
     def resolve_message_reconciliation(
         self, run_id: str, *, user_id: str, delivered: bool,
         expected_state_version: int | None = None,
@@ -151,7 +154,8 @@ class CandidateApprovalWSGIApp:
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
-                             "message-reconciliation", "interview-reconciliation"}
+                             "message-reconciliation", "interview-reconciliation",
+                             "message-reconciliation-intent"}
         )
         if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule:
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
@@ -361,6 +365,20 @@ class CandidateApprovalWSGIApp:
                 return self._respond(
                     start_response, "200 OK",
                     {"run_id": result.run_id, "phase": result.phase.value},
+                )
+            if parts[4] == "message-reconciliation-intent":
+                if method != "GET":
+                    return self._respond(
+                        start_response, "405 Method Not Allowed",
+                        {"error": "method_not_allowed"}, [("Allow", "GET")],
+                    )
+                if str(environ.get("QUERY_STRING", "")):
+                    return self._respond(
+                        start_response, "400 Bad Request", {"error": "invalid_request"}
+                    )
+                return self._respond(
+                    start_response, "200 OK",
+                    self._loop.get_message_reconciliation_intent(run_id, user_id=user_id),
                 )
             if parts[4] == "message-reconciliation":
                 if method != "POST":
@@ -1300,6 +1318,59 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                         "405": {"description": "Only POST is allowed", "content": content(error_schema)},
                         "415": {"description": "Request body is not application/json", "content": content(error_schema)},
                     },
+                },
+            },
+        },
+    }
+    document["paths"]["/v1/candidate/runs/{run_id}/message-reconciliation-intent"] = {
+        "parameters": [{
+            "name": "run_id", "in": "path", "required": True,
+            "schema": {"type": "string", "minLength": 1, "maxLength": 200,
+                       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]*$"},
+        }],
+        "get": {
+            "operationId": "getCandidateMessageReconciliationIntent",
+            "security": [{"bearerAuth": []}],
+            "responses": {
+                "200": {
+                    "description": "Read-only allowlisted intent for the exact pending message delivery",
+                    "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                    "content": content({
+                        "type": "object",
+                        "required": ["schema_version", "run_id", "state_version", "phase",
+                                     "action_kind", "title", "details"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "schema_version": {"const": 1},
+                            "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                            "state_version": {"type": "integer", "minimum": 0,
+                                              "maximum": 9223372036854775807},
+                            "phase": {"const": "message_reconciliation"},
+                            "action_kind": {"const": "reconcile_message_delivery"},
+                            "title": {"const": "Reconcile ambiguous recruiter/employer message delivery"},
+                            "details": {
+                                "type": "object",
+                                "required": ["message_id", "sender", "recipient", "subject",
+                                             "body", "content_sha256", "instruction"],
+                                "additionalProperties": False,
+                                "properties": {
+                                    "message_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "sender": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "recipient": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "subject": {"type": "string", "minLength": 1, "maxLength": 500},
+                                    "body": {"type": "string", "minLength": 1, "maxLength": 100000},
+                                    "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                                    "instruction": {"const": "Verify with the communication provider whether this exact message was delivered before continuing."},
+                                },
+                            },
+                        },
+                    }),
+                },
+                **common_responses,
+                "405": {
+                    "description": "Only GET is allowed",
+                    "headers": {"Allow": {"schema": {"const": "GET"}}},
+                    "content": content(error_schema),
                 },
             },
         },
