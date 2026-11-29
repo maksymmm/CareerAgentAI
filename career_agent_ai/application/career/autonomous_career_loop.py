@@ -528,6 +528,16 @@ class AutonomousCareerLoop:
             raise CareerLoopConflictError(
                 "Interview reconciliation does not match the approved event operation."
             )
+        operation = self._scheduling.get_operation(operation_id)
+        if (
+            operation is None
+            or operation.action_type != "calendar.accept"
+            or operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED
+            or operation.payload.get("event_id") != expected_event_id
+        ):
+            raise CareerLoopConflictError(
+                "Interview reconciliation operation payload does not match the approved event."
+            )
         resolution_owner = f"resolution:{uuid4().hex}"
         self._states.claim_execution(
             state.run_id,
