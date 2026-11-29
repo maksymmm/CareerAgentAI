@@ -1605,3 +1605,14 @@ fails unless the job is cancelled. This addresses the service-level concurrent s
 failure observed by PR #355 without depending on its provider-only test branch.
 Next: exact-head full CI and independent code/security review, then verify the same claim
 contract through candidate application, mailbox, and calendar sandbox workflows.
+
+Sandbox communication reply no-effect recovery: the communication service now reopens
+a failed `communication.reply` only when the persisted reply, exact parent/thread,
+`in_reply_to`, and reverse address binding still match. When provider evidence is
+required, reopening also requires authoritative `ABSENT_CONFIRMED` delivery evidence.
+The stable operation ID is retained and a fresh explicit approval is required before
+retry. SQLite sandbox regressions cover NO_EFFECT → restart → reapproval → one delivery,
+TIMEOUT_AFTER_EFFECT reconciliation after restart without provider replay, and rejection
+of present evidence or rebound parent/address state. Next: connect the candidate
+version-bound approval receipt to this execution/reconciliation path; keep all network
+providers disabled.
