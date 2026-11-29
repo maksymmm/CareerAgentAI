@@ -927,6 +927,8 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
                 if self.prompt_reads == 11:
                     details["message_id"] = "../private-message"
                     details["subject"] = "Approved\nBcc: attacker@example.test"
+                elif self.draft_updates:
+                    title = "Review edited recruiter/employer message"
             fingerprint = sha256(json.dumps(
                 {"kind": action_kind, "title": title, "details": details},
                 ensure_ascii=False,
