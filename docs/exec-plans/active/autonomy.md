@@ -1590,3 +1590,19 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+
+Candidate interview reconciliation context: authenticated GET on the existing
+interview-reconciliation resource now returns a query-only, single-snapshot projection.
+It checks run ownership before parsing state, binds the pending human action to the
+durable `calendar.accept` operation and exact source slot, and cross-checks the event's
+active-action pointer. The only pointerless state accepted is the exact version+1
+accepted event whose terminal operation write is still pending reconciliation. The
+dashboard validates the allowlisted projection against the run state version and clears
+it on token changes. Internal operation, provider, candidate and application IDs are
+not returned; the GET path performs no provider I/O or database writes. The existing
+version-bound POST remains the only reconciliation mutation and still requires provider
+evidence in `SchedulingService`.
+Next: exact-head full CI and independent security review, then continue evidence-backed
+candidate calendar reconciliation and sandbox recovery.

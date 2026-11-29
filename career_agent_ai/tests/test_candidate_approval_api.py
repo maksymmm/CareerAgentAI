@@ -68,6 +68,31 @@ class Loop:
         )
         return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
 
+    def get_candidate_interview_reconciliation(self, run_id, *, user_id):
+        assert (run_id, user_id) == ("run-1", "candidate-1")
+        self.interview_reconciliation_projection_call = (run_id, user_id)
+        return {
+            "schema_version": 1, "run_id": run_id, "state_version": 19,
+            "action_kind": "calendar.accept", "event_transitioned": False,
+            "event": {
+                "event_id": "interview-1", "employer_name": "Acme Logistics",
+                "event_type": "interview", "location": "Hauptstrasse 1, Karlsruhe",
+                "status": "proposed", "state_version": 1,
+                "start_at": "2026-11-12T09:00:00+00:00",
+                "end_at": "2026-11-12T10:00:00+00:00",
+                "local_date": "2026-11-12", "local_start_time": "10:00:00",
+                "local_end_date": "2026-11-12", "local_end_time": "11:00:00",
+                "timezone_name": "Europe/Berlin", "utc_offset": "+01:00",
+                "end_utc_offset": "+01:00",
+            },
+            "source_event": {
+                "state_version": 1, "status": "proposed",
+                "start_at": "2026-11-12T09:00:00+00:00",
+                "end_at": "2026-11-12T10:00:00+00:00",
+                "timezone_name": "Europe/Berlin",
+            },
+        }
+
     def resolve_interview_reconciliation(
         self, run_id, *, user_id, completed, provider_event_id=None,
         expected_state_version=None,
@@ -242,17 +267,40 @@ def test_interview_reconciliation_rejects_ambiguous_or_identity_bearing_body(bod
     assert not hasattr(loop, "interview_reconciliation_call")
 
 
-def test_interview_reconciliation_openapi_is_strict_and_post_only():
+def test_interview_reconciliation_get_is_owner_scoped_and_post_is_version_bound():
+    loop = Loop()
+    (status, headers), projection = request(
+        app(loop), method="GET",
+        path="/v1/candidate/runs/run-1/interview-reconciliation",
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert projection["action_kind"] == "calendar.accept"
+    assert projection["state_version"] == 19
+    assert projection["event"]["event_id"] == "interview-1"
+    assert "operation_id" not in projection
+    assert "provider_event_id" not in projection
+    assert loop.interview_reconciliation_projection_call == ("run-1", "candidate-1")
+
+
+def test_interview_reconciliation_openapi_documents_read_only_get_and_strict_post():
     route = "/v1/candidate/runs/{run_id}/interview-reconciliation"
-    operation = candidate_approval_openapi_document()["paths"][route]["post"]
+    path_item = candidate_approval_openapi_document()["paths"][route]
+    get_operation = path_item["get"]
+    assert get_operation["security"] == [{"bearerAuth": []}]
+    projection_schema = get_operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert projection_schema["additionalProperties"] is False
+    assert projection_schema["properties"]["event"]["additionalProperties"] is False
+    assert projection_schema["properties"]["source_event"]["additionalProperties"] is False
+    operation = path_item["post"]
     schema = operation["requestBody"]["content"]["application/json"]["schema"]
     assert schema["additionalProperties"] is False
     assert schema["allOf"][0]["then"]["required"] == ["provider_event_id"]
     assert operation["responses"]["409"]["content"]["application/json"]["schema"]["properties"]["error"]["const"] == "approval_conflict"
-    (status, headers), _ = request(app(Loop()), method="GET",
+    (status, headers), _ = request(app(Loop()), method="PUT",
         path="/v1/candidate/runs/run-1/interview-reconciliation")
     assert status == "405 Method Not Allowed"
-    assert ("Allow", "POST") in headers
+    assert ("Allow", "GET, POST") in headers
 
 
 def test_runtime_candidate_app_delegates_application_reconciliation(monkeypatch, tmp_path):
@@ -313,6 +361,41 @@ def test_runtime_candidate_app_delegates_message_reconciliation(monkeypatch, tmp
     assert observed == {
         "run_id": "run-1", "user_id": "candidate-1", "delivered": False,
         "expected_state_version": 13,
+    }
+
+
+def test_runtime_candidate_app_delegates_interview_reconciliation_projection(monkeypatch, tmp_path):
+    from career_agent_ai.application.runtime import composition
+
+    observed = {}
+
+    class Projection:
+        def __init__(self, database_path):
+            observed["database_path"] = database_path
+
+        def get_snapshot(self, run_id, *, user_id):
+            observed.update(run_id=run_id, user_id=user_id)
+            return {"schema_version": 1, "run_id": run_id, "state_version": 9}
+
+    monkeypatch.setattr(
+        composition, "SQLiteCandidateInterviewReconciliationProjection", Projection
+    )
+    database_path = str(tmp_path / "runtime-interview-projection.sqlite")
+    runtime = composition.RuntimeCandidateApp(
+        database_path=database_path, jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
+    )
+    (status, headers), body = request(
+        runtime, method="GET",
+        path="/v1/candidate/runs/run-1/interview-reconciliation",
+    )
+    runtime.close()
+
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body == {"schema_version": 1, "run_id": "run-1", "state_version": 9}
+    assert observed == {
+        "database_path": database_path, "run_id": "run-1", "user_id": "candidate-1",
     }
 
 
@@ -1786,6 +1869,13 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
             super().__init__()
             self.resolutions = []
             self.status_version = 23
+            self.projection_calls = []
+
+        def get_candidate_interview_reconciliation(self, run_id, *, user_id):
+            self.projection_calls.append((run_id, user_id, self.status_version))
+            projection = super().get_candidate_interview_reconciliation(run_id, user_id=user_id)
+            projection["state_version"] = self.status_version
+            return projection
 
         def get_candidate_run_status(self, run_id, *, user_id):
             assert (run_id, user_id) == ("run-1", "candidate-1")
@@ -1817,14 +1907,20 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
             page.locator("#interview-reconciliation-state").get_by_text(
                 "Verify the calendar provider outcome outside this sandbox", exact=False
             ).wait_for()
+            details = page.locator("#interview-reconciliation-details")
+            details.get_by_text("interview-1").wait_for()
+            assert "operation_id" not in details.text_content()
+            assert "provider_event_id" not in details.text_content()
             page.locator("#provider-event-id").fill("version-23-evidence")
             loop.status_version = 29
             page.locator("#status").click()
             page.locator("#run-overview").get_by_text("version 29").wait_for()
+            assert '"state_version": 29' in details.text_content()
             assert page.locator("#provider-event-id").input_value() == ""
             page.locator("#provider-event-id").fill("stale-calendar-evidence")
             page.locator("#token").fill("changed")
             assert page.locator("#provider-event-id").input_value() == ""
+            assert details.text_content() == ""
             assert page.locator("#confirm-calendar-completed").is_disabled()
             page.locator("#token").fill("valid")
             page.locator("#status").click()
@@ -1847,6 +1943,11 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
         "provider_event_id": None,
         "expected_state_version": 29,
     })]
+    assert loop.projection_calls == [
+        ("run-1", "candidate-1", 23),
+        ("run-1", "candidate-1", 29),
+        ("run-1", "candidate-1", 29),
+    ]
 
 
 def test_candidate_sandbox_ui_is_public_static_and_hardened():
@@ -1888,6 +1989,9 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert 'id="reconciliation-panel"' in html
     assert 'id="message-reconciliation-panel"' in html
     assert 'id="interview-reconciliation-panel"' in html
+    assert 'id="interview-reconciliation-details"' in html
+    assert "runPath('/interview-reconciliation')" in html
+    assert "interviewReconciliationSnapshot(" in html
     assert 'id="provider-submission-id"' in html
     for attestation_id in (
         "application-reconciliation-verified",

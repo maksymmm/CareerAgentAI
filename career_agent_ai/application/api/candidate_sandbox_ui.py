@@ -121,6 +121,7 @@ _HTML = r"""<!doctype html>
   <fieldset id="interview-reconciliation-panel" tabindex="-1" aria-busy="false">
     <legend>Interview calendar reconciliation</legend>
     <p id="interview-reconciliation-state" role="status">Refresh a run in interview reconciliation before recording independently verified calendar evidence.</p>
+    <pre id="interview-reconciliation-details" aria-label="Exact approved interview and source snapshot"></pre>
     <label>Provider event ID
       <input id="provider-event-id" autocomplete="off" maxlength="1000" disabled>
     </label>
@@ -294,6 +295,42 @@ _HTML = r"""<!doctype html>
         throw new Error('Event timezone data does not match this browser.');
       }
       return Object.fromEntries(eventFields.map(key => [key, item[key]]));
+    }
+    function interviewReconciliationSnapshot(value, runId, stateVersion) {
+      const topFields = ['schema_version', 'run_id', 'state_version', 'action_kind',
+        'event_transitioned', 'event', 'source_event'];
+      const sourceFields = ['state_version', 'status', 'start_at', 'end_at', 'timezone_name'];
+      if (!value || typeof value !== 'object' || Array.isArray(value) ||
+          Object.keys(value).length !== topFields.length ||
+          !topFields.every(key => Object.hasOwn(value, key)) ||
+          value.schema_version !== 1 || value.run_id !== runId ||
+          value.state_version !== stateVersion || value.action_kind !== 'calendar.accept' ||
+          typeof value.event_transitioned !== 'boolean' ||
+          !value.event || typeof value.event !== 'object' || Array.isArray(value.event) ||
+          Object.keys(value.event).length !== eventFields.length ||
+          !eventFields.every(key => Object.hasOwn(value.event, key)) ||
+          !value.source_event || typeof value.source_event !== 'object' || Array.isArray(value.source_event) ||
+          Object.keys(value.source_event).length !== sourceFields.length ||
+          !sourceFields.every(key => Object.hasOwn(value.source_event, key))) {
+        throw new Error('Invalid interview reconciliation context.');
+      }
+      const event = eventSnapshot(value.event);
+      const source = value.source_event;
+      if (!Number.isSafeInteger(source.state_version) || source.state_version < 1 ||
+          !['proposed', 'reschedule_requested'].includes(source.status) ||
+          source.start_at !== event.start_at || source.end_at !== event.end_at ||
+          source.timezone_name !== event.timezone_name ||
+          ![source.state_version, source.state_version + 1].includes(event.state_version) ||
+          value.event_transitioned !== (event.state_version === source.state_version + 1) ||
+          (value.event_transitioned ? event.status !== 'accepted' : event.status !== source.status)) {
+        throw new Error('Interview reconciliation source and current event do not match.');
+      }
+      return {
+        action_kind: value.action_kind,
+        event_transitioned: value.event_transitioned,
+        event,
+        source_event: Object.fromEntries(sourceFields.map(key => [key, source[key]])),
+      };
     }
     let eventVersionFloorId = null;
     let eventVersionFloor = null;
@@ -877,6 +914,7 @@ _HTML = r"""<!doctype html>
       interviewReconciliationAvailable = false;
       interviewReconciliationVersion = null;
       byId('interview-reconciliation-state').textContent = message;
+      byId('interview-reconciliation-details').textContent = '';
       byId('provider-event-id').value = '';
       byId('provider-event-id').disabled = true;
       setReconciliationAttestation('interview-reconciliation-verified', false);
@@ -1070,6 +1108,15 @@ _HTML = r"""<!doctype html>
         }
         if (snapshot.phase === 'interview_reconciliation' && snapshot.waiting_for_human) {
           enableInterviewReconciliation(snapshot.state_version);
+          const reconciliationContext = await call(
+            runPath('/interview-reconciliation'), {},
+            'Interview reconciliation details request failed.', true);
+          if (statusContextGeneration !== inputContextGeneration ||
+              runId !== byId('run-id').value) return;
+          const safeContext = interviewReconciliationSnapshot(
+            reconciliationContext, runId, snapshot.state_version);
+          byId('interview-reconciliation-details').textContent = JSON.stringify(
+            safeContext, null, 2);
         } else {
           invalidateInterviewReconciliation();
         }
