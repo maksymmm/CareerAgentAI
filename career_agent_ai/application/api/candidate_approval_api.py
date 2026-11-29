@@ -27,6 +27,7 @@ from career_agent_ai.application.career.autonomous_loop_models import (
 from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
+from career_agent_ai.application.communication.models import sanitize_header_text, sanitize_text
 
 
 _STRICT_START_TEXT_PATTERN = (
@@ -57,6 +58,10 @@ class CandidateApprovalLoop(Protocol):
     def get_schedule_event(self, event_id: str, *, user_id: str) -> dict[str, Any]: ...
     def list_schedule_events(self, *, user_id: str, limit: int = 25, after: str | None = None,
                              status: ScheduleStatus | None = None) -> dict[str, Any]: ...
+    def update_candidate_message_draft(
+        self, run_id: str, *, user_id: str, expected_state_version: int,
+        subject: str, body: str,
+    ): ...
     def resume_candidate_submission(self, *, user_id: str, submission): ...
     def continue_run(self, run_id: str, *, user_id: str): ...
     def resolve_application_reconciliation(
@@ -151,7 +156,7 @@ class CandidateApprovalWSGIApp:
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
-                             "message-reconciliation", "interview-reconciliation"}
+                             "message-reconciliation", "interview-reconciliation", "message-draft"}
         )
         if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule:
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
@@ -390,6 +395,37 @@ class CandidateApprovalWSGIApp:
                     start_response, "200 OK",
                     {"run_id": result.run_id, "phase": result.phase.value},
                 )
+            if parts[4] == "message-draft":
+                if method != "PATCH":
+                    return self._respond(
+                        start_response, "405 Method Not Allowed",
+                        {"error": "method_not_allowed"}, [("Allow", "PATCH")],
+                    )
+                media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
+                if media_type.strip().casefold() != "application/json":
+                    return self._respond(
+                        start_response, "415 Unsupported Media Type",
+                        {"error": "unsupported_media_type"},
+                    )
+                try:
+                    payload = self._read_json(environ)
+                    subject, body, expected_state_version = self._message_draft_update(payload)
+                except (TypeError, ValueError, InvalidOperation) as exc:
+                    return self._respond(
+                        start_response, "400 Bad Request",
+                        {"error": "invalid_request", "message": str(exc)[:500]},
+                    )
+                result = self._loop.update_candidate_message_draft(
+                    run_id,
+                    user_id=user_id,
+                    expected_state_version=expected_state_version,
+                    subject=subject,
+                    body=body,
+                )
+                return self._respond(
+                    start_response, "200 OK",
+                    {"run_id": result.run_id, "phase": result.phase.value},
+                )
             if parts[4] == "interview-reconciliation":
                 if method != "POST":
                     return self._respond(
@@ -606,6 +642,24 @@ class CandidateApprovalWSGIApp:
         if type(delivered) is not bool:
             raise ValueError("delivered must be a boolean.")
         return delivered, normalized_state_version
+
+    @staticmethod
+    def _message_draft_update(payload: Mapping[str, Any]) -> tuple[str, str, int]:
+        """Validate one strict, version-bound candidate draft edit."""
+        required = {"schema_version", "state_version", "subject", "body"}
+        if set(payload) != required:
+            raise ValueError("message draft body has unknown or missing fields.")
+        if (
+            type(payload["schema_version"]) not in {int, float, Decimal}
+            or payload["schema_version"] != 1
+        ):
+            raise ValueError("schema_version must equal 1.")
+        state_version = CandidateApprovalWSGIApp._reconciliation_state_version(
+            payload["state_version"]
+        )
+        subject = sanitize_header_text(payload["subject"], "subject", maximum=500)
+        body = sanitize_text(payload["body"], "body", maximum=100_000)
+        return subject, body, state_version
 
     @staticmethod
     def _interview_reconciliation(
@@ -1389,4 +1443,59 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                             "type": "object", "additionalProperties": False,
                             "required": list(event_properties), "properties": event_properties}},
                         "next_after": {**event_properties["event_id"], "type": ["string", "null"]}}})}}}}
+    draft_edit_schema = {
+        "type": "object",
+        "required": ["schema_version", "state_version", "subject", "body"],
+        "properties": {
+            "schema_version": {"type": "integer", "const": 1},
+            "state_version": {
+                "type": "integer", "minimum": 0, "maximum": MAX_SQLITE_STATE_VERSION
+            },
+            "subject": {"type": "string", "minLength": 1, "maxLength": 500},
+            "body": {"type": "string", "minLength": 1, "maxLength": 100_000},
+        },
+        "additionalProperties": False,
+    }
+    approval_path_parameters = document["paths"][
+        "/v1/candidate/runs/{run_id}/approval"
+    ]["parameters"]
+    document["paths"]["/v1/candidate/runs/{run_id}/message-draft"] = {
+        "parameters": approval_path_parameters,
+        "patch": {
+            "operationId": "updateCandidateMessageDraft",
+            "security": [{"bearerAuth": []}],
+            "requestBody": {
+                "required": True,
+                "content": content(draft_edit_schema),
+            },
+            "responses": {
+                "200": {
+                    "description": "Draft updated and a new prompt-bound approval is required",
+                    "content": content({
+                        "type": "object",
+                        "required": ["run_id", "phase"],
+                        "properties": {
+                            "run_id": {"type": "string"},
+                            "phase": {"type": "string"},
+                        },
+                        "additionalProperties": False,
+                    }),
+                },
+                **common_responses,
+                "405": {
+                    "description": "Only PATCH is allowed",
+                    "headers": {"Allow": {"schema": {"const": "PATCH"}}},
+                    "content": content(error_schema),
+                },
+                "409": {
+                    "description": "The run version, approval, or draft changed",
+                    "content": content(error_schema),
+                },
+                "415": {
+                    "description": "Request body is not application/json",
+                    "content": content(error_schema),
+                },
+            },
+        },
+    }
     return document
