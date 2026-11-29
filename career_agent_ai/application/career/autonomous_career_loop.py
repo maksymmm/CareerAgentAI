@@ -509,8 +509,25 @@ class AutonomousCareerLoop:
         ):
             raise RuntimeError("Career loop is not awaiting interview reconciliation.")
         operation_id = action.details.get("operation_id")
-        if not isinstance(operation_id, str) or not operation_id:
-            raise RuntimeError("Interview reconciliation action has no valid operation_id.")
+        event_id = action.details.get("event_id")
+        expected_event_id = state.request.schedule_event_id
+        expected_operation_id = _bounded_run_child_id(
+            state.run_id, ":interview-accept"
+        )
+        approved_action = state.approved_human_action
+        if (
+            not isinstance(operation_id, str)
+            or operation_id != expected_operation_id
+            or not isinstance(event_id, str)
+            or not isinstance(expected_event_id, str)
+            or event_id != expected_event_id
+            or not isinstance(approved_action, HumanActionEvent)
+            or approved_action.kind != HumanActionKind.APPROVE_INTERVIEW
+            or approved_action.details.get("event_id") != expected_event_id
+        ):
+            raise CareerLoopConflictError(
+                "Interview reconciliation does not match the approved event operation."
+            )
         resolution_owner = f"resolution:{uuid4().hex}"
         self._states.claim_execution(
             state.run_id,
@@ -531,7 +548,23 @@ class AutonomousCareerLoop:
                 ) from exc
             state.pending_human_action = None
             state.last_error = None
-            state.phase = CareerLoopPhase.INTERVIEW_ACCEPT
+            if completed:
+                state.phase = CareerLoopPhase.INTERVIEW_ACCEPT
+            else:
+                # A confirmed no-effect observation is not a second approval.
+                # Preserve the exact approved intent but require the candidate to
+                # approve it again before the same durable operation can be retried.
+                state.pending_human_action = HumanActionEvent(
+                    kind=HumanActionKind.APPROVE_INTERVIEW,
+                    title=(
+                        "Re-approve interview/trial-day calendar response "
+                        "after confirmed no effect"
+                    ),
+                    details=approved_action.details,
+                )
+                state.approved_human_action = None
+                state.last_error = "interview_no_effect_requires_fresh_approval"
+                state.phase = CareerLoopPhase.INTERVIEW_APPROVAL
             state.touch()
             self._persist(state, expected_owner_id=resolution_owner)
         finally:
@@ -539,7 +572,9 @@ class AutonomousCareerLoop:
                 self._states.release_execution(state.run_id, resolution_owner)
             except CareerLoopConflictError:
                 pass
-        return self._continue(state)
+        if completed:
+            return self._continue(state)
+        return self._result(state)
 
     @staticmethod
     def _validate_reconciliation_version(
