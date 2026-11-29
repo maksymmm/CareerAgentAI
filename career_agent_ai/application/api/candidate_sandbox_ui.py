@@ -179,6 +179,17 @@ _HTML = r"""<!doctype html>
     <p id="event-detail-state" role="status"></p>
     <pre id="event-detail" role="region" aria-labelledby="event-detail-title" aria-busy="false"></pre>
     <p class="muted">Read-only schedule. No accept, decline, reschedule or calendar actions.</p>
+    <fieldset id="schedule-actions-panel" tabindex="-1" aria-busy="false">
+      <legend>Pending calendar action recovery</legend>
+      <p class="muted">Inspect active or ambiguous candidate-approved calendar actions after a browser/runtime restart. Discovery is read-only: it does not call a provider, retry an action, or change a calendar.</p>
+      <button id="list-schedule-actions" type="button">Load pending calendar actions</button>
+      <ul id="owned-schedule-actions" aria-label="Pending calendar actions" aria-busy="false"></ul>
+      <p id="schedule-actions-state" role="status"></p>
+      <button id="next-schedule-actions" type="button" disabled>Next action page</button>
+      <h3 id="schedule-action-detail-title">Selected action</h3>
+      <p id="schedule-action-detail-state" role="status">Select an action to inspect its exact event and target slot.</p>
+      <pre id="schedule-action-detail" role="region" aria-labelledby="schedule-action-detail-title" aria-busy="false"></pre>
+    </fieldset>
   </section>
   <section aria-labelledby="communications-title">
     <h2 id="communications-title" tabindex="-1">Messages and reply drafts</h2>
@@ -462,6 +473,154 @@ _HTML = r"""<!doctype html>
       if (nextEventCursor !== null) return loadEvents(nextEventCursor);
     }, true));
     byId('token').addEventListener('input', clearEvents);
+    let scheduleActionsGeneration = 0;
+    let nextScheduleActionCursor = null;
+    let selectedScheduleAction = null;
+    function clearScheduleActionDetail() {
+      selectedScheduleAction = null;
+      byId('schedule-action-detail').textContent = '';
+      byId('schedule-action-detail-state').textContent =
+        'Select an action to inspect its exact event and target slot.';
+    }
+    function clearScheduleActions() {
+      scheduleActionsGeneration += 1;
+      nextScheduleActionCursor = null;
+      clearScheduleActionDetail();
+      byId('list-schedule-actions').disabled = false;
+      byId('owned-schedule-actions').replaceChildren();
+      byId('owned-schedule-actions').setAttribute('aria-busy', 'false');
+      byId('schedule-actions-panel').setAttribute('aria-busy', 'false');
+      byId('schedule-actions-state').textContent = '';
+      byId('next-schedule-actions').disabled = true;
+    }
+    function candidateScheduleActionSnapshot(item) {
+      const exactKeys = (value, keys) => value && typeof value === 'object' &&
+        !Array.isArray(value) && Object.keys(value).length === keys.length &&
+        keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+      const itemKeys = ['action_kind', 'operation_status', 'source_state_version', 'event', 'target'];
+      if (!exactKeys(item, itemKeys) ||
+          !['accept', 'decline', 'reschedule'].includes(item.action_kind) ||
+          !['in_progress', 'reconciliation_required'].includes(item.operation_status) ||
+          !Number.isSafeInteger(item.source_state_version) || item.source_state_version < 1 ||
+          !exactKeys(item.event, eventFields)) {
+        throw new Error('Invalid candidate schedule action.');
+      }
+      const event = eventSnapshot(item.event);
+      if (item.source_state_version !== event.state_version ||
+          !exactKeys(item.target, ['start_at', 'end_at', 'timezone_name']) ||
+          !timezoneName(item.target.timezone_name)) {
+        throw new Error('Schedule action does not match its source event.');
+      }
+      const parseInstant = value => {
+        if (typeof value !== 'string' || value.length > 40) throw new Error('Invalid target timestamp.');
+        const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}(?:\.\d{6})?)([+-]\d{2}:\d{2}(?::\d{2})?)$/.exec(value);
+        if (!match || !calendarDate(match[1]) || !localTime(match[2]) || !utcOffset(match[3])) {
+          throw new Error('Invalid target timestamp.');
+        }
+        return localEpoch(match[1], match[2], match[3]);
+      };
+      const targetStart = parseInstant(item.target.start_at);
+      const targetEnd = item.target.end_at === null ? null : parseInstant(item.target.end_at);
+      if (targetEnd !== null && targetEnd <= targetStart) throw new Error('Invalid target interval.');
+      if (item.action_kind !== 'reschedule' &&
+          (item.target.start_at !== event.start_at ||
+           item.target.end_at !== event.end_at ||
+           item.target.timezone_name !== event.timezone_name)) {
+        throw new Error('Non-reschedule action changed its target slot.');
+      }
+      return {
+        action_kind: item.action_kind,
+        operation_status: item.operation_status,
+        source_state_version: item.source_state_version,
+        event,
+        target: {
+          start_at: item.target.start_at,
+          end_at: item.target.end_at,
+          timezone_name: item.target.timezone_name,
+        },
+      };
+    }
+    async function loadScheduleActions(after = null) {
+      clearScheduleActions();
+      const generation = scheduleActionsGeneration;
+      byId('list-schedule-actions').disabled = true;
+      byId('schedule-actions-panel').setAttribute('aria-busy', 'true');
+      byId('owned-schedule-actions').setAttribute('aria-busy', 'true');
+      byId('schedule-actions-state').textContent = 'Loading pending calendar actions…';
+      try {
+        const page = await call('/v1/candidate/schedule-actions?limit=25' +
+          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          'Pending calendar action request failed.', true);
+        if (generation !== scheduleActionsGeneration) return;
+        if (!page || page.schema_version !== 1 || !Array.isArray(page.items) ||
+            page.items.length > 25 ||
+            !(page.next_after === null || eventId(page.next_after))) {
+          throw new Error('Invalid pending calendar action page.');
+        }
+        const items = page.items.map(candidateScheduleActionSnapshot);
+        if (!items.every((item, index) =>
+          item.event.event_id > (index ? items[index - 1].event.event_id : (after || '')))) {
+          throw new Error('Pending calendar actions are not in canonical order.');
+        }
+        if (page.next_after !== null &&
+            (items.length === 0 || page.next_after !== items[items.length - 1].event.event_id)) {
+          throw new Error('Invalid pending calendar action cursor.');
+        }
+        for (const [index, item] of items.entries()) {
+          const row = document.createElement('li');
+          row.textContent = item.action_kind + ' — ' + item.operation_status + ' — ' +
+            item.event.employer_name + ' — ' + item.event.event_type + ' — ' +
+            item.event.local_date + ' ' + item.event.local_start_time + ' ' +
+            item.event.utc_offset + ' (' + item.event.timezone_name + ')';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Inspect recovery state';
+          button.setAttribute('aria-label',
+            'Inspect pending calendar action ' + (index + 1) + ': ' + item.event.event_id);
+          button.addEventListener('click', () => {
+            if (generation !== scheduleActionsGeneration) return;
+            selectedScheduleAction = item;
+            byId('schedule-action-detail').textContent = JSON.stringify({
+              action_kind: item.action_kind,
+              operation_status: item.operation_status,
+              source_state_version: item.source_state_version,
+              event: item.event,
+              target: item.target,
+              recovery_boundary: 'read_only_discovery_only',
+            }, null, 2);
+            byId('schedule-action-detail-state').textContent =
+              'Validated read-only recovery snapshot. No provider action was executed.';
+          });
+          row.append(button);
+          byId('owned-schedule-actions').append(row);
+        }
+        nextScheduleActionCursor = page.next_after;
+        byId('next-schedule-actions').disabled = nextScheduleActionCursor === null;
+        byId('schedule-actions-state').textContent = pageSummary(
+          items.length, 'active action', 'active actions', nextScheduleActionCursor !== null,
+          'Read-only recovery discovery; no provider action is executed.');
+      } catch (error) {
+        if (generation === scheduleActionsGeneration) {
+          clearScheduleActions();
+          nextScheduleActionCursor = after;
+          byId('next-schedule-actions').disabled = after === null;
+          byId('schedule-actions-state').textContent = 'Load or retry the pending action page.';
+        }
+        throw error;
+      } finally {
+        if (generation === scheduleActionsGeneration) {
+          byId('list-schedule-actions').disabled = false;
+          byId('owned-schedule-actions').setAttribute('aria-busy', 'false');
+          byId('schedule-actions-panel').setAttribute('aria-busy', 'false');
+        }
+      }
+    }
+    byId('list-schedule-actions').addEventListener('click', () =>
+      guarded(() => loadScheduleActions(), true));
+    byId('next-schedule-actions').addEventListener('click', () => guarded(() => {
+      if (nextScheduleActionCursor !== null) return loadScheduleActions(nextScheduleActionCursor);
+    }, true));
+    byId('token').addEventListener('input', clearScheduleActions);
     const clearOverview = () => { byId('run-overview').textContent = 'Refresh status to load a snapshot.'; };
     const show = (value, preserveOverview = false) => {
       if (!preserveOverview) clearOverview();
