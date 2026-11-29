@@ -526,6 +526,9 @@ def test_sandbox_provider_rechecks_exact_parent_snapshot_under_write_lock(tmp_pa
     )
     provider.seed_inbound(parent)
     provider.draft(reply)
+    repository = SQLiteCommunicationRepository(database)
+    repository.save(parent)
+    repository.save(reply)
     database.close()
 
     writer = SQLiteDatabase(str(path))
