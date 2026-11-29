@@ -159,20 +159,49 @@ class CommunicationService:
         """Return durable communication operation state without executing it."""
         return self._external_actions.get(operation_id)
 
-    def reopen_failed_send(self, operation_id: str, message_id: str) -> ExternalActionOperation:
-        """Reopen one definite no-effect send failure for deliberate retry."""
+    def reopen_failed(self, operation_id: str, message_id: str) -> ExternalActionOperation:
+        """Reopen one verified no-effect send or reply for deliberate reapproval."""
         message = self._require_message(message_id)
         if message.direction != MessageDirection.DRAFT:
-            raise ValueError("A failed send can only retry a persisted draft.")
+            raise ValueError("A failed communication action can only retry a persisted draft.")
         operation = self._external_actions.get(operation_id)
         if operation is None:
             raise KeyError(f"Unknown communication operation: {operation_id!r}")
-        if (
-            operation.action_type != "communication.send"
-            or operation.payload.get("message_id") != message.message_id
-        ):
-            raise ValueError("Operation does not match the requested message send.")
+        if operation.payload.get("message_id") != message.message_id:
+            raise ValueError("Operation does not match the requested message.")
+
+        if operation.action_type == "communication.send":
+            expected_payload = {"message_id": message.message_id}
+        elif operation.action_type == "communication.reply":
+            parent_id = operation.payload.get("parent_message_id")
+            if not isinstance(parent_id, str) or not parent_id:
+                raise ValueError("Reply operation is missing its persisted parent identity.")
+            parent = self._require_message(parent_id)
+            if parent.direction == MessageDirection.DRAFT:
+                raise ValueError("A reply parent must be an inbound or outbound message.")
+            if (
+                message.thread_id != parent.thread_id
+                or message.in_reply_to != parent.message_id
+                or message.sender != parent.recipient
+                or message.recipient != parent.sender
+            ):
+                raise ValueError("Reply operation no longer matches its persisted parent.")
+            expected_payload = {
+                "message_id": message.message_id,
+                "parent_message_id": parent.message_id,
+            }
+        else:
+            raise ValueError("Operation is not a communication send or reply.")
+
+        if dict(operation.payload) != expected_payload:
+            raise ValueError("Operation payload does not match the persisted communication intent.")
+        if self._verifier is not None:
+            self._verify_provider_evidence(operation_id, message, delivered=False)
         return self._external_actions.reopen_failed(operation_id)
+
+    def reopen_failed_send(self, operation_id: str, message_id: str) -> ExternalActionOperation:
+        """Backward-compatible name for reopening a verified no-effect send."""
+        return self.reopen_failed(operation_id, message_id)
 
     def resolve_reconciliation(
         self,
