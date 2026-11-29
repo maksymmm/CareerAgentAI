@@ -1618,9 +1618,10 @@ Next: extend the same explicit-authorization audit to candidate message editing 
 draft fingerprint changes before a retry, then verify the mailbox workflow against
 the full exact-head CI and independent code/security review.
 
-The acceptance also injects failure of the candidate-loop state write after the
-provider's `NO_EFFECT` attempt commits. A restarted `continue_run()` rechecks the
-stable failed operation under the run execution lease, validates its action/message
-binding and retained draft, then persists the fresh approval prompt without invoking
-the provider. This closes the stale-approved-snapshot crash window as well as the
-ordinary browser/runtime restart path.
+A separate service-level SQLite-trigger regression injects failure of the
+candidate-loop state write after the provider's `NO_EFFECT` attempt commits. A
+restarted `continue_run()` rechecks the stable failed operation under the run
+execution lease, validates its action/message binding and retained draft, then
+persists the fresh approval prompt without invoking the provider. This closes the
+stale-approved-snapshot crash window in addition to the Chromium browser/runtime
+restart acceptance.
