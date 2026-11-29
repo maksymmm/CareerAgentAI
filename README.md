@@ -1059,3 +1059,13 @@ no-network SQLite sandbox withdrawal provider. It does not contact an employer o
 perform a real-world application change. Chromium coverage verifies the explicit
 confirmation gate, one provider effect, terminal tracker state, and a fresh
 runtime/browser restart without a provider replay.
+
+
+The employer-withdrawal dashboard also covers recovery across two failure windows.
+A confirmed no-effect attempt clears the candidate's old view; after a fresh runtime
+and browser session the candidate must reload the application and explicitly approve
+again. A later timeout-after-effect can leave the provider operation succeeded while
+an injected local tracker write fails. After another restart, a fresh candidate
+confirmation reuses the durable provider evidence and advances the tracker without a
+third provider attempt or replay. The Chromium regression uses only temporary SQLite
+and the no-network sandbox withdrawal provider; it does not contact an employer.
