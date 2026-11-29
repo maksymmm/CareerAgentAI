@@ -473,3 +473,158 @@ def test_reply_provider_replays_only_with_the_same_parent_snapshot(tmp_path):
         ("reply:stable-parent",),
     ).fetchone() == (1,)
     database.close()
+
+
+def test_service_reply_rechecks_parent_after_concurrent_writer_commits(tmp_path):
+    """A parent change after adapter read must win before provider intent is written."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    path = str(tmp_path / "reply-parent-writer-race.sqlite")
+    parent = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "parent-writer-race",
+            "sender": "recruiter@example.test",
+            "recipient": "candidate@example.test",
+            "direction": MessageDirection.INBOUND,
+        }
+    )
+    reply = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "reply-writer-race",
+            "thread_id": parent.thread_id,
+            "sender": parent.recipient,
+            "recipient": parent.sender,
+            "subject": "Re: " + parent.subject,
+            "direction": MessageDirection.DRAFT,
+            "in_reply_to": parent.message_id,
+        }
+    )
+
+    setup = SQLiteDatabase(path)
+    setup_messages = SQLiteCommunicationRepository(setup)
+    setup_messages.save(parent)
+    setup_provider = SQLiteSandboxCommunicationProvider(setup)
+    setup_provider._save_message(parent)
+    setup.close()
+
+    provider_reply_started = Event()
+    allow_provider = Event()
+    provider_begin_started = Event()
+    plan_calls = []
+
+    def plan(operation_id, attempt_no):
+        plan_calls.append((operation_id, attempt_no))
+        return SandboxCommunicationOutcome.SUCCESS
+
+    class PausingProvider(SQLiteSandboxCommunicationProvider):
+        def reply(self, operation_id, supplied_parent, supplied_reply):
+            provider_reply_started.set()
+            if not allow_provider.wait(timeout=10):
+                raise AssertionError("The competing writer was not released.")
+            return super().reply(operation_id, supplied_parent, supplied_reply)
+
+        def _begin(self):
+            provider_begin_started.set()
+            return super()._begin()
+
+    operation_id = "reply:parent-writer-race"
+
+    def execute_reply():
+        database = SQLiteDatabase(path)
+        provider = PausingProvider(database, plan)
+        messages = SQLiteCommunicationRepository(database)
+        operations = SQLiteExternalActionOperationRepository(database)
+        external = ExternalActionService(
+            operations,
+            CommunicationService.action_adapter(provider, messages),
+        )
+        service = CommunicationService(
+            messages, provider, external, require_provider_evidence=True
+        )
+        try:
+            result = service.reply(
+                operation_id,
+                parent.message_id,
+                reply,
+                human_approved=True,
+            )
+            operation = operations.get(operation_id)
+            return (
+                result,
+                list(provider.calls),
+                None if operation is None else operation.status,
+            )
+        finally:
+            database.close()
+
+    writer = SQLiteDatabase(path)
+    changed_body = "Concurrent writer changed the parent before provider lock."
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(execute_reply)
+            try:
+                # The service has read the parent, persisted the reply, prepared
+                # the operation, and claimed the draft before provider.reply().
+                assert provider_reply_started.wait(timeout=5)
+                writer.connection.execute("BEGIN IMMEDIATE")
+                writer.connection.execute(
+                    "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+                    (changed_body, parent.message_id),
+                )
+                allow_provider.set()
+
+                # The provider must wait for the competing writer, then validate
+                # the newly committed parent inside its own BEGIN IMMEDIATE.
+                assert provider_begin_started.wait(timeout=5)
+                assert not future.done()
+                writer.connection.commit()
+                result, provider_calls, operation_status = future.result(timeout=10)
+            finally:
+                allow_provider.set()
+                if writer.connection.in_transaction:
+                    writer.connection.rollback()
+                if not future.done():
+                    try:
+                        future.result(timeout=10)
+                    except Exception:
+                        pass
+
+        assert result is None
+        assert provider_calls == []
+        assert plan_calls == []
+        assert operation_status == ExternalActionStatus.FAILED
+
+        verification = SQLiteDatabase(path)
+        try:
+            messages = SQLiteCommunicationRepository(verification)
+            operations = SQLiteExternalActionOperationRepository(verification)
+            assert messages.get(parent.message_id).body == changed_body
+            assert messages.get(reply.message_id) == reply
+            assert verification.connection.execute(
+                "SELECT delivery_operation_id FROM communication_messages "
+                "WHERE message_id = ?",
+                (reply.message_id,),
+            ).fetchone() == (None,)
+            assert operations.get(operation_id).status == ExternalActionStatus.FAILED
+
+            for table in (
+                "sandbox_communication_intents",
+                "sandbox_communication_attempts",
+                "sandbox_communication_deliveries",
+                "sandbox_communication_reply_parents",
+            ):
+                assert verification.connection.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE operation_id = ?",
+                    (operation_id,),
+                ).fetchone() == (0,)
+
+            assert verification.connection.execute(
+                "SELECT COUNT(*) FROM sandbox_communication_messages "
+                "WHERE message_id = ?",
+                (reply.message_id,),
+            ).fetchone() == (0,)
+        finally:
+            verification.close()
