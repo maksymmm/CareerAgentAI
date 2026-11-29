@@ -7,6 +7,7 @@ import math
 import re
 import sqlite3
 from dataclasses import asdict
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Any, Callable, Iterable, Mapping
@@ -45,6 +46,7 @@ from career_agent_ai.application.storage.sqlite_scheduling_repository import (
 )
 
 _MAX_STATE_VERSION = (1 << 63) - 1
+_RECOVERY_GRACE_SECONDS = 300
 
 
 class CandidateScheduleDeclineWSGIApp:
@@ -241,10 +243,10 @@ class CandidateScheduleDeclineWSGIApp:
         event_end_at: str | None,
         event_timezone_name: str,
         event_status: str,
-    ) -> bool:
+    ) -> int | None:
         """Recover only the exact immediately-applied decline whose pointer was cleared."""
         if not pending_ids:
-            return False
+            return None
         if (
             len(pending_ids) != 1
             or type(event_version) is not int
@@ -351,7 +353,7 @@ class CandidateScheduleDeclineWSGIApp:
             raise SchedulingOperationConflict(
                 "The pointerless decline payload cannot be bound to the applied event."
             ) from exc
-        return True
+        return source_version
 
     @classmethod
     def _require_active_action_binding(
@@ -366,8 +368,8 @@ class CandidateScheduleDeclineWSGIApp:
         event_end_at: str | None,
         event_timezone_name: str,
         event_status: str,
-    ) -> bool:
-        """Validate the active ledger row and report whether it is still ambiguous."""
+    ) -> int | None:
+        """Validate the active ledger row and return its approved source version."""
         if active_operation_id is None:
             return cls._require_pointerless_applied_decline(
                 connection,
@@ -458,7 +460,7 @@ class CandidateScheduleDeclineWSGIApp:
                 raise SchedulingOperationConflict(
                     "The event's active action does not match its ambiguous decline row."
                 )
-            return True
+            return state_version
         if status == ExternalActionStatus.PREPARED.value:
             if pending_ids:
                 raise SchedulingOperationConflict(
@@ -482,7 +484,7 @@ class CandidateScheduleDeclineWSGIApp:
                 raise SchedulingOperationConflict(
                     "Prepared decline source snapshot no longer matches the event."
                 )
-            return False
+            return None
         raise SchedulingOperationConflict(
             "The event points to a decline operation in a non-recoverable state."
         )
@@ -606,6 +608,27 @@ class CandidateScheduleDeclineWSGIApp:
         finally:
             database.close()
 
+    @staticmethod
+    def _recovery_window_elapsed(
+        updated_at: datetime, *, now: datetime | None = None
+    ) -> bool:
+        """Return whether an in-progress provider call exceeded its live-call grace."""
+        current = now if now is not None else datetime.now(timezone.utc)
+        if (
+            not isinstance(updated_at, datetime)
+            or updated_at.tzinfo is None
+            or updated_at.utcoffset() is None
+            or not isinstance(current, datetime)
+            or current.tzinfo is None
+            or current.utcoffset() is None
+        ):
+            raise ValueError("Recovery timestamps must be timezone-aware.")
+        age = (
+            current.astimezone(timezone.utc)
+            - updated_at.astimezone(timezone.utc)
+        ).total_seconds()
+        return age >= _RECOVERY_GRACE_SECONDS
+
     def _reconcile(
         self, start_response, user_id: str, request: Mapping[str, Any]
     ) -> Iterable[bytes]:
@@ -613,7 +636,7 @@ class CandidateScheduleDeclineWSGIApp:
         state_version = request["state_version"]
         completed = request["completed"]
         operation_id = self._operation_id(user_id, event_id, state_version)
-        database, repository, service, _operations = self._open_stack()
+        database, repository, service, operations = self._open_stack()
         try:
             event = repository.get(event_id)
             if event is None or event.candidate_id != user_id:
@@ -623,6 +646,36 @@ class CandidateScheduleDeclineWSGIApp:
                 raise KeyError("not_found")
             self._require_matching_operation(operation, user_id, event_id, state_version)
             self._require_event_matches_intent(event, operation.payload, state_version)
+            if operation.status == ExternalActionStatus.IN_PROGRESS:
+                if not self._recovery_window_elapsed(operation.updated_at):
+                    raise SchedulingOperationConflict(
+                        "The provider call is still within its live-operation grace period."
+                    )
+                try:
+                    operations.transition(
+                        operation_id,
+                        ExternalActionStatus.IN_PROGRESS,
+                        ExternalActionStatus.RECONCILIATION_REQUIRED,
+                        error=(
+                            "Provider call exceeded the live-operation grace period; "
+                            "independent evidence is required."
+                        ),
+                    )
+                except OperationConflictError:
+                    current = service.get_operation(operation_id)
+                    if (
+                        current is None
+                        or current.status != ExternalActionStatus.RECONCILIATION_REQUIRED
+                    ):
+                        raise
+            operation = service.get_operation(operation_id)
+            if (
+                operation is None
+                or operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED
+            ):
+                raise SchedulingOperationConflict(
+                    "The decline is not awaiting provider reconciliation."
+                )
             service.resolve_reconciliation(operation_id, completed=completed)
             return self._respond(
                 start_response,
@@ -718,7 +771,7 @@ class CandidateScheduleDeclineWSGIApp:
     def _pending(
         self, start_response, user_id: str, request: Mapping[str, str]
     ) -> Iterable[bytes]:
-        """Restore an owned ambiguous decline without replaying the provider."""
+        """Project an owned decline without writing or reclassifying a live provider call."""
         event_id = request["event_id"]
         read_database = SQLiteDatabase.open_read_only(self._database_path)
         try:
@@ -753,7 +806,7 @@ class CandidateScheduleDeclineWSGIApp:
             pending_ids = self._pending_operation_ids(
                 read_database.connection, user_id, event_id
             )
-            has_pending = self._require_active_action_binding(
+            state_version = self._require_active_action_binding(
                 read_database.connection,
                 active_operation_id,
                 pending_ids,
@@ -765,90 +818,58 @@ class CandidateScheduleDeclineWSGIApp:
                 event_timezone_name=event_row[9],
                 event_status=event_row[10],
             )
-            if not has_pending:
+            if state_version is None:
                 return self._respond(
                     start_response,
                     "200 OK",
                     {"schema_version": 1, "outcome": "none", "event_id": event_id},
                 )
-        finally:
-            read_database.close()
-
-        database, repository, _service, operations = self._open_stack()
-        try:
-            event = repository.get(event_id)
-            if event is None or event.candidate_id != user_id:
-                raise KeyError("not_found")
-            active_operation_id = self._active_action_id(
-                database.connection, user_id, event_id
+            operation_id = (
+                active_operation_id if active_operation_id is not None else pending_ids[0]
             )
-            pending_ids = self._pending_operation_ids(database.connection, user_id, event_id)
-            has_pending = self._require_active_action_binding(
-                database.connection,
-                active_operation_id,
-                pending_ids,
-                user_id,
-                event_id,
-                event_version=event.version,
-                event_start_at=event.start_at.isoformat(),
-                event_end_at=None if event.end_at is None else event.end_at.isoformat(),
-                event_timezone_name=event.timezone_name,
-                event_status=event.status.value,
-            )
-            if not has_pending:
-                return self._respond(
-                    start_response,
-                    "200 OK",
-                    {"schema_version": 1, "outcome": "none", "event_id": event_id},
-                )
-            pending = tuple(operations.get(operation_id) for operation_id in pending_ids)
-            if any(operation is None for operation in pending):
-                raise ValueError("Pending decline operation disappeared.")
-            if not pending:
-                return self._respond(
-                    start_response,
-                    "200 OK",
-                    {"schema_version": 1, "outcome": "none", "event_id": event_id},
-                )
-            if len(pending) != 1:
+            operation_row = read_database.connection.execute(
+                """
+                SELECT status, updated_at
+                FROM external_action_operations
+                WHERE operation_id = ?
+                """,
+                (operation_id,),
+            ).fetchone()
+            if operation_row is None:
                 raise SchedulingOperationConflict(
-                    "More than one ambiguous decline is bound to this event."
+                    "The pending decline operation disappeared during projection."
                 )
-            operation = pending[0]
-            if operation.status == ExternalActionStatus.IN_PROGRESS:
-                operation = operations.transition(
-                    operation.operation_id,
-                    ExternalActionStatus.IN_PROGRESS,
-                    ExternalActionStatus.RECONCILIATION_REQUIRED,
-                    error=(
-                        "Process restarted while the calendar provider action was in "
-                        "progress; provider evidence is required before retry."
-                    ),
+            try:
+                status = ExternalActionStatus(operation_row[0])
+                updated_at = datetime.fromisoformat(operation_row[1])
+            except (TypeError, ValueError) as exc:
+                raise SchedulingOperationConflict(
+                    "The pending decline operation timestamp or status is malformed."
+                ) from exc
+            if status == ExternalActionStatus.IN_PROGRESS:
+                outcome = (
+                    "pending"
+                    if self._recovery_window_elapsed(updated_at)
+                    else "in_progress"
                 )
-            if operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED:
-                raise ValueError("Pending decline is not in a recoverable state.")
-            payload = operation.payload
-            raw_version = payload.get("event_version")
-            if type(raw_version) is not int or not 1 <= raw_version <= _MAX_STATE_VERSION:
-                raise ValueError("Persisted decline source version is invalid.")
-            state_version = raw_version
-            self._require_matching_operation(operation, user_id, event_id, state_version)
-            self._require_event_matches_intent(event, payload, state_version)
-            expected_operation_id = self._operation_id(user_id, event_id, state_version)
-            if operation.operation_id != expected_operation_id:
-                raise ValueError("Persisted decline operation identity is invalid.")
+            elif status == ExternalActionStatus.RECONCILIATION_REQUIRED:
+                outcome = "pending"
+            else:
+                raise SchedulingOperationConflict(
+                    "The event points to a non-ambiguous decline operation."
+                )
             return self._respond(
                 start_response,
                 "200 OK",
                 {
                     "schema_version": 1,
-                    "outcome": "pending",
+                    "outcome": outcome,
                     "event_id": event_id,
                     "state_version": state_version,
                 },
             )
         finally:
-            database.close()
+            read_database.close()
 
     @staticmethod
     def _require_matching_operation(
@@ -1208,11 +1229,11 @@ def candidate_schedule_decision_openapi_paths() -> dict[str, Any]:
                 "parameters": [{"name": "event_id", "in": "query", "required": True,
                                 "schema": {"type": "string", "minLength": 1, "maxLength": 200}}],
                 "responses": {
-                    "200": {"description": "Owned pending decline intent, or none",
+                    "200": {"description": "Owned pending decline intent, live in-progress operation, or none",
                             "content": content({"type": "object", "required": [
                                 "schema_version", "outcome", "event_id"],
                                 "properties": {"schema_version": {"const": 1},
-                                    "outcome": {"enum": ["none", "pending"]},
+                                    "outcome": {"enum": ["none", "pending", "in_progress"]},
                                     "event_id": {"type": "string"},
                                     "state_version": {"type": "integer"}}})},
                     **common,
