@@ -1472,8 +1472,6 @@ _HTML = r"""<!doctype html>
     let replyPreviewGeneration = 0;
     let selectedReplyPreview = null;
     let communicationWriteInFlight = false;
-    const communicationIdentifier = value =>
-      typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
     const communicationText = (value, maximum) =>
       typeof value === 'string' && value.length > 0 && Array.from(value).length <= maximum;
     const exactCommunicationObject = (value, fields) =>
