@@ -1274,7 +1274,7 @@ _HTML = r"""<!doctype html>
       message: new Set(['track',
         'interview_coordination', 'interview_approval', 'interview_accept',
         'interview_reconciliation', 'complete', 'failed']),
-      interview: new Set(['complete', 'failed']),
+      interview: new Set(['interview_approval', 'complete', 'failed']),
     };
     const validReconciliationResult = (result, runId, allowedPhases) =>
       result && typeof result === 'object' && !Array.isArray(result) &&
