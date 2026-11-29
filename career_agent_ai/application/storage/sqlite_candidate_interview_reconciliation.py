@@ -323,7 +323,7 @@ class SQLiteCandidateInterviewReconciliationProjection:
             except OSError:
                 header = b""
             if (
-                header[:16] == b"SQLite format 3\\x00"
+                header[:16] == b"SQLite format 3\x00"
                 and len(header) >= 20
                 and 2 in header[18:20]
             ):

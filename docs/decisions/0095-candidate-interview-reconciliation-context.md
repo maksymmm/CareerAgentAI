@@ -38,6 +38,12 @@ The GET implementation uses one read-only SQLite snapshot and:
 The dashboard validates the response against the current run state version, renders
 it with text-only DOM APIs, and clears it when the run or bearer token changes.
 
+Before opening the database, the projection rejects WAL-mode files because SQLite
+may create or update the `-shm` sidecar even for URI `mode=ro`. Rollback-journal
+files are opened read-only and the connection enables and verifies `PRAGMA query_only`
+to block temporary/attached writes. It does not use `immutable=1`, checkpoint, or
+convert the database.
+
 The GET path does not construct writable repositories, call a provider, or mutate
 SQLite. The existing POST remains the only mutation path. It continues to require
 the independently observed state version and relies on `SchedulingService` to

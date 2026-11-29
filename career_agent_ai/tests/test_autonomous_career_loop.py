@@ -4183,6 +4183,15 @@ def test_candidate_interview_reconciliation_projection_is_read_only_owner_scoped
         before = database_file.read()
 
     projection = SQLiteCandidateInterviewReconciliationProjection(path)
+    strict_database = projection._open_read_only_database(path)
+    try:
+        assert strict_database.connection.execute("PRAGMA query_only").fetchone() == (1,)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            strict_database.connection.execute(
+                "CREATE TEMP TABLE forbidden_projection_write (value TEXT)"
+            )
+    finally:
+        strict_database.close()
     snapshot = projection.get_snapshot(run_id, user_id="user-1")
 
     with open(path, "rb") as database_file:
