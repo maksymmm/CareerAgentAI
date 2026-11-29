@@ -111,6 +111,7 @@ _HTML = r"""<!doctype html>
   <fieldset id="message-reconciliation-panel" tabindex="-1" aria-busy="false">
     <legend>Message delivery reconciliation</legend>
     <p id="message-reconciliation-state" role="status">Refresh a run in message reconciliation before recording the independently verified delivery outcome.</p>
+    <pre id="message-reconciliation-intent" aria-live="polite"></pre>
     <label class="attestation"><input id="message-reconciliation-verified" type="checkbox" disabled> I independently verified this delivery outcome for the displayed run version.</label>
     <div class="actions">
       <button id="confirm-delivered" type="button" disabled>Confirm message delivered</button>
@@ -197,6 +198,7 @@ _HTML = r"""<!doctype html>
     let reconciliationVersion = null;
     let messageReconciliationAvailable = false;
     let messageReconciliationVersion = null;
+    let messageIntentGeneration = 0;
     let interviewReconciliationAvailable = false;
     let interviewReconciliationVersion = null;
     let latestStartRequest = 0;
@@ -857,20 +859,68 @@ _HTML = r"""<!doctype html>
     }
     function invalidateMessageReconciliation(message =
       'Refresh a run in message reconciliation before recording the independently verified delivery outcome.') {
+      messageIntentGeneration += 1;
       messageReconciliationAvailable = false;
       messageReconciliationVersion = null;
       byId('message-reconciliation-state').textContent = message;
+      byId('message-reconciliation-intent').textContent = '';
       setReconciliationAttestation('message-reconciliation-verified', false);
       byId('confirm-delivered').disabled = true; byId('confirm-not-delivered').disabled = true;
     }
     function enableMessageReconciliation(version) {
+      messageIntentGeneration += 1;
+      messageReconciliationAvailable = false;
+      messageReconciliationVersion = version;
+      byId('message-reconciliation-state').textContent =
+        'Loading the exact pending message intent…';
+      byId('message-reconciliation-intent').textContent = 'Loading…';
+      setReconciliationAttestation('message-reconciliation-verified', false);
+      byId('confirm-delivered').disabled = true;
+      byId('confirm-not-delivered').disabled = true;
+    }
+    async function loadMessageReconciliationIntent(version, runId, contextGeneration) {
+      const generation = ++messageIntentGeneration;
+      const intent = await call(runPath('/message-reconciliation-intent'), {},
+        'Message reconciliation intent request failed.', true);
+      if (generation !== messageIntentGeneration ||
+          contextGeneration !== inputContextGeneration || runId !== byId('run-id').value) return;
+      const fields = ['schema_version', 'run_id', 'state_version', 'phase',
+        'action_kind', 'title', 'details'];
+      const detailFields = ['message_id', 'sender', 'recipient', 'subject',
+        'body', 'content_sha256', 'instruction'];
+      const details = intent && intent.details;
+      const digestValid = details && typeof details.content_sha256 === 'string' &&
+        /^[0-9a-f]{64}$/.test(details.content_sha256) &&
+        await sha256Hex(details.sender + '\n' + details.recipient + '\n' +
+          details.subject + '\n' + details.body) === details.content_sha256;
+      if (!intent || typeof intent !== 'object' || Array.isArray(intent) ||
+          Object.keys(intent).length !== fields.length || !fields.every(key => Object.hasOwn(intent, key)) ||
+          intent.schema_version !== 1 || intent.run_id !== runId ||
+          intent.state_version !== version || intent.phase !== 'message_reconciliation' ||
+          intent.action_kind !== 'reconcile_message_delivery' ||
+          intent.title !== 'Reconcile ambiguous recruiter/employer message delivery' ||
+          !details || typeof details !== 'object' || Array.isArray(details) ||
+          Object.keys(details).length !== detailFields.length ||
+          !detailFields.every(key => Object.hasOwn(details, key)) ||
+          !communicationIdentifier(details.message_id) ||
+          !communicationIdentifier(details.sender) || !communicationIdentifier(details.recipient) ||
+          !normalizedMessageText(details.subject, 500, true) ||
+          !normalizedMessageText(details.body, 100000) || !digestValid ||
+          details.instruction !== 'Verify with the communication provider whether this exact message was delivered before continuing.') {
+        throw new Error('Invalid message reconciliation intent.');
+      }
+      byId('message-reconciliation-intent').textContent =
+        'From: ' + details.sender + '\n' +
+        'To: ' + details.recipient + '\n' +
+        'Subject: ' + details.subject + '\n\n' +
+        'Message:\n' + details.body + '\n\n' +
+        'Content SHA-256: ' + details.content_sha256 + '\n\n' +
+        details.instruction;
       messageReconciliationAvailable = true;
       messageReconciliationVersion = version;
       byId('message-reconciliation-state').textContent =
-        'Verify the provider outcome outside this sandbox, then record exactly one result for the displayed version.';
+        'Review this exact message, verify delivery independently, then attest to this run version.';
       setReconciliationAttestation('message-reconciliation-verified', true);
-      byId('confirm-delivered').disabled = true;
-      byId('confirm-not-delivered').disabled = true;
     }
     function invalidateInterviewReconciliation(message =
       'Refresh a run in interview reconciliation before recording independently verified calendar evidence.') {
@@ -1065,6 +1115,8 @@ _HTML = r"""<!doctype html>
         }
         if (snapshot.phase === 'message_reconciliation' && snapshot.waiting_for_human) {
           enableMessageReconciliation(snapshot.state_version);
+          await loadMessageReconciliationIntent(
+            snapshot.state_version, runId, statusContextGeneration);
         } else {
           invalidateMessageReconciliation();
         }

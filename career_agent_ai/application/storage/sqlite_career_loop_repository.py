@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from hashlib import sha256
 from math import isfinite
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -15,6 +16,7 @@ from career_agent_ai.application.career.autonomous_loop_models import (
     HumanActionEvent,
     HumanActionKind,
     candidate_snapshot_sha256,
+    validate_loop_identifier,
 )
 from career_agent_ai.application.career.autonomous_loop_repository import CareerLoopConflictError
 from career_agent_ai.application.jobs.adaptive_job_ranker import AdaptiveJobRanker
@@ -785,6 +787,135 @@ class SQLiteCandidateRunStatusProjection:
         if row is None or row[0] != owner:
             raise KeyError("Unknown autonomous career loop for this user.")
         return self._status_from_row(identifier, row, owner=owner)
+
+
+    def get_message_reconciliation_intent(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any]:
+        """Return the exact owned message intent without exposing provider internals."""
+        identifier = validate_loop_identifier(run_id, "run_id", maximum=200)
+        owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
+        row = self._database.connection.execute(
+            """
+            SELECT owner_user_id, phase, payload_json, version
+            FROM autonomous_career_loops
+            WHERE run_id = ?
+            """,
+            (identifier,),
+        ).fetchone()
+        if row is None or row[0] != owner:
+            raise KeyError("Unknown autonomous career loop for this user.")
+        try:
+            payload = json.loads(
+                row[2],
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError("Invalid JSON constant.")
+                ),
+            )
+            if not isinstance(payload, dict) or payload.get("run_id") != identifier:
+                raise ValueError("Persisted run identity is malformed.")
+            payload_phase = payload.get("phase")
+            if payload_phase != row[1]:
+                raise ValueError("Persisted run phase is inconsistent.")
+            if payload_phase != CareerLoopPhase.MESSAGE_RECONCILIATION.value:
+                raise KeyError("Message reconciliation is not pending.")
+            version = payload.get("version")
+            if (
+                type(version) is not int
+                or not 0 <= version <= 9_223_372_036_854_775_807
+                or version != row[3]
+            ):
+                raise ValueError("Persisted run version is malformed.")
+            request = payload.get("request")
+            if not isinstance(request, dict) or request.get("user_id") != owner:
+                raise ValueError("Persisted run owner is inconsistent.")
+            action = payload.get("pending_human_action")
+            if not isinstance(action, dict):
+                raise KeyError("Message reconciliation is not pending.")
+            if action.get("kind") != HumanActionKind.RECONCILE_MESSAGE_DELIVERY.value:
+                raise KeyError("Message reconciliation is not pending.")
+            title = action.get("title")
+            if title != "Reconcile ambiguous recruiter/employer message delivery":
+                raise ValueError("Persisted message reconciliation title is malformed.")
+            details = action.get("details")
+            if not isinstance(details, dict):
+                raise ValueError("Persisted message reconciliation details are malformed.")
+            operation_id = validate_loop_identifier(
+                details.get("operation_id"), "operation_id", maximum=200
+            )
+            message_id = validate_loop_identifier(
+                details.get("message_id"), "message_id", maximum=200
+            )
+            if not operation_id or payload.get("message_id") != message_id:
+                raise ValueError("Persisted message intent identity is inconsistent.")
+
+            def candidate_text(value: Any, field: str, maximum: int, *,
+                               allow_newlines: bool = False,
+                               allow_tabs: bool = False) -> str:
+                if (
+                    not isinstance(value, str)
+                    or not value
+                    or len(value) > maximum
+                    or value != value.strip()
+                ):
+                    raise ValueError(f"Persisted message {field} is malformed.")
+                for character in value:
+                    code = ord(character)
+                    if (
+                        code < 32
+                        and not (allow_newlines and character == "\n")
+                        and not (allow_tabs and character == "\t")
+                    ) or 127 <= code <= 159 or 0xD800 <= code <= 0xDFFF:
+                        raise ValueError(f"Persisted message {field} is malformed.")
+                value.encode("utf-8")
+                return value
+
+            sender = candidate_text(details.get("sender"), "sender", 200)
+            recipient = candidate_text(details.get("recipient"), "recipient", 200)
+            subject = candidate_text(details.get("subject"), "subject", 500)
+            body = candidate_text(
+                details.get("body"), "body", 100_000,
+                allow_newlines=True, allow_tabs=True,
+            )
+            content_digest = details.get("content_sha256")
+            expected_digest = sha256(
+                (sender + "\n" + recipient + "\n" + subject + "\n" + body).encode("utf-8")
+            ).hexdigest()
+            if (
+                not isinstance(content_digest, str)
+                or len(content_digest) != 64
+                or any(character not in "0123456789abcdef" for character in content_digest)
+                or content_digest != expected_digest
+            ):
+                raise ValueError("Persisted message content digest is malformed.")
+            instruction = details.get("instruction")
+            if instruction != (
+                "Verify with the communication provider whether this exact "
+                "message was delivered before continuing."
+            ):
+                raise ValueError("Persisted message instruction is malformed.")
+        except KeyError:
+            raise
+        except (TypeError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Persisted message reconciliation intent is malformed.") from exc
+
+        return {
+            "schema_version": 1,
+            "run_id": identifier,
+            "state_version": version,
+            "phase": CareerLoopPhase.MESSAGE_RECONCILIATION.value,
+            "action_kind": HumanActionKind.RECONCILE_MESSAGE_DELIVERY.value,
+            "title": title,
+            "details": {
+                "message_id": message_id,
+                "sender": sender,
+                "recipient": recipient,
+                "subject": subject,
+                "body": body,
+                "content_sha256": content_digest,
+                "instruction": instruction,
+            },
+        }
 
     @staticmethod
     def _status_from_row(identifier: str, row: tuple[Any, ...], *, owner: str) -> dict[str, Any]:
