@@ -16,6 +16,13 @@ class CommunicationRepository(Protocol):
     def get(self, message_id: str) -> CommunicationMessage | None:
         """Return one persisted message."""
 
+    def update_draft(
+        self,
+        expected: CommunicationMessage,
+        replacement: CommunicationMessage,
+    ) -> CommunicationMessage:
+        """Compare-and-swap an unsent draft without changing its provider identity."""
+
     def list_thread(self, thread_id: str) -> tuple[CommunicationMessage, ...]:
         """Return a thread in chronological order."""
 
