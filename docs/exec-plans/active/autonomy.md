@@ -1590,3 +1590,18 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate interview no-effect recovery (ADR 0096): a provider-confirmed absence is
+now treated as reconciliation evidence, not as a second approval. The candidate loop
+preserves the exact previously approved event details as a new version-bound
+`APPROVE_INTERVIEW` prompt, clears the prior approval, and stops before calling the
+calendar provider again. Only a fresh candidate approval can reopen and execute the
+same durable operation; a decline leaves the event unchanged and the operation failed.
+The reconciliation POST also binds the pending operation ID and event ID to the
+run-derived operation key, requested schedule event, and persisted approved action
+before consulting provider evidence. Restart, fresh approve, fresh decline, and
+operation/event rebinding regressions cover the boundary.
+Next: exact-head full CI with both 90% coverage gates and independent security review,
+then extend the same explicit re-approval contract to any remaining candidate
+calendar retry surfaces.
