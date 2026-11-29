@@ -499,6 +499,8 @@ class AutonomousCareerLoop:
         expected_state_version: int | None = None,
     ) -> CareerLoopResult:
         """Resolve a verified calendar outcome bound to the observed state version."""
+        if not isinstance(completed, bool):
+            raise TypeError("completed must be a boolean.")
         state = self._owned_state(run_id, user_id)
         self._validate_reconciliation_version(state, expected_state_version)
         action = state.pending_human_action
@@ -529,10 +531,18 @@ class AutonomousCareerLoop:
                 "Interview reconciliation does not match the approved event operation."
             )
         operation = self._scheduling.get_operation(operation_id)
+        allowed_operation_statuses = {
+            ExternalActionStatus.RECONCILIATION_REQUIRED,
+            (
+                ExternalActionStatus.SUCCEEDED
+                if completed
+                else ExternalActionStatus.PREPARED
+            ),
+        }
         if (
             operation is None
             or operation.action_type != "calendar.accept"
-            or operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED
+            or operation.status not in allowed_operation_statuses
             or operation.payload.get("event_id") != expected_event_id
         ):
             raise CareerLoopConflictError(
