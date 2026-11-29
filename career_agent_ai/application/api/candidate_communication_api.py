@@ -151,17 +151,26 @@ class CandidateCommunicationWSGIApp:
                             )
                         message = existing
                     else:
-                        message = CommunicationMessage(
-                            message_id=message_id,
-                            thread_id=thread_id,
-                            sender=sender,
-                            recipient=owner,
-                            subject=subject,
-                            body=body,
-                            direction=MessageDirection.INBOUND,
-                            created_at=datetime.now(timezone.utc),
-                        )
-                        provider.seed_inbound(message)
+                        try:
+                            message = provider.read(message_id)
+                        except KeyError:
+                            message = CommunicationMessage(
+                                message_id=message_id,
+                                thread_id=thread_id,
+                                sender=sender,
+                                recipient=owner,
+                                subject=subject,
+                                body=body,
+                                direction=MessageDirection.INBOUND,
+                                created_at=datetime.now(timezone.utc),
+                            )
+                            provider.seed_inbound(message)
+                        if not self._same_import(
+                            message, thread_id, sender, owner, subject, body
+                        ):
+                            raise CandidateCommunicationConflictError(
+                                "Imported message ID is already bound to different content."
+                            )
                         repository.save(message)
                         store.bind_message(owner, message.message_id)
                 finally:
@@ -182,47 +191,56 @@ class CandidateCommunicationWSGIApp:
                     if parent.direction != MessageDirection.INBOUND:
                         raise ValueError("A candidate reply must reference an inbound message.")
                     existing = self._owned_message_or_none(store, owner, reply_id)
+                    repository = SQLiteCommunicationRepository(database)
+                    provider = SQLiteSandboxCommunicationProvider(
+                        database, self._sandbox_outcome_plan
+                    )
+                    operations = SQLiteExternalActionOperationRepository(database)
+                    communication = CommunicationService(
+                        repository,
+                        provider,
+                        ExternalActionService(
+                            operations,
+                            CommunicationService.action_adapter(provider, repository),
+                        ),
+                        require_provider_evidence=True,
+                    )
                     if existing is not None:
                         if not self._same_reply(existing, parent, subject, body):
                             raise CandidateCommunicationConflictError(
                                 "Reply ID is already bound to different draft content."
                             )
-                        result = store.get_reply_preview(owner, reply_id)
+                        reply = existing
                     else:
-                        reply = CommunicationMessage(
-                            message_id=reply_id,
-                            thread_id=parent.thread_id,
-                            sender=parent.recipient,
-                            recipient=parent.sender,
-                            subject=subject,
-                            body=body,
-                            direction=MessageDirection.DRAFT,
-                            created_at=datetime.now(timezone.utc),
-                            in_reply_to=parent.message_id,
-                        )
-                        repository = SQLiteCommunicationRepository(database)
-                        provider = SQLiteSandboxCommunicationProvider(
-                            database, self._sandbox_outcome_plan
-                        )
-                        operations = SQLiteExternalActionOperationRepository(database)
-                        communication = CommunicationService(
-                            repository,
-                            provider,
-                            ExternalActionService(
-                                operations,
-                                CommunicationService.action_adapter(provider, repository),
-                            ),
-                            require_provider_evidence=True,
-                        )
-                        communication.create_draft(reply)
+                        try:
+                            reply = provider.read(reply_id)
+                        except KeyError:
+                            reply = CommunicationMessage(
+                                message_id=reply_id,
+                                thread_id=parent.thread_id,
+                                sender=parent.recipient,
+                                recipient=parent.sender,
+                                subject=subject,
+                                body=body,
+                                direction=MessageDirection.DRAFT,
+                                created_at=datetime.now(timezone.utc),
+                                in_reply_to=parent.message_id,
+                            )
+                            communication.create_draft(reply)
+                        else:
+                            if not self._same_reply(reply, parent, subject, body):
+                                raise CandidateCommunicationConflictError(
+                                    "Reply ID is already bound to different draft content."
+                                )
+                            repository.save(reply)
                         store.bind_message(owner, reply.message_id)
-                        result = store.create_reply_approval(
-                            owner,
-                            reply.message_id,
-                            parent.message_id,
-                            store._message_fingerprint(parent),
-                            store._message_fingerprint(reply),
-                        )
+                    result = store.create_reply_approval(
+                        owner,
+                        reply.message_id,
+                        parent.message_id,
+                        store._message_fingerprint(parent),
+                        store._message_fingerprint(reply),
+                    )
                 finally:
                     database.close()
                 return self._respond(start_response, "201 Created", result)
