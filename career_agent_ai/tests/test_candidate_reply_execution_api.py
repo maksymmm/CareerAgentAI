@@ -380,7 +380,9 @@ def test_concurrent_approved_reply_submissions_have_one_provider_effect(tmp_path
             apps,
         ))
 
-    assert all(result[0] in {"200 OK", "202 Accepted"} for result in results)
+    assert all(
+        result[0] in {"200 OK", "202 Accepted"} for result in results
+    ), [(result[0], result[2]) for result in results]
     operation = operation_id("candidate-1", "reply-1", approved["action_fingerprint"])
     state = counts(path, operation)
     assert state["intents"] == 1

@@ -375,7 +375,25 @@ class CommunicationService:
             or reply.recipient != parent.sender
         ):
             raise ValueError("Reply identifiers or addresses do not match the persisted parent.")
-        self._repository.save(reply)
+        try:
+            self._repository.save(reply)
+        except ValueError as save_error:
+            # A concurrent request may have delivered the same reply after this
+            # request's initial operation lookup. Re-read both durable records and
+            # reuse the winner only when the exact reply intent and operation match.
+            persisted_reply = self._repository.get(reply.message_id)
+            if persisted_reply is None:
+                raise
+            self._validate_retry_message(reply, persisted_reply)
+            concurrent_operation = self._external_actions.get(operation_id)
+            if concurrent_operation is None:
+                raise ValueError(
+                    "Persisted reply has no matching durable operation."
+                ) from save_error
+            self._external_actions.prepare(
+                operation_id, "communication.reply", payload
+            )
+            return self._execute(operation_id, human_approved)
         self._external_actions.prepare(
             operation_id,
             "communication.reply",
