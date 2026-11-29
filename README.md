@@ -1065,3 +1065,22 @@ reply parent retires the approval and fails the run without provider I/O. The cu
 sandbox does not expose a draft-edit endpoint; regressions simulate a concurrent editor
 write for each message field and tampering with hidden provider identity using only
 temporary SQLite and the no-network provider.
+
+
+## Candidate message draft editing
+
+The authenticated candidate sandbox exposes
+`PATCH /v1/candidate/runs/{run_id}/message-draft` for edits to the subject and
+body of an unsent recruiter/employer draft. Sender, recipient, message/thread IDs,
+creation time and reply identity are immutable. The request is bound to the exact
+run state version and executes under the per-run lease; SQLite compare-and-swap
+requires the same unclaimed draft snapshot that was shown to the candidate.
+
+A successful edit replaces the pending `approve_message` action, advances the run
+version and invalidates the previous approval fingerprint. The candidate must reload
+the prompt and explicitly approve the revised text. The edit path never calls the
+communication provider and is unavailable after a send operation has started.
+The send boundary continues to recheck the exact persisted draft. HTTP, service and
+Chromium regressions prove edit/reload/reapproval and one provider delivery only
+after the new approval. All coverage uses synthetic data, temporary SQLite and the
+no-network sandbox provider.
