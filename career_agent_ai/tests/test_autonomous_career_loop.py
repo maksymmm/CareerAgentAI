@@ -3441,7 +3441,12 @@ def test_candidate_can_decline_fresh_interview_approval_after_confirmed_no_effec
 
 @pytest.mark.parametrize(
     "binding",
-    ["operation_id", "pending_event_id", "approved_event_id"],
+    [
+        "operation_id",
+        "pending_event_id",
+        "approved_event_id",
+        "operation_payload_event_id",
+    ],
 )
 def test_interview_reconciliation_rejects_rebound_approved_operation_before_provider(
     tmp_path, monkeypatch, binding
@@ -3475,7 +3480,7 @@ def test_interview_reconciliation_rejects_rebound_approved_operation_before_prov
             state.approved_human_action = HumanActionEvent(
                 kind=approved.kind, title=approved.title, details=details
             )
-        else:
+        elif binding in {"operation_id", "pending_event_id"}:
             pending = state.pending_human_action
             assert pending is not None
             details = dict(pending.details)
@@ -3488,6 +3493,20 @@ def test_interview_reconciliation_rejects_rebound_approved_operation_before_prov
         return state
 
     monkeypatch.setattr(loop._states, "get", tampered_get)
+    if binding == "operation_payload_event_id":
+        original_operation = scheduling.get_operation
+
+        def tampered_operation(identifier):
+            operation = original_operation(identifier)
+            assert operation is not None
+            return SimpleNamespace(
+                operation_id=operation.operation_id,
+                action_type=operation.action_type,
+                status=operation.status,
+                payload={**dict(operation.payload), "event_id": "other-event"},
+            )
+
+        monkeypatch.setattr(scheduling, "get_operation", tampered_operation)
 
     def forbidden_reconciliation(*args, **kwargs):
         pytest.fail("A rebound interview operation reached provider reconciliation.")
