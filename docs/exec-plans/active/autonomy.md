@@ -1606,17 +1606,22 @@ runtime without replaying the calendar effect.
 
 Candidate message draft approval binding: immediately before consuming an
 `approve_message` decision, the service reloads the persisted SQLite draft while
-holding the run execution lease. If sender, recipient, subject or body changed after
-the candidate loaded the prompt, the stale submission returns `409 approval_conflict`,
-advances the run version and persists a new candidate prompt for the exact current
-draft. The old fingerprint cannot authorize the changed content; no provider attempt
-occurs until a fresh prompt is loaded and explicitly approved. The send-time exact
-draft check remains as defense in depth. Parameterized SQLite regressions cover all
-four editable message fields and prove one delivery only after the new approval.
-Run-derived message/thread IDs, the creation timestamp and the non-reply identity are
-also checked; missing or changed hidden provider identity retires the approval and
-fails closed without provider I/O. The sandbox currently has no candidate-visible
-draft-edit endpoint; tests simulate the edit at the persistence boundary.
-Next: add an authenticated candidate draft-edit route that atomically updates the
-persisted draft and prompt snapshot under the same run lease, then prove edit/reload/
-approve in Chromium without permitting a stale prompt or duplicate provider effect.
+holding the run execution lease. A stale submission cannot authorize changed sender,
+recipient, subject or body; the pending action is rebound to the current persisted
+draft and the old fingerprint is retired. Run-derived message/thread IDs, creation
+time and the non-reply identity remain immutable; missing or changed hidden identity
+fails closed without provider I/O.
+
+Candidate message draft editing is now available through an authenticated
+version-bound `PATCH /v1/candidate/runs/{run_id}/message-draft` route. Only subject
+and body are editable. The SQLite repository compare-and-swaps the exact unclaimed
+draft snapshot, while the loop holds the per-run execution lease; the pending prompt
+is replaced and the state version advances. The old approval is invalidated and the
+candidate must reload and explicitly approve the revised text. Sender, recipient,
+message/thread IDs, timestamp and reply identity cannot be changed. Edits are refused
+after a send operation starts. HTTP, service and Chromium regressions prove
+edit/reload/reapproval and exactly one provider delivery after the new approval.
+No provider call occurs during editing.
+
+Next: add a browser/runtime restart acceptance after a saved draft edit, proving the
+new prompt survives restart while the old fingerprint remains unusable.
