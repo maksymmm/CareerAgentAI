@@ -156,6 +156,7 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
                 page.locator("#prompt").click()
                 expect(page.locator("#approve")).to_be_enabled()
                 page.locator("#approve").click()
+                expect(page.locator("#action-title")).to_contain_text("Decision finished")
 
                 page.locator("#status").click()
                 expect(page.locator("#run-overview")).to_contain_text("message approval")
@@ -164,6 +165,7 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
                 expect(page.locator("#approve")).to_be_enabled()
 
                 page.locator("#approve").click()
+                expect(page.locator("#action-title")).to_contain_text("Decision finished")
 
                 # A confirmed no-effect result returns the exact persisted draft
                 # to a new approval boundary; it is not a resumable send phase.
@@ -230,6 +232,7 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
                 # Only this fresh, prompt-bound approval may reopen the failed
                 # operation and advance the sandbox provider to attempt two.
                 page.locator("#approve").click()
+                expect(page.locator("#action-title")).to_contain_text("Decision finished")
                 page.locator("#status").click()
                 expect(page.locator("#run-overview")).to_contain_text("complete")
                 page.locator("#clear-session").click()
