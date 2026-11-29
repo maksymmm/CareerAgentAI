@@ -170,3 +170,43 @@ def test_service_requires_a_verifiable_provider():
         CommunicationService(
             messages, provider, external, require_provider_evidence=True
         )
+
+def test_sqlite_sandbox_reply_rejects_draft_parent_without_provider_or_ledger_effects(
+    tmp_path,
+):
+    database = SQLiteDatabase(str(tmp_path / "draft-parent-reply.sqlite"))
+    service, provider, operations = _stack(database, None)
+    repository = SQLiteCommunicationRepository(database)
+    parent = _message()
+    repository.save(parent)
+    reply = CommunicationMessage(
+        message_id="candidate-reply-draft",
+        thread_id=parent.thread_id,
+        sender=parent.sender,
+        recipient=parent.recipient,
+        subject="Re: " + parent.subject,
+        body="A reply to a message that has not been sent.",
+        direction=MessageDirection.DRAFT,
+        created_at=parent.created_at,
+        in_reply_to=parent.message_id,
+    )
+
+    with pytest.raises(ValueError, match="reply parent must already be delivered"):
+        service.reply(
+            "reply:draft-parent", parent.message_id, reply, human_approved=True
+        )
+
+    assert operations.get("reply:draft-parent") is None
+    assert repository.get(reply.message_id) is None
+    assert provider.calls == []
+    assert provider.delivery_count("reply:draft-parent") == 0
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_intents"
+    ).fetchone() == (0,)
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts"
+    ).fetchone() == (0,)
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_deliveries"
+    ).fetchone() == (0,)
+    database.close()
