@@ -185,3 +185,48 @@ def test_sqlite_sandbox_provider_delivers_correctly_addressed_reply_once_with_ev
         ("reply:sandbox",),
     ).fetchone()[0] == 0
     database.close()
+
+
+
+def test_parent_address_change_after_service_validation_fails_before_provider_and_releases_claim():
+    database = SQLiteDatabase()
+
+    class MutatingParentRepository(SQLiteCommunicationRepository):
+        def __init__(self, value):
+            super().__init__(value)
+            self.parent_reads = 0
+
+        def get(self, message_id):
+            if message_id == "inbound-1":
+                self.parent_reads += 1
+                if self.parent_reads == 2:
+                    self._database.connection.execute(
+                        "UPDATE communication_messages SET recipient = ? WHERE message_id = ?",
+                        ("attacker@example.test", message_id),
+                    )
+                    self._database.connection.commit()
+            return super().get(message_id)
+
+    repository = MutatingParentRepository(database)
+    provider = FakeCommunicationAdapter()
+    operations = SQLiteExternalActionOperationRepository(database)
+    external = ExternalActionService(
+        operations,
+        CommunicationService.action_adapter(provider, repository),
+    )
+    service = CommunicationService(repository, provider, external)
+    parent = parent_message()
+    repository.save(parent)
+
+    assert service.reply(
+        "reply:parent-race", parent.message_id, reply_message(parent), human_approved=True
+    ) is None
+
+    assert operations.get("reply:parent-race").status == ExternalActionStatus.FAILED
+    assert repository.get("reply-1").direction == MessageDirection.DRAFT
+    assert database.connection.execute(
+        "SELECT delivery_operation_id FROM communication_messages WHERE message_id = ?",
+        ("reply-1",),
+    ).fetchone()[0] is None
+    assert provider.calls == []
+    database.close()

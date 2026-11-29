@@ -47,6 +47,16 @@ class _CommunicationActionAdapter:
                 parent = self._repository.get(str(payload["parent_message_id"]))
                 if parent is None:
                     raise ValueError("Reply parent no longer exists.")
+                if message.thread_id != parent.thread_id or message.in_reply_to != parent.message_id:
+                    raise PreDeliveryCommunicationError(
+                        "Reply identifiers no longer match the persisted parent."
+                    )
+                try:
+                    validate_reply_addressing(parent, message)
+                except (TypeError, ValueError) as exc:
+                    raise PreDeliveryCommunicationError(
+                        "Reply addresses no longer match the persisted parent."
+                    ) from exc
                 delivered = self._provider.reply(operation_id, parent, message)
             else:
                 raise ValueError("Unsupported communication action type.")
