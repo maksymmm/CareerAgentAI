@@ -1601,3 +1601,17 @@ preview, and approval create no communication intent, attempt, or delivery and
 never contact a network provider. Next: connect the version-bound approval receipt
 to the hardened sandbox reply execution/reconciliation path, including exact parent
 binding, fresh approval after confirmed NO_EFFECT, and browser/runtime restart recovery.
+
+
+Candidate communications dashboard integration: the authenticated candidate sandbox
+now exposes the owner-scoped inbox and version-bound reply preview workflow in the
+existing browser UI. The page imports only synthetic inbound records, renders validated
+message snapshots with text-only DOM APIs, composes drafts from owned inbound parents,
+and reloads saved previews after browser restart. Explicit approval is bound to the
+exact state version and action fingerprint; the UI has no send control and the sandbox
+provider records zero intent, attempt or delivery rows. Chromium verifies the complete
+candidate interaction and token-change invalidation.
+Next: connect the durable approval receipt to the already-hardened SQLite sandbox
+reply execution/reconciliation path, including confirmed NO_EFFECT recovery, fresh
+approval after restart, and exactly one delivery without replay. Keep all network
+providers disabled until independent review and explicit operator enablement.
