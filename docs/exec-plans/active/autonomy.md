@@ -1637,3 +1637,21 @@ reconciliation controls to the candidate dashboard and verify the full browser w
 
 
 Candidate reply execution dashboard (ADR 0092): the browser Messages section now completes the approved reply workflow through the local SQLite no-network provider. Execution is a separate step after the immutable approval receipt and requires a second explicit confirmation. The UI restores durable execution status after reload, disables duplicate send controls after delivery, and exposes evidence-backed reconciliation only for ambiguous operations. A confirmed no-effect result increments the preview version and requires fresh approval before retry. Chromium coverage asserts one intent, one attempt, one delivery, zero replays, and reload recovery. No real inbox, production credential, network provider, or real outbound message is used.
+
+
+Candidate schedule action inbox delivered: authenticated
+`GET /v1/candidate/schedule-actions` now discovers active calendar accept, decline,
+and reschedule claims in `in_progress` or `reconciliation_required` after browser/runtime restart. The projection uses one read-only
+SQLite snapshot, filters owner and active-action rows in SQL before parsing operation
+payloads, and validates the exact action type/status, event pointer, source version,
+source slot, and reschedule target. Its bounded keyset page exposes only candidate-safe
+event/target details; operation, provider, application, and owner identifiers remain
+private. A partial owner/event index bounds active-action discovery, with an EXPLAIN
+QUERY PLAN regression requiring indexed range search. HTTP/OpenAPI, foreign-corruption,
+tamper, pagination/restart, read-only, and malformed-input tests cover the contract.
+No calendar provider is called and no action is executed by discovery.
+Next: add the dashboard recovery surface and version-bound candidate reconciliation
+for reschedule actions, backed only by independently verified sandbox provider evidence.
+
+
+Candidate schedule recovery dashboard (ADR 0094): the browser now renders the owner-scoped active calendar-action projection with exact source version and target slot. The UI is intentionally discovery-only: it has no accept/decline/reschedule execution control and no provider I/O. It validates the closed action/status vocabulary, timestamps, target interval and event binding before rendering; pagination is bounded and token changes clear the entire recovery view. Chromium coverage checks owner isolation, private-ID redaction and byte-for-byte read-only behavior. Next: implement evidence-backed, version-bound candidate reconciliation only after the provider observation contract is explicit.
