@@ -901,10 +901,10 @@ def test_candidate_http_message_no_effect_retries_once_after_restart(
     ]
 
 
-def test_candidate_http_calendar_no_effect_retries_once_after_restart(
+def test_candidate_http_calendar_no_effect_requires_fresh_approval_after_restart(
     tmp_path, monkeypatch
 ):
-    """Recover an ambiguous fake calendar acceptance after a runtime restart."""
+    """Recover an ambiguous fake calendar acceptance only after fresh approval."""
     from career_agent_ai.application.scheduling.models import (
         ScheduleEvent,
         ScheduleEventType,
@@ -1061,7 +1061,8 @@ def test_candidate_http_calendar_no_effect_retries_once_after_restart(
     assert status == "200 OK"
     assert unchanged["phase"] == CareerLoopPhase.INTERVIEW_RECONCILIATION.value
     assert unchanged["state_version"] == snapshot["state_version"]
-    assert call(
+
+    status, reconciled = call(
         second,
         reconciliation_path,
         method="POST",
@@ -1070,7 +1071,35 @@ def test_candidate_http_calendar_no_effect_retries_once_after_restart(
             "state_version": snapshot["state_version"],
             "completed": False,
         },
-    ) == ("200 OK", {"run_id": run_id, "phase": CareerLoopPhase.COMPLETE.value})
+    )
+    assert status == "200 OK"
+    assert reconciled == {
+        "run_id": run_id,
+        "phase": CareerLoopPhase.INTERVIEW_APPROVAL.value,
+    }
+    assert len(attempts) == 1
+
+    status, reapproval_prompt = call(second, approval_path)
+    assert status == "200 OK"
+    assert reapproval_prompt["state_version"] > snapshot["state_version"]
+    assert reapproval_prompt["action_fingerprint"] != interview_prompt["action_fingerprint"]
+    status, retried = call(
+        second,
+        approval_path,
+        method="POST",
+        body={
+            "schema_version": 1,
+            "run_id": run_id,
+            "state_version": reapproval_prompt["state_version"],
+            "action_fingerprint": reapproval_prompt["action_fingerprint"],
+            "decision": "approve",
+        },
+    )
+    assert status == "200 OK"
+    assert retried == {
+        "run_id": run_id,
+        "phase": CareerLoopPhase.COMPLETE.value,
+    }
     assert len(attempts) == 2
     assert attempts[0][0][0] == attempts[1][0][0]
     second.close()

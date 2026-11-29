@@ -249,6 +249,7 @@ def test_interview_reconciliation_openapi_is_strict_and_post_only():
     assert schema["additionalProperties"] is False
     assert schema["allOf"][0]["then"]["required"] == ["provider_event_id"]
     assert operation["responses"]["409"]["content"]["application/json"]["schema"]["properties"]["error"]["const"] == "approval_conflict"
+    assert "fresh interview approval gate" in operation["responses"]["200"]["description"]
     (status, headers), _ = request(app(Loop()), method="GET",
         path="/v1/candidate/runs/run-1/interview-reconciliation")
     assert status == "405 Method Not Allowed"
@@ -1796,7 +1797,8 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
 
         def resolve_interview_reconciliation(self, run_id, **kwargs):
             self.resolutions.append((run_id, kwargs))
-            return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
+            phase = "complete" if kwargs["completed"] else "interview_approval"
+            return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value=phase))
 
     class QuietHandler(WSGIRequestHandler):
         def log_message(self, format, *args):
@@ -1832,7 +1834,10 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
             page.locator("#result").get_by_text("A valid provider event ID is required").wait_for()
             assert loop.resolutions == []
             page.locator("#confirm-calendar-not-completed").click()
-            page.locator("#result").get_by_text('"phase": "complete"').wait_for()
+            page.locator("#result").get_by_text('"phase": "interview_approval"').wait_for()
+            assert page.locator("#action-title").text_content() == (
+                "Reconciliation finished. Load the current approval prompt."
+            )
             assert page.locator("#provider-event-id").input_value() == ""
             assert page.locator("#confirm-calendar-completed").is_disabled()
             assert page.locator("#confirm-calendar-not-completed").is_disabled()
@@ -1902,7 +1907,7 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert "const reconciliationResultPhases = {" in html
     assert "application: new Set(['message_prepare', 'message_approval'" in html
     assert "message: new Set(['track'," in html
-    assert "interview: new Set(['complete', 'failed'])" in html
+    assert "interview: new Set(['interview_approval', 'complete', 'failed'])" in html
     result_phases = html[
         html.index("const reconciliationResultPhases = {"):
         html.index("const validReconciliationResult =")

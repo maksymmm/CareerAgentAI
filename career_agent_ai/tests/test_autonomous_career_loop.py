@@ -20,6 +20,7 @@ from career_agent_ai.application.career.application_submission import (
     FakeApplicationSubmissionAdapter,
 )
 from career_agent_ai.application.career.approval_contract import (
+    ApprovalDecision,
     CandidateApprovalSubmission,
 )
 from career_agent_ai.application.career.autonomous_career_loop import AutonomousCareerLoop
@@ -3321,7 +3322,7 @@ def test_ambiguous_interview_response_enters_reconciliation_and_can_confirm_succ
     database.close()
 
 
-def test_ambiguous_interview_response_confirmed_no_effect_retries_same_operation(
+def test_interview_no_effect_requires_fresh_version_bound_approval_after_restart(
     tmp_path, monkeypatch
 ):
     path = str(tmp_path / "interview-reconciliation-no-effect.sqlite")
@@ -3344,15 +3345,252 @@ def test_ambiguous_interview_response_confirmed_no_effect_retries_same_operation
 
     monkeypatch.setattr(calendar_provider, "accept", ambiguous_once)
     assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+    observed_version = loop.get_candidate_run_status(
+        run_id, user_id="user-1"
+    )["state_version"]
 
-    completed = loop.resolve_interview_reconciliation(run_id, completed=False, user_id="user-1")
+    reconciled = loop.resolve_interview_reconciliation(
+        run_id,
+        completed=False,
+        user_id="user-1",
+        expected_state_version=observed_version,
+    )
+
+    operation_id = f"{run_id}:interview-accept"
+    assert reconciled.phase == CareerLoopPhase.INTERVIEW_APPROVAL
+    assert reconciled.human_action is not None
+    assert reconciled.human_action.kind == HumanActionKind.APPROVE_INTERVIEW
+    assert "Re-approve" in reconciled.human_action.title
+    assert attempts["count"] == 1
+    assert scheduling.get_operation(operation_id).status.value == "prepared"
+    assert calendar_provider.calls.count(("accept", operation_id)) == 0
+    database.close()
+
+    # The fresh approval survives a full runtime restart and is still bound to
+    # the same approved event and durable operation identity.
+    database, restarted, _, _, restarted_scheduling, _, _, restarted_calendar = build_stack(path)
+    prompt = restarted.get_candidate_approval_prompt(run_id, user_id="user-1")
+    assert prompt.action_kind == HumanActionKind.APPROVE_INTERVIEW.value
+    assert prompt.title == reconciled.human_action.title
+    submission = CandidateApprovalSubmission(
+        run_id=prompt.run_id,
+        state_version=prompt.state_version,
+        action_fingerprint=prompt.action_fingerprint,
+        decision=ApprovalDecision.APPROVE,
+    )
+    completed = restarted.resume_candidate_submission(
+        user_id="user-1", submission=submission
+    )
 
     assert completed.completed is True
-    assert attempts["count"] == 2
-    assert calendar_provider.calls.count(
-        ("accept", f"{run_id}:interview-accept")
-    ) == 1
-    assert scheduling.get_event("interview-1").status == ScheduleStatus.ACCEPTED
+    assert restarted_calendar.calls.count(("accept", operation_id)) == 1
+    assert restarted_scheduling.get_operation(operation_id).status.value == "succeeded"
+    assert restarted_scheduling.get_event("interview-1").status == ScheduleStatus.ACCEPTED
+    database.close()
+
+
+def test_candidate_can_decline_fresh_interview_approval_after_confirmed_no_effect(
+    tmp_path, monkeypatch
+):
+    path = str(tmp_path / "interview-no-effect-decline.sqlite")
+    run_id = "reconcile-interview-decline-retry"
+    database, loop, _, _, scheduling, _, _, calendar_provider = build_stack(path)
+    add_interview(scheduling, f"{run_id}:application")
+    loop.start(request(), run_id=run_id)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_APPROVAL
+
+    attempts = {"count": 0}
+
+    def ambiguous_accept(*args, **kwargs):
+        attempts["count"] += 1
+        raise RuntimeError("calendar outcome unknown")
+
+    monkeypatch.setattr(calendar_provider, "accept", ambiguous_accept)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+    observed_version = loop.get_candidate_run_status(
+        run_id, user_id="user-1"
+    )["state_version"]
+    reconciled = loop.resolve_interview_reconciliation(
+        run_id,
+        completed=False,
+        user_id="user-1",
+        expected_state_version=observed_version,
+    )
+    assert reconciled.phase == CareerLoopPhase.INTERVIEW_APPROVAL
+
+    prompt = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    declined = loop.resume_candidate_submission(
+        user_id="user-1",
+        submission=CandidateApprovalSubmission(
+            run_id=prompt.run_id,
+            state_version=prompt.state_version,
+            action_fingerprint=prompt.action_fingerprint,
+            decision=ApprovalDecision.DECLINE,
+        ),
+    )
+
+    operation_id = f"{run_id}:interview-accept"
+    assert declined.phase == CareerLoopPhase.FAILED
+    assert attempts["count"] == 1
+    assert calendar_provider.calls.count(("accept", operation_id)) == 0
+    assert scheduling.get_operation(operation_id).status.value == "prepared"
+    assert scheduling.get_event("interview-1").status == ScheduleStatus.PROPOSED
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "operation_id",
+        "pending_event_id",
+        "approved_event_id",
+        "operation_payload_event_id",
+    ],
+)
+def test_interview_reconciliation_rejects_rebound_approved_operation_before_provider(
+    tmp_path, monkeypatch, binding
+):
+    path = str(tmp_path / f"interview-reconciliation-{binding}.sqlite")
+    run_id = f"reconcile-interview-{binding}"
+    database, loop, _, _, scheduling, _, _, calendar_provider = build_stack(path)
+    add_interview(scheduling, f"{run_id}:application")
+    loop.start(request(), run_id=run_id)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_APPROVAL
+
+    def ambiguous_accept(*args, **kwargs):
+        raise RuntimeError("calendar outcome unknown")
+
+    monkeypatch.setattr(calendar_provider, "accept", ambiguous_accept)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+    observed_version = loop.get_candidate_run_status(
+        run_id, user_id="user-1"
+    )["state_version"]
+
+    original_get = loop._states.get
+
+    def tampered_get(identifier):
+        state = original_get(identifier)
+        if binding == "approved_event_id":
+            approved = state.approved_human_action
+            assert approved is not None
+            details = dict(approved.details)
+            details["event_id"] = "other-event"
+            state.approved_human_action = HumanActionEvent(
+                kind=approved.kind, title=approved.title, details=details
+            )
+        elif binding in {"operation_id", "pending_event_id"}:
+            pending = state.pending_human_action
+            assert pending is not None
+            details = dict(pending.details)
+            details["operation_id" if binding == "operation_id" else "event_id"] = (
+                "foreign-operation" if binding == "operation_id" else "other-event"
+            )
+            state.pending_human_action = HumanActionEvent(
+                kind=pending.kind, title=pending.title, details=details
+            )
+        return state
+
+    monkeypatch.setattr(loop._states, "get", tampered_get)
+    if binding == "operation_payload_event_id":
+        original_operation = scheduling.get_operation
+
+        def tampered_operation(identifier):
+            operation = original_operation(identifier)
+            assert operation is not None
+            return SimpleNamespace(
+                operation_id=operation.operation_id,
+                action_type=operation.action_type,
+                status=operation.status,
+                payload={**dict(operation.payload), "event_id": "other-event"},
+            )
+
+        monkeypatch.setattr(scheduling, "get_operation", tampered_operation)
+
+    def forbidden_reconciliation(*args, **kwargs):
+        pytest.fail("A rebound interview operation reached provider reconciliation.")
+
+    monkeypatch.setattr(scheduling, "resolve_reconciliation", forbidden_reconciliation)
+    with pytest.raises(CareerLoopConflictError, match="approved event"):
+        loop.resolve_interview_reconciliation(
+            run_id,
+            completed=False,
+            user_id="user-1",
+            expected_state_version=observed_version,
+        )
+
+    assert scheduling.get_event("interview-1").status == ScheduleStatus.PROPOSED
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "completed,provider_event_id,expected_phase,expected_operation_status",
+    [
+        (True, "provider-confirmed-interview", CareerLoopPhase.COMPLETE, "succeeded"),
+        (False, None, CareerLoopPhase.INTERVIEW_APPROVAL, "prepared"),
+    ],
+)
+def test_interview_reconciliation_replays_durable_provider_result_after_loop_snapshot_failure(
+    tmp_path, monkeypatch, completed, provider_event_id, expected_phase,
+    expected_operation_status,
+):
+    path = str(tmp_path / f"interview-reconciliation-persist-{completed}.sqlite")
+    run_id = f"reconcile-interview-persist-{completed}"
+    database, loop, _, _, scheduling, _, _, calendar_provider = build_stack(path)
+    add_interview(scheduling, f"{run_id}:application")
+    loop.start(request(), run_id=run_id)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_APPROVAL
+
+    def ambiguous_accept(*args, **kwargs):
+        raise RuntimeError("calendar outcome unknown")
+
+    monkeypatch.setattr(calendar_provider, "accept", ambiguous_accept)
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
+    observed_version = loop.get_candidate_run_status(
+        run_id, user_id="user-1"
+    )["state_version"]
+    original_persist = loop._persist
+
+    def fail_resolution_snapshot(state, *, expected_owner_id=None):
+        if expected_owner_id and expected_owner_id.startswith("resolution:"):
+            raise OSError("simulated loop snapshot write failure")
+        return original_persist(state, expected_owner_id=expected_owner_id)
+
+    monkeypatch.setattr(loop, "_persist", fail_resolution_snapshot)
+    with pytest.raises(OSError, match="loop snapshot write failure"):
+        loop.resolve_interview_reconciliation(
+            run_id,
+            completed=completed,
+            provider_event_id=provider_event_id,
+            user_id="user-1",
+            expected_state_version=observed_version,
+        )
+
+    operation_id = f"{run_id}:interview-accept"
+    assert scheduling.get_operation(operation_id).status.value == expected_operation_status
+    database.close()
+
+    # The operation result committed before the loop snapshot. A restarted
+    # resolver must replay that durable result without another provider call.
+    database, restarted, _, _, restarted_scheduling, _, _, restarted_calendar = build_stack(path)
+    replayed = restarted.resolve_interview_reconciliation(
+        run_id,
+        completed=completed,
+        provider_event_id=provider_event_id,
+        user_id="user-1",
+        expected_state_version=observed_version,
+    )
+
+    assert replayed.phase == expected_phase
+    assert restarted_calendar.calls.count(("accept", operation_id)) == 0
+    assert restarted_scheduling.get_operation(operation_id).status.value == expected_operation_status
+    if completed:
+        assert restarted_scheduling.get_event("interview-1").status == ScheduleStatus.ACCEPTED
+    else:
+        assert replayed.human_action is not None
+        assert replayed.human_action.kind == HumanActionKind.APPROVE_INTERVIEW
     database.close()
 
 
@@ -3411,7 +3649,7 @@ def test_message_reconciliation_rejects_stale_observation_before_provider_retry(
     database.close()
 
 
-def test_interview_reconciliation_rejects_stale_observation_before_provider_retry(
+def test_interview_no_effect_after_restart_requires_fresh_approval_and_rejects_stale_observation(
     tmp_path, monkeypatch
 ):
     path = str(tmp_path / "stale-interview-reconciliation.sqlite")
@@ -3443,18 +3681,24 @@ def test_interview_reconciliation_rejects_stale_observation_before_provider_retr
         raise RuntimeError("second ambiguous calendar outcome")
 
     monkeypatch.setattr(calendar_provider, "accept", ambiguous_after_restart)
-    assert loop.resolve_interview_reconciliation(
+    reconciled = loop.resolve_interview_reconciliation(
         run_id, user_id="user-1", completed=False,
         expected_state_version=observed_version,
-    ).phase == CareerLoopPhase.INTERVIEW_RECONCILIATION
-    assert restarted_attempts["count"] == 1
+    )
+    assert reconciled.phase == CareerLoopPhase.INTERVIEW_APPROVAL
+    assert reconciled.human_action is not None
+    assert reconciled.human_action.kind == HumanActionKind.APPROVE_INTERVIEW
+    assert loop.get_candidate_approval_prompt(
+        run_id, user_id="user-1"
+    ).action_kind == HumanActionKind.APPROVE_INTERVIEW.value
+    assert restarted_attempts["count"] == 0
 
     with pytest.raises(CareerLoopConflictError, match="state changed"):
         loop.resolve_interview_reconciliation(
             run_id, user_id="user-1", completed=False,
             expected_state_version=observed_version,
         )
-    assert restarted_attempts["count"] == 1
+    assert restarted_attempts["count"] == 0
     database.close()
 
 

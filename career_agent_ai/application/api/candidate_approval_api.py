@@ -1288,7 +1288,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "requestBody": {"required": True,
                                     "content": content(interview_reconciliation_schema)},
                     "responses": {
-                        "200": {"description": "Provider-verified outcome persisted and loop continued",
+                        "200": {"description": "Provider-verified completion continues the loop; confirmed absence returns a fresh interview approval gate",
                                 "content": content({"type": "object",
                                     "required": ["run_id", "phase"],
                                     "properties": {"run_id": {"type": "string"},
