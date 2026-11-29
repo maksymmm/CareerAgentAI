@@ -1050,3 +1050,10 @@ reusing a prepared operation. The action adapter repeats that check before claim
 the reply draft, so a missing or changed parent fails before provider I/O and cannot
 leave a delivery claim behind. Service and adapter regressions cover stale persisted
 parent state.
+
+## Independent CI coverage gate
+
+The CI workflow runs both pytest-cov and a separate two-decimal
+`python -m coverage report --precision=2 --fail-under=90` check. The independent
+check runs after the test step even when pytest fails, unless the workflow is
+cancelled, so a failed test run does not hide the coverage result.
