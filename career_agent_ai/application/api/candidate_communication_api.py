@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from decimal import Decimal
@@ -13,6 +14,10 @@ from career_agent_ai.application.communication import (
     CommunicationMessage,
     CommunicationService,
     MessageDirection,
+)
+from career_agent_ai.application.communication.communication_adapter import (
+    CommunicationReconciliationEvidenceError,
+    DeliveryEvidenceState,
 )
 from career_agent_ai.application.communication.models import (
     sanitize_header_text,
@@ -84,6 +89,9 @@ class CandidateCommunicationWSGIApp:
             f"{self.PREFIX}/import": {"POST"},
             f"{self.PREFIX}/reply-drafts": {"GET", "POST"},
             f"{self.PREFIX}/reply-drafts/approve": {"POST"},
+            f"{self.PREFIX}/reply-drafts/execute": {"POST"},
+            f"{self.PREFIX}/reply-drafts/execution": {"GET"},
+            f"{self.PREFIX}/reply-drafts/reconcile": {"POST"},
         }
         allowed = routes.get(path)
         if allowed is None:
@@ -131,6 +139,12 @@ class CandidateCommunicationWSGIApp:
                 finally:
                     database.close()
                 return self._respond(start_response, "200 OK", result)
+
+            if method == "GET" and path.endswith("/reply-drafts/execution"):
+                reply_id, action_fingerprint = self._execution_query(environ)
+                return self._get_reply_execution(
+                    owner, reply_id, action_fingerprint, start_response
+                )
 
             if path.endswith("/import"):
                 self._require_json_content_type(environ)
@@ -262,6 +276,18 @@ class CandidateCommunicationWSGIApp:
                     database.close()
                 return self._respond(start_response, "200 OK", result)
 
+            if path.endswith("/reply-drafts/execute"):
+                self._require_json_content_type(environ)
+                payload = self._read_json(environ)
+                execution = self._execution_payload(payload)
+                return self._execute_reply(owner, execution, start_response)
+
+            if path.endswith("/reply-drafts/reconcile"):
+                self._require_json_content_type(environ)
+                payload = self._read_json(environ)
+                reconciliation = self._reconciliation_payload(payload)
+                return self._reconcile_reply(owner, reconciliation, start_response)
+
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
         except (KeyError, PermissionError):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
@@ -269,6 +295,10 @@ class CandidateCommunicationWSGIApp:
             return self._respond(
                 start_response, "415 Unsupported Media Type",
                 {"error": "unsupported_media_type"},
+            )
+        except CommunicationReconciliationEvidenceError:
+            return self._respond(
+                start_response, "409 Conflict", {"error": "reply_execution_conflict"}
             )
         except CandidateCommunicationConflictError:
             return self._respond(
@@ -282,6 +312,338 @@ class CandidateCommunicationWSGIApp:
             return self._respond(
                 start_response, "500 Internal Server Error", {"error": "internal_error"}
             )
+
+    @staticmethod
+    def _operation_id(owner: str, reply_id: str, action_fingerprint: str) -> str:
+        material = f"candidate-reply-execution-v1:{owner}:{reply_id}:{action_fingerprint}"
+        return "candidate-reply-" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _execution_payload(cls, payload: Mapping[str, Any]) -> dict[str, Any]:
+        cls._schema_version(payload)
+        expected = {
+            "schema_version", "reply_id", "state_version", "action_fingerprint", "confirm_send"
+        }
+        if set(payload) != expected or payload["confirm_send"] is not True:
+            raise ValueError("Reply execution requires an exact payload and explicit send confirmation.")
+        reply_id = cls._canonical_identifier(payload["reply_id"], "reply_id")
+        version = payload["state_version"]
+        if type(version) is not int or not 1 <= version <= (2**63 - 1):
+            raise ValueError("state_version must be a positive SQLite integer.")
+        fingerprint = payload["action_fingerprint"]
+        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+            raise ValueError("action_fingerprint is malformed.")
+        return {"reply_id": reply_id, "state_version": version, "action_fingerprint": fingerprint}
+
+    @classmethod
+    def _reconciliation_payload(cls, payload: Mapping[str, Any]) -> dict[str, Any]:
+        cls._schema_version(payload)
+        expected = {
+            "schema_version", "reply_id", "state_version", "action_fingerprint",
+            "delivered", "confirm_outcome",
+        }
+        if set(payload) != expected or payload["confirm_outcome"] is not True:
+            raise ValueError("Reply reconciliation requires an exact payload and explicit confirmation.")
+        reply_id = cls._canonical_identifier(payload["reply_id"], "reply_id")
+        version = payload["state_version"]
+        if type(version) is not int or not 1 <= version <= (2**63 - 1):
+            raise ValueError("state_version must be a positive SQLite integer.")
+        fingerprint = payload["action_fingerprint"]
+        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+            raise ValueError("action_fingerprint is malformed.")
+        if type(payload["delivered"]) is not bool:
+            raise ValueError("delivered must be a boolean.")
+        return {
+            "reply_id": reply_id, "state_version": version,
+            "action_fingerprint": fingerprint, "delivered": payload["delivered"],
+        }
+
+    @classmethod
+    def _execution_query(cls, environ: Mapping[str, Any]) -> tuple[str, str]:
+        query = str(environ.get("QUERY_STRING", ""))
+        if len(query) > 1_000 or re.search(r"%(?![0-9A-Fa-f]{2})", query):
+            raise ValueError("Query string is malformed or too long.")
+        pairs = parse_qsl(
+            query,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=2,
+            errors="strict",
+        )
+        values = dict(pairs)
+        if len(pairs) != 2 or len(values) != 2 or set(values) != {
+            "reply_id", "action_fingerprint"
+        }:
+            raise ValueError(
+                "Execution lookup requires exactly one reply_id and one action_fingerprint."
+            )
+        reply_id = cls._canonical_identifier(values["reply_id"], "reply_id")
+        fingerprint = values["action_fingerprint"]
+        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+            raise ValueError("action_fingerprint is malformed.")
+        return reply_id, fingerprint
+
+    @staticmethod
+    def _validate_approved_preview(
+        preview: Mapping[str, Any], *, state_version: int, action_fingerprint: str
+    ) -> None:
+        if (
+            preview.get("status") != "approved"
+            or preview.get("state_version") != state_version
+            or preview.get("action_fingerprint") != action_fingerprint
+        ):
+            raise CandidateCommunicationConflictError(
+                "Reply execution does not match the current explicit approval."
+            )
+
+    @staticmethod
+    def _validate_operation(operation, reply_id: str, parent_id: str) -> None:
+        expected = {"message_id": reply_id, "parent_message_id": parent_id}
+        if operation.action_type != "communication.reply" or dict(operation.payload) != expected:
+            raise CandidateCommunicationConflictError(
+                "Durable operation is not bound to the approved reply and parent."
+            )
+
+    @staticmethod
+    def _execution_snapshot(operation, preview: Mapping[str, Any]) -> dict[str, Any]:
+        statuses = {
+            "prepared": "prepared",
+            "in_progress": "in_progress",
+            "reconciliation_required": "reconciliation_required",
+            "succeeded": "delivered",
+            "failed": "failed",
+        }
+        status = statuses.get(operation.status.value)
+        if status is None:
+            raise ValueError("Unknown durable communication operation state.")
+        return {
+            "schema_version": 1,
+            "reply_id": preview["reply_id"],
+            "parent_message_id": preview["parent_message_id"],
+            "thread_id": preview["thread_id"],
+            "state_version": preview["state_version"],
+            "action_fingerprint": preview["action_fingerprint"],
+            "operation_id": operation.operation_id,
+            "status": status,
+            "reply": preview["reply"],
+        }
+
+    def _get_reply_execution(
+        self, owner: str, reply_id: str, action_fingerprint: str, start_response
+    ):
+        operation_id = self._operation_id(owner, reply_id, action_fingerprint)
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            store = SQLiteCandidateCommunicationStore(database, initialize=False)
+            preview = store.get_reply_preview(owner, reply_id)
+            if preview["action_fingerprint"] != action_fingerprint:
+                raise CandidateCommunicationConflictError("Reply fingerprint is stale.")
+            operations = SQLiteExternalActionOperationRepository(database, initialize=False)
+            operation = operations.get(operation_id)
+            if operation is None:
+                raise KeyError("Unknown reply execution.")
+            self._validate_operation(operation, reply_id, preview["parent_message_id"])
+            result = self._execution_snapshot(operation, preview)
+        finally:
+            database.close()
+        return self._respond(start_response, "200 OK", result)
+
+    def _execute_reply(self, owner: str, request: Mapping[str, Any], start_response):
+        database = SQLiteDatabase(self._database_path)
+        try:
+            store = SQLiteCandidateCommunicationStore(database, initialize=False)
+            repository = SQLiteCommunicationRepository(database, initialize=False)
+            provider = SQLiteSandboxCommunicationProvider(
+                database, self._sandbox_outcome_plan, initialize=False
+            )
+            operations = SQLiteExternalActionOperationRepository(database, initialize=False)
+            communication = CommunicationService(
+                repository,
+                provider,
+                ExternalActionService(
+                    operations, CommunicationService.action_adapter(provider, repository)
+                ),
+                require_provider_evidence=True,
+            )
+            reply_id = request["reply_id"]
+            state_version = request["state_version"]
+            fingerprint = request["action_fingerprint"]
+            operation_id = self._operation_id(owner, reply_id, fingerprint)
+            preview = store.get_reply_preview(owner, reply_id)
+            if preview["action_fingerprint"] != fingerprint:
+                raise CandidateCommunicationConflictError("Reply fingerprint is stale.")
+            operation = communication.get_operation(operation_id)
+            if operation is not None:
+                self._validate_operation(operation, reply_id, preview["parent_message_id"])
+                if operation.status.value == "succeeded":
+                    if (
+                        preview["status"] != "approved"
+                        or preview["reply"]["direction"] != "outbound"
+                        or operation.result is None
+                    ):
+                        raise CandidateCommunicationConflictError(
+                            "Successful operation does not match the persisted outbound reply."
+                        )
+                    if operation.result.get("message_id") != reply_id:
+                        raise CandidateCommunicationConflictError(
+                            "Successful operation references a different reply."
+                        )
+                    return self._respond(
+                        start_response, "200 OK", self._execution_snapshot(operation, preview)
+                    )
+                self._validate_approved_preview(
+                    preview, state_version=state_version, action_fingerprint=fingerprint
+                )
+                if operation.status.value in {"in_progress", "reconciliation_required"}:
+                    return self._respond(
+                        start_response, "202 Accepted", self._execution_snapshot(operation, preview)
+                    )
+                if operation.status.value == "failed":
+                    evidence = provider.verify_delivery(operation_id)
+                    if evidence.state != DeliveryEvidenceState.ABSENT_CONFIRMED:
+                        return self._respond(
+                            start_response, "409 Conflict",
+                            {"error": "reply_execution_conflict"},
+                        )
+                    store.reset_reply_approval_for_reapproval(
+                        owner, reply_id, expected_state_version=state_version,
+                        action_fingerprint=fingerprint,
+                    )
+                    communication.reopen_failed(operation_id, reply_id)
+                    return self._respond(
+                        start_response, "409 Conflict", {"error": "reply_reapproval_required"}
+                    )
+            else:
+                self._validate_approved_preview(
+                    preview, state_version=state_version, action_fingerprint=fingerprint
+                )
+            parent = store.get_owned_message(owner, preview["parent_message_id"])
+            reply = CommunicationMessage(
+                message_id=preview["reply"]["message_id"],
+                thread_id=preview["reply"]["thread_id"],
+                sender=preview["reply"]["sender"],
+                recipient=preview["reply"]["recipient"],
+                subject=preview["reply"]["subject"],
+                body=preview["reply"]["body"],
+                direction=MessageDirection(preview["reply"]["direction"]),
+                created_at=datetime.fromisoformat(preview["reply"]["created_at"]),
+                in_reply_to=preview["reply"]["in_reply_to"],
+            )
+            if reply.direction != MessageDirection.DRAFT:
+                raise CandidateCommunicationConflictError("Only the approved draft can be executed.")
+            communication.reply(
+                operation_id, parent.message_id, reply, human_approved=True
+            )
+            operation = communication.get_operation(operation_id)
+            if operation is None:
+                raise ValueError("Reply execution did not persist its durable operation.")
+            if operation.status.value == "failed":
+                evidence = provider.verify_delivery(operation_id)
+                if evidence.state == DeliveryEvidenceState.ABSENT_CONFIRMED:
+                    store.reset_reply_approval_for_reapproval(
+                        owner, reply_id, expected_state_version=state_version,
+                        action_fingerprint=fingerprint,
+                    )
+                    communication.reopen_failed(operation_id, reply_id)
+                    return self._respond(
+                        start_response, "409 Conflict", {"error": "reply_reapproval_required"}
+                    )
+                return self._respond(
+                    start_response, "409 Conflict", {"error": "reply_execution_conflict"}
+                )
+            latest = store.get_reply_preview(owner, reply_id)
+            result = self._execution_snapshot(operation, latest)
+            status = "200 OK" if operation.status.value == "succeeded" else "202 Accepted"
+            return self._respond(start_response, status, result)
+        finally:
+            database.close()
+
+    def _reconcile_reply(self, owner: str, request: Mapping[str, Any], start_response):
+        database = SQLiteDatabase(self._database_path)
+        try:
+            store = SQLiteCandidateCommunicationStore(database, initialize=False)
+            repository = SQLiteCommunicationRepository(database, initialize=False)
+            provider = SQLiteSandboxCommunicationProvider(
+                database, self._sandbox_outcome_plan, initialize=False
+            )
+            operations = SQLiteExternalActionOperationRepository(database, initialize=False)
+            communication = CommunicationService(
+                repository,
+                provider,
+                ExternalActionService(
+                    operations, CommunicationService.action_adapter(provider, repository)
+                ),
+                require_provider_evidence=True,
+            )
+            reply_id = request["reply_id"]
+            state_version = request["state_version"]
+            fingerprint = request["action_fingerprint"]
+            preview = store.get_reply_preview(owner, reply_id)
+            self._validate_approved_preview(
+                preview, state_version=state_version, action_fingerprint=fingerprint
+            )
+            operation_id = self._operation_id(owner, reply_id, fingerprint)
+            operation = communication.get_operation(operation_id)
+            if operation is None:
+                raise KeyError("Unknown reply execution.")
+            self._validate_operation(operation, reply_id, preview["parent_message_id"])
+            if operation.status.value == "in_progress":
+                parent = store.get_owned_message(owner, preview["parent_message_id"])
+                reply = CommunicationMessage(
+                    message_id=preview["reply"]["message_id"],
+                    thread_id=preview["reply"]["thread_id"],
+                    sender=preview["reply"]["sender"],
+                    recipient=preview["reply"]["recipient"],
+                    subject=preview["reply"]["subject"],
+                    body=preview["reply"]["body"],
+                    direction=MessageDirection(preview["reply"]["direction"]),
+                    created_at=datetime.fromisoformat(preview["reply"]["created_at"]),
+                    in_reply_to=preview["reply"]["in_reply_to"],
+                )
+                communication.reply(
+                    operation_id, parent.message_id, reply, human_approved=True
+                )
+                operation = communication.get_operation(operation_id)
+                if operation is None:
+                    raise ValueError("Reply operation disappeared during recovery.")
+                if operation.status.value == "in_progress":
+                    current = store.get_reply_preview(owner, reply_id)
+                    return self._respond(
+                        start_response, "202 Accepted",
+                        self._execution_snapshot(operation, current),
+                    )
+            if operation.status.value == "succeeded":
+                current = store.get_reply_preview(owner, reply_id)
+                return self._respond(
+                    start_response, "200 OK", self._execution_snapshot(operation, current)
+                )
+            if operation.status.value != "reconciliation_required":
+                raise CandidateCommunicationConflictError(
+                    "Reply operation is not awaiting provider reconciliation."
+                )
+            if request["delivered"] is False:
+                evidence = provider.verify_delivery(operation_id)
+                if evidence.state != DeliveryEvidenceState.ABSENT_CONFIRMED:
+                    raise CommunicationReconciliationEvidenceError(
+                        "Provider has not confirmed that no reply was delivered."
+                    )
+                reset = store.reset_reply_approval_for_reapproval(
+                    owner, reply_id, expected_state_version=state_version,
+                    action_fingerprint=fingerprint,
+                )
+                communication.resolve_reconciliation(operation_id, delivered=False)
+                return self._respond(
+                    start_response, "200 OK",
+                    {"schema_version": 1, "status": "reapproval_required", "preview": reset},
+                )
+            communication.resolve_reconciliation(operation_id, delivered=True)
+            sent = store.get_reply_preview(owner, reply_id)
+            resolved = communication.get_operation(operation_id)
+            return self._respond(
+                start_response, "200 OK", self._execution_snapshot(resolved, sent)
+            )
+        finally:
+            database.close()
 
     @staticmethod
     def _owned_message_or_none(store, owner: str, message_id: str):
@@ -519,6 +881,31 @@ def candidate_communication_openapi_document() -> dict[str, Any]:
         },
         "additionalProperties": False,
     }
+    execution_schema = {
+        "type": "object",
+        "required": ["schema_version", "reply_id", "state_version", "action_fingerprint", "confirm_send"],
+        "properties": {
+            "schema_version": {"type": "integer", "const": 1},
+            "reply_id": message_id,
+            "state_version": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+            "action_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "confirm_send": {"type": "boolean", "const": True},
+        },
+        "additionalProperties": False,
+    }
+    reconciliation_schema = {
+        "type": "object",
+        "required": ["schema_version", "reply_id", "state_version", "action_fingerprint", "delivered", "confirm_outcome"],
+        "properties": {
+            "schema_version": {"type": "integer", "const": 1},
+            "reply_id": message_id,
+            "state_version": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+            "action_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "delivered": {"type": "boolean"},
+            "confirm_outcome": {"type": "boolean", "const": True},
+        },
+        "additionalProperties": False,
+    }
     approval_schema = {
         "type": "object",
         "required": ["schema_version", "reply_id", "state_version", "action_fingerprint"],
@@ -540,7 +927,7 @@ def candidate_communication_openapi_document() -> dict[str, Any]:
             "parent_message_id": message_id,
             "thread_id": message_id,
             "state_version": {"type": "integer", "minimum": 1},
-            "status": {"type": "string", "enum": ["draft", "approved"]},
+            "status": {"type": "string", "enum": ["draft", "approved", "sent"]},
             "action_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "parent": {"type": "object"},
             "reply": {"type": "object"},
@@ -599,6 +986,49 @@ def candidate_communication_openapi_document() -> dict[str, Any]:
                         "400": {"description": "Invalid request", "content": json_content(error)},
                         "404": {"description": "Unknown parent", "content": json_content(error)},
                         "409": {"description": "Reply identity conflict", "content": json_content(error)},
+                    },
+                },
+            },
+            "/v1/candidate/communications/reply-drafts/execution": {
+                "get": {
+                    "operationId": "getCandidateReplyExecution",
+                    "security": [{"bearerAuth": []}],
+                    "parameters": [
+                        {"name": "reply_id", "in": "query", "required": True, "schema": message_id},
+                        {"name": "action_fingerprint", "in": "query", "required": True,
+                         "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+                    ],
+                    "responses": {
+                        "200": {"description": "Read-only durable reply execution state", "content": json_content({"type": "object"})},
+                        "404": {"description": "Unknown execution", "content": json_content(error)},
+                        "409": {"description": "Stale reply identity", "content": json_content(error)},
+                    },
+                },
+            },
+            "/v1/candidate/communications/reply-drafts/execute": {
+                "post": {
+                    "operationId": "executeApprovedCandidateReply",
+                    "security": [{"bearerAuth": []}],
+                    "requestBody": {"required": True, "content": json_content(execution_schema)},
+                    "responses": {
+                        "200": {"description": "Reply delivered once or idempotent durable result", "content": json_content({"type": "object"})},
+                        "202": {"description": "Reply execution is active or requires reconciliation", "content": json_content({"type": "object"})},
+                        "400": {"description": "Invalid request", "content": json_content(error)},
+                        "404": {"description": "Unknown reply", "content": json_content(error)},
+                        "409": {"description": "Fresh approval required or reply conflict", "content": json_content(error)},
+                    },
+                },
+            },
+            "/v1/candidate/communications/reply-drafts/reconcile": {
+                "post": {
+                    "operationId": "reconcileCandidateReplyExecution",
+                    "security": [{"bearerAuth": []}],
+                    "requestBody": {"required": True, "content": json_content(reconciliation_schema)},
+                    "responses": {
+                        "200": {"description": "Provider evidence reconciled; a no-effect result requires fresh approval", "content": json_content({"type": "object"})},
+                        "400": {"description": "Invalid request", "content": json_content(error)},
+                        "404": {"description": "Unknown reply", "content": json_content(error)},
+                        "409": {"description": "Provider evidence or state version conflict", "content": json_content(error)},
                     },
                 },
             },

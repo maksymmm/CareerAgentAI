@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from dataclasses import replace
 from enum import Enum
 from hashlib import sha256
@@ -42,11 +43,19 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         self,
         database: SQLiteDatabase,
         plan: SandboxCommunicationOutcomePlan | None = None,
+        *,
+        initialize: bool = True,
     ) -> None:
+        if not isinstance(initialize, bool):
+            raise TypeError("initialize must be a boolean.")
         super().__init__()
         self._database = database
         self._plan = plan or (lambda _key, _attempt: SandboxCommunicationOutcome.SUCCESS)
-        connection = database.connection
+        if initialize:
+            self._create_schema()
+
+    def _create_schema(self) -> None:
+        connection = self._database.connection
         connection.execute(
             """CREATE TABLE IF NOT EXISTS sandbox_communication_messages (
                 message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL,
@@ -101,14 +110,51 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         self._save_message(message)
         return message
 
+    def reply(
+        self, operation_id: str, parent: CommunicationMessage, reply: CommunicationMessage
+    ) -> CommunicationMessage:
+        """Deliver a reply only while its exact parent snapshot remains current."""
+        if (
+            not isinstance(parent, CommunicationMessage)
+            or parent.direction not in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
+            or reply.thread_id != parent.thread_id
+            or reply.in_reply_to != parent.message_id
+            or reply.sender != parent.recipient
+            or reply.recipient != parent.sender
+        ):
+            raise PreDeliveryCommunicationError(
+                "Reply envelope does not match the persisted parent snapshot."
+            )
+        return self._deliver("reply", operation_id, reply, expected_parent=parent)
+
     def _deliver(
-        self, action: str, operation_id: str, message: CommunicationMessage
+        self, action: str, operation_id: str, message: CommunicationMessage,
+        *, expected_parent: CommunicationMessage | None = None
     ) -> CommunicationMessage:
         operation_id = validate_identifier(operation_id, "operation_id")
         fingerprint = self._fingerprint(action, message)
         connection = self._database.connection
         self._begin()
         try:
+            if expected_parent is not None:
+                persisted_parent = self._load_message(expected_parent.message_id)
+                repository_has_parent_table, communication_parent = self._load_communication_message(
+                    expected_parent.message_id
+                )
+                if (
+                    persisted_parent != expected_parent
+                    or (repository_has_parent_table and communication_parent != expected_parent)
+                    or expected_parent.direction not in {
+                        MessageDirection.INBOUND, MessageDirection.OUTBOUND
+                    }
+                    or message.thread_id != expected_parent.thread_id
+                    or message.in_reply_to != expected_parent.message_id
+                    or message.sender != expected_parent.recipient
+                    or message.recipient != expected_parent.sender
+                ):
+                    raise PreDeliveryCommunicationError(
+                        "Reply parent changed before sandbox provider execution."
+                    )
             row = connection.execute(
                 "SELECT fingerprint FROM sandbox_communication_intents WHERE operation_id = ?",
                 (operation_id,),
@@ -257,6 +303,29 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
             return None
         from datetime import datetime
         return CommunicationMessage(
+            message_id=row[0], thread_id=row[1], sender=row[2], recipient=row[3],
+            subject=row[4], body=row[5], direction=MessageDirection(row[6]),
+            created_at=datetime.fromisoformat(row[7]), in_reply_to=row[8],
+        )
+
+    def _load_communication_message(
+        self, message_id: str
+    ) -> tuple[bool, CommunicationMessage | None]:
+        """Read the application repository's parent snapshot under the same write lock."""
+        table = self._database.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'communication_messages'"
+        ).fetchone()
+        if table is None:
+            return False, None
+        row = self._database.connection.execute(
+            """SELECT message_id, thread_id, sender, recipient, subject, body,
+                      direction, created_at, in_reply_to
+               FROM communication_messages WHERE message_id = ?""",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return True, None
+        return True, CommunicationMessage(
             message_id=row[0], thread_id=row[1], sender=row[2], recipient=row[3],
             subject=row[4], body=row[5], direction=MessageDirection(row[6]),
             created_at=datetime.fromisoformat(row[7]), in_reply_to=row[8],

@@ -34,11 +34,16 @@ def message(
     direction: MessageDirection = MessageDirection.DRAFT,
     in_reply_to: str | None = None,
 ) -> CommunicationMessage:
+    sender, recipient = (
+        ("recruiter@example.test", "candidate@example.test")
+        if direction == MessageDirection.INBOUND
+        else ("candidate@example.test", "recruiter@example.test")
+    )
     return CommunicationMessage(
         message_id=message_id,
         thread_id=thread_id,
-        sender="candidate@example.test",
-        recipient="recruiter@example.test",
+        sender=sender,
+        recipient=recipient,
         subject="Opportunity",
         body="Hello,\nI am interested.",
         direction=direction,
@@ -264,6 +269,11 @@ def test_ambiguous_in_flight_send_requires_reconciliation_without_provider_call(
     operations.transition(
         "send:1", ExternalActionStatus.PREPARED, ExternalActionStatus.IN_PROGRESS
     )
+    database.connection.execute(
+        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        ("2000-01-01T00:00:00+00:00", "send:1"),
+    )
+    database.connection.commit()
 
     assert service.send("send:1", "message-1", human_approved=True) is None
     assert operations.get("send:1").status == ExternalActionStatus.RECONCILIATION_REQUIRED
@@ -764,3 +774,47 @@ def test_read_normalizes_identifier_before_provider_lookup():
     assert loaded == inbound
     assert provider.calls[-1] == ("read", "message-1")
     assert repository.get("message-1") == inbound
+
+
+def test_reply_retry_recovers_when_initial_operation_lookup_is_stale_after_delivery(tmp_path):
+    path = str(tmp_path / "reply-stale-lookup.sqlite")
+    first_database = SQLiteDatabase(path)
+    first, messages, _, first_provider = stack(first_database)
+    parent = message(direction=MessageDirection.INBOUND)
+    messages.save(parent)
+    reply = message("message-2", in_reply_to="message-1")
+    delivered = first.reply(
+        "reply:stale-lookup", "message-1", reply, human_approved=True
+    )
+    assert delivered is not None
+    assert first_provider.calls.count(("reply", "reply:stale-lookup")) == 1
+    first_database.close()
+
+    second_database = SQLiteDatabase(path)
+    repository = SQLiteCommunicationRepository(second_database)
+    operations = SQLiteExternalActionOperationRepository(second_database)
+    provider = FakeCommunicationAdapter()
+
+    class StaleFirstReadExternalActionService(ExternalActionService):
+        def __init__(self, repository, adapter):
+            super().__init__(repository, adapter)
+            self._stale_first_read = True
+
+        def get(self, operation_id):
+            if self._stale_first_read:
+                self._stale_first_read = False
+                return None
+            return super().get(operation_id)
+
+    external = StaleFirstReadExternalActionService(
+        operations, CommunicationService.action_adapter(provider, repository)
+    )
+    restarted = CommunicationService(repository, provider, external)
+    repeated = restarted.reply(
+        "reply:stale-lookup", "message-1", reply, human_approved=True
+    )
+
+    assert repeated == delivered
+    assert repeated.direction == MessageDirection.OUTBOUND
+    assert provider.calls == []
+    second_database.close()

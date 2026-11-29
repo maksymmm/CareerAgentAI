@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -208,12 +209,16 @@ class SQLiteCandidateCommunicationStore:
         parent = self.get_owned_message(owner, row[0])
         reply = self.get_owned_message(owner, reply_id)
         parent_fingerprint = self._message_fingerprint(parent)
-        reply_fingerprint = self._message_fingerprint(reply)
+        draft_snapshot = reply if reply.direction == MessageDirection.DRAFT else replace(
+            reply, direction=MessageDirection.DRAFT
+        )
+        reply_fingerprint = self._message_fingerprint(draft_snapshot)
         if (
             parent_fingerprint != row[1]
             or reply_fingerprint != row[2]
             or self._action_fingerprint(parent_fingerprint, reply_fingerprint) != row[3]
-            or reply.direction != MessageDirection.DRAFT
+            or reply.direction not in {MessageDirection.DRAFT, MessageDirection.OUTBOUND}
+            or (reply.direction == MessageDirection.OUTBOUND and row[5] != "approved")
             or reply.thread_id != parent.thread_id
             or reply.in_reply_to != parent.message_id
             or reply.sender != parent.recipient
@@ -285,6 +290,59 @@ class SQLiteCandidateCommunicationStore:
                     "Reply approval lost a concurrent state-version race."
                 )
             result = self.get_reply_preview(user_id, reply_message_id)
+            self._database.connection.commit()
+            return result
+        except Exception:
+            if self._database.connection.in_transaction:
+                self._database.connection.rollback()
+            raise
+
+    def reset_reply_approval_for_reapproval(
+        self,
+        user_id: str,
+        reply_message_id: str,
+        *,
+        expected_state_version: int,
+        action_fingerprint: str,
+    ) -> dict[str, Any]:
+        """Invalidate a consumed approval only after the caller verifies no delivery."""
+        if type(expected_state_version) is not int or not 1 <= expected_state_version <= (2**63 - 1):
+            raise ValueError("state_version must be a positive SQLite integer.")
+        if (
+            not isinstance(action_fingerprint, str)
+            or re.fullmatch(r"[0-9a-f]{64}", action_fingerprint) is None
+        ):
+            raise ValueError("action_fingerprint is malformed.")
+        owner = validate_identifier(user_id, "user_id")
+        reply_id = validate_identifier(reply_message_id, "reply_message_id")
+        self._begin_write()
+        try:
+            current = self.get_reply_preview(owner, reply_id)
+            if (
+                current["status"] != "approved"
+                or current["state_version"] != expected_state_version
+                or current["action_fingerprint"] != action_fingerprint
+            ):
+                raise CandidateCommunicationConflictError(
+                    "No-effect recovery does not match the current approved reply version."
+                )
+            cursor = self._database.connection.execute(
+                """UPDATE candidate_reply_approvals
+                   SET status = 'draft', state_version = state_version + 1,
+                       updated_at_epoch_us = ?
+                   WHERE reply_message_id = ? AND user_id = ?
+                     AND state_version = ? AND status = 'approved'
+                     AND action_fingerprint = ?""",
+                (
+                    self._now_epoch_microseconds(), reply_id, owner,
+                    expected_state_version, action_fingerprint,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise CandidateCommunicationConflictError(
+                    "No-effect recovery lost a concurrent approval-version race."
+                )
+            result = self.get_reply_preview(owner, reply_id)
             self._database.connection.commit()
             return result
         except Exception:

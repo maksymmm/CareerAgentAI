@@ -19,9 +19,12 @@ from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 class SQLiteCommunicationRepository:
     """Restart-safe persistence for messages and conversation identifiers."""
 
-    def __init__(self, database: SQLiteDatabase) -> None:
+    def __init__(self, database: SQLiteDatabase, *, initialize: bool = True) -> None:
+        if not isinstance(initialize, bool):
+            raise TypeError("initialize must be a boolean.")
         self._database = database
-        self._create_schema()
+        if initialize:
+            self._create_schema()
 
     def save(self, message: CommunicationMessage) -> CommunicationMessage:
         """Insert a message or update only its draft-to-outbound delivery state."""
@@ -147,12 +150,12 @@ class SQLiteCommunicationRepository:
         cursor = self._database.connection.execute(
             """
             UPDATE communication_messages
-            SET direction = 'draft'
+            SET direction = 'draft', delivery_operation_id = ?
             WHERE message_id = ?
-              AND delivery_operation_id = ?
               AND direction IN ('draft', 'outbound')
+              AND (delivery_operation_id IS NULL OR delivery_operation_id = ?)
             """,
-            (normalized_message, normalized_operation),
+            (normalized_operation, normalized_message, normalized_operation),
         )
         self._database.connection.commit()
         if cursor.rowcount != 1:

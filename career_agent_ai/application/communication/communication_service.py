@@ -159,20 +159,54 @@ class CommunicationService:
         """Return durable communication operation state without executing it."""
         return self._external_actions.get(operation_id)
 
-    def reopen_failed_send(self, operation_id: str, message_id: str) -> ExternalActionOperation:
-        """Reopen one definite no-effect send failure for deliberate retry."""
+    def reopen_failed(self, operation_id: str, message_id: str) -> ExternalActionOperation:
+        """Reopen one verified no-effect send or reply for deliberate reapproval."""
         message = self._require_message(message_id)
         if message.direction != MessageDirection.DRAFT:
-            raise ValueError("A failed send can only retry a persisted draft.")
+            raise ValueError("A failed communication action can only retry a persisted draft.")
         operation = self._external_actions.get(operation_id)
         if operation is None:
             raise KeyError(f"Unknown communication operation: {operation_id!r}")
-        if (
-            operation.action_type != "communication.send"
-            or operation.payload.get("message_id") != message.message_id
-        ):
-            raise ValueError("Operation does not match the requested message send.")
+        if operation.payload.get("message_id") != message.message_id:
+            raise ValueError("Operation does not match the requested message.")
+
+        if operation.action_type == "communication.send":
+            expected_payload = {"message_id": message.message_id}
+        elif operation.action_type == "communication.reply":
+            parent_id = operation.payload.get("parent_message_id")
+            if not isinstance(parent_id, str) or not parent_id:
+                raise ValueError("Reply operation is missing its persisted parent identity.")
+            parent = self._require_message(parent_id)
+            if parent.direction == MessageDirection.DRAFT:
+                raise ValueError("A reply parent must be an inbound or outbound message.")
+            if (
+                message.thread_id != parent.thread_id
+                or message.in_reply_to != parent.message_id
+                or message.sender != parent.recipient
+                or message.recipient != parent.sender
+            ):
+                raise ValueError("Reply operation no longer matches its persisted parent.")
+            expected_payload = {
+                "message_id": message.message_id,
+                "parent_message_id": parent.message_id,
+            }
+        else:
+            raise ValueError("Operation is not a communication send or reply.")
+
+        if dict(operation.payload) != expected_payload:
+            raise ValueError("Operation payload does not match the persisted communication intent.")
+        if self._verifier is not None:
+            self._verify_provider_evidence(operation_id, message, delivered=False)
         return self._external_actions.reopen_failed(operation_id)
+
+    def reopen_failed_send(self, operation_id: str, message_id: str) -> ExternalActionOperation:
+        """Backward-compatible send-only entry point."""
+        operation = self._external_actions.get(operation_id)
+        if operation is None:
+            raise KeyError(f"Unknown communication operation: {operation_id!r}")
+        if operation.action_type != "communication.send":
+            raise ValueError("Operation is not a communication send.")
+        return self.reopen_failed(operation_id, message_id)
 
     def resolve_reconciliation(
         self,
@@ -190,6 +224,35 @@ class CommunicationService:
             raise ValueError("Operation is not a communication delivery.")
         message_id = str(operation.payload.get("message_id", ""))
         message = self._require_message(message_id)
+        if operation.action_type == "communication.send":
+            expected_payload = {"message_id": message.message_id}
+        else:
+            parent_id = operation.payload.get("parent_message_id")
+            if not isinstance(parent_id, str) or not parent_id:
+                raise ValueError("Reply reconciliation is missing its parent identity.")
+            parent = self._require_message(parent_id)
+            if (
+                parent.direction == MessageDirection.DRAFT
+                or message.thread_id != parent.thread_id
+                or message.in_reply_to != parent.message_id
+                or message.sender != parent.recipient
+                or message.recipient != parent.sender
+                or message.direction not in {MessageDirection.DRAFT, MessageDirection.OUTBOUND}
+            ):
+                raise ValueError("Reply reconciliation no longer matches its persisted parent.")
+            expected_payload = {
+                "message_id": message.message_id,
+                "parent_message_id": parent.message_id,
+            }
+        if dict(operation.payload) != expected_payload:
+            raise ValueError("Communication reconciliation payload does not match its durable intent.")
+        if not delivered and message.direction not in {
+            MessageDirection.DRAFT, MessageDirection.OUTBOUND
+        }:
+            raise ValueError(
+                "No-delivery reconciliation requires a persisted draft or a locally "
+                "promoted outbound message awaiting verified restoration."
+            )
         if delivered and operation.status == ExternalActionStatus.SUCCEEDED:
             if (
                 operation.result is None
@@ -286,6 +349,14 @@ class CommunicationService:
         """Persist and send a reply once, retaining its conversation identifiers."""
         self._validate_human_approval(human_approved)
         parent = self._require_message(parent_message_id)
+        if (
+            parent.direction == MessageDirection.DRAFT
+            or reply.thread_id != parent.thread_id
+            or reply.in_reply_to != parent.message_id
+            or reply.sender != parent.recipient
+            or reply.recipient != parent.sender
+        ):
+            raise ValueError("Reply identifiers or addresses do not match the persisted parent.")
         payload = {"message_id": reply.message_id, "parent_message_id": parent.message_id}
         existing_operation = self._external_actions.get(operation_id)
         if existing_operation is not None:
@@ -297,9 +368,32 @@ class CommunicationService:
             return self._execute(operation_id, human_approved)
         if reply.direction != MessageDirection.DRAFT:
             raise ValueError("A reply must initially be a draft.")
-        if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
-            raise ValueError("Reply identifiers do not match the persisted parent.")
-        self._repository.save(reply)
+        if (
+            reply.thread_id != parent.thread_id
+            or reply.in_reply_to != parent.message_id
+            or reply.sender != parent.recipient
+            or reply.recipient != parent.sender
+        ):
+            raise ValueError("Reply identifiers or addresses do not match the persisted parent.")
+        try:
+            self._repository.save(reply)
+        except ValueError as save_error:
+            # A concurrent request may have delivered the same reply after this
+            # request's initial operation lookup. Re-read both durable records and
+            # reuse the winner only when the exact reply intent and operation match.
+            persisted_reply = self._repository.get(reply.message_id)
+            if persisted_reply is None:
+                raise
+            self._validate_retry_message(reply, persisted_reply)
+            concurrent_operation = self._external_actions.get(operation_id)
+            if concurrent_operation is None:
+                raise ValueError(
+                    "Persisted reply has no matching durable operation."
+                ) from save_error
+            self._external_actions.prepare(
+                operation_id, "communication.reply", payload
+            )
+            return self._execute(operation_id, human_approved)
         self._external_actions.prepare(
             operation_id,
             "communication.reply",
