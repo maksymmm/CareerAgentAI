@@ -22,7 +22,10 @@ from career_agent_ai.application.career.application_submission import (
 from career_agent_ai.application.career.approval_contract import (
     CandidateApprovalSubmission,
 )
-from career_agent_ai.application.career.autonomous_career_loop import AutonomousCareerLoop
+from career_agent_ai.application.career.autonomous_career_loop import (
+    AutonomousCareerLoop,
+    HumanActionRequiredError,
+)
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
     CareerLoopRequest,
@@ -3789,12 +3792,16 @@ def test_definite_pre_delivery_message_failure_is_recoverable(tmp_path):
     communication_provider.failure = RuntimeError("provider unavailable before delivery")
     partial = loop.resume(run_id, approved=True, user_id="user-1")
 
-    assert partial.phase == CareerLoopPhase.MESSAGE_SEND
+    assert partial.phase == CareerLoopPhase.MESSAGE_APPROVAL
     assert partial.completed is False
-    assert "retried deliberately" in (partial.error or "")
+    assert partial.human_action is not None
+    assert partial.human_action.kind == HumanActionKind.APPROVE_MESSAGE
+
+    with pytest.raises(HumanActionRequiredError):
+        loop.continue_run(run_id, user_id="user-1")
 
     communication_provider.failure = None
-    completed = loop.continue_run(run_id, user_id="user-1")
+    completed = loop.resume(run_id, approved=True, user_id="user-1")
 
     assert completed.completed is True
     assert communication_provider.calls.count(("send", f"{run_id}:message-send")) == 2
