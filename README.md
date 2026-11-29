@@ -1062,3 +1062,8 @@ durable operation. The Chromium regression proves one no-effect attempt followed
 by one explicitly approved delivery, with one durable effect and zero provider
 replays. The mailbox remains a local SQLite sandbox provider; no real outbound
 message is sent.
+The recovery path also handles the crash window where the provider's durable
+no-effect result commits but the candidate-loop reapproval snapshot write fails:
+`continue_run()` rechecks the exact failed operation under the run execution lease,
+restores the fresh approval prompt from the persisted draft, and never invokes the
+mailbox provider.
