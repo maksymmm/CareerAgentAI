@@ -1423,7 +1423,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
             },
             "operation_status": {
                 "type": "string",
-                "enum": ["prepared", "in_progress", "reconciliation_required"],
+                "enum": ["in_progress", "reconciliation_required"],
             },
             "source_state_version": {
                 "type": "integer",

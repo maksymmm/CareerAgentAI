@@ -1594,7 +1594,7 @@ owner-scoped intent discovery after browser reload and version-bound reconciliat
 
 Candidate schedule action inbox delivered: authenticated
 `GET /v1/candidate/schedule-actions` now discovers active calendar accept, decline,
-and reschedule claims after browser/runtime restart. The projection uses one read-only
+and reschedule claims in `in_progress` or `reconciliation_required` after browser/runtime restart. The projection uses one read-only
 SQLite snapshot, filters owner and active-action rows in SQL before parsing operation
 payloads, and validates the exact action type/status, event pointer, source version,
 source slot, and reschedule target. Its bounded keyset page exposes only candidate-safe

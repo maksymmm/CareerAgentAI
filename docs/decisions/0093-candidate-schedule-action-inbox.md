@@ -16,7 +16,7 @@ declined, or reschedule request still has an active durable calendar operation.
 Add an authenticated, bounded `GET /v1/candidate/schedule-actions` projection.
 The query filters by the authenticated owner and non-null active-action pointer in
 SQLite before loading any operation payload. Event and operation rows are read in one
-SQLite snapshot. The projection validates the exact operation type and lifecycle,
+SQLite snapshot. The projection validates the exact operation type and active `in_progress`/`reconciliation_required` lifecycle,
 active pointer, event version/source slot, and reschedule target. Only candidate-safe
 event/target fields and a coarse action status are returned.
 

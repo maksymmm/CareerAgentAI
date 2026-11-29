@@ -41,8 +41,9 @@ def _seed_action(
     owner: str = "candidate-1",
     event_id: str = "event-1",
     action_type: str = "calendar.reschedule",
-    operation_status: ExternalActionStatus = ExternalActionStatus.PREPARED,
+    operation_status: ExternalActionStatus = ExternalActionStatus.IN_PROGRESS,
     event_status: ScheduleStatus = ScheduleStatus.ACCEPTED,
+    target_offset_days: int = 5,
 ):
     database = SQLiteDatabase(str(path))
     scheduling = SQLiteSchedulingRepository(database)
@@ -73,7 +74,7 @@ def _seed_action(
     target_start = None
     target_end = None
     if action_type == "calendar.reschedule":
-        target_start = _NOW + timedelta(days=5)
+        target_start = _NOW + timedelta(days=target_offset_days)
         target_end = target_start + timedelta(hours=1)
         payload.update({
             "start_at": target_start.isoformat(),
@@ -167,7 +168,7 @@ def test_schedule_action_projection_discovers_only_owned_active_actions_and_reda
                  operation_status=ExternalActionStatus.RECONCILIATION_REQUIRED,
                  event_status=ScheduleStatus.PROPOSED)
     _seed_action(path, event_id="c-reschedule", action_type="calendar.reschedule",
-                 operation_status=ExternalActionStatus.PREPARED,
+                 operation_status=ExternalActionStatus.IN_PROGRESS,
                  event_status=ScheduleStatus.ACCEPTED)
     _seed_action(path, owner="other-candidate", event_id="foreign",
                  action_type="calendar.reschedule")
@@ -184,7 +185,7 @@ def test_schedule_action_projection_discovers_only_owned_active_actions_and_reda
         "accept", "decline", "reschedule"
     ]
     assert [item["operation_status"] for item in first["items"]] == [
-        "in_progress", "reconciliation_required", "prepared"
+        "in_progress", "reconciliation_required", "in_progress"
     ]
     assert first["items"][2]["target"] == {
         "start_at": (_NOW + timedelta(days=5)).isoformat(),
@@ -202,8 +203,8 @@ def test_schedule_action_projection_discovers_only_owned_active_actions_and_reda
 
 def test_schedule_action_projection_keyset_pages_and_runtime_restart(tmp_path):
     path = tmp_path / "pages.sqlite"
-    for identifier in ("event-a", "event-b", "event-c"):
-        _seed_action(path, event_id=identifier)
+    for index, identifier in enumerate(("event-a", "event-b", "event-c")):
+        _seed_action(path, event_id=identifier, target_offset_days=5 + index)
     baseline = path.read_bytes()
 
     first = SQLiteCandidateScheduleActions(str(path)).list_page(
@@ -251,6 +252,7 @@ def test_foreign_corrupt_operation_is_not_parsed_for_owner_projection(tmp_path):
     "UPDATE external_action_operations SET payload_json = '{\"event_id\":\"x\",\"event_id\":\"y\"}'",
     "UPDATE external_action_operations SET payload_json = '{\"event_id\":\"event-1\",\"event_version\":2}'",
     "UPDATE external_action_operations SET status = 'succeeded'",
+    "UPDATE external_action_operations SET status = 'prepared'",
 ])
 def test_corrupt_or_terminal_active_action_fails_closed(tmp_path, mutation):
     path = tmp_path / "corrupt.sqlite"
@@ -264,6 +266,21 @@ def test_corrupt_or_terminal_active_action_fails_closed(tmp_path, mutation):
     with pytest.raises(ValueError, match="Persisted candidate schedule action is malformed"):
         SQLiteCandidateScheduleActions(str(path)).list_page(user_id="candidate-1")
     assert path.read_bytes() == baseline
+
+
+
+def test_missing_active_operation_fails_closed(tmp_path):
+    path = tmp_path / "missing-operation.sqlite"
+    _seed_action(path, event_id="event-1")
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE scheduling_events SET active_action_operation_id = 'missing-operation' "
+        "WHERE event_id = 'event-1'"
+    )
+    database.connection.commit()
+    database.close()
+    with pytest.raises(ValueError, match="Persisted candidate schedule action is malformed"):
+        SQLiteCandidateScheduleActions(str(path)).list_page(user_id="candidate-1")
 
 
 def test_reschedule_target_tampering_fails_closed(tmp_path):

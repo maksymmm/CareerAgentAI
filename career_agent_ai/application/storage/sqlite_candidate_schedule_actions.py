@@ -30,7 +30,6 @@ _SOURCE_FIELDS = {
 }
 _TARGET_FIELDS = {"start_at", "end_at", "timezone_name"}
 _ALLOWED_STATUSES = {
-    ExternalActionStatus.PREPARED.value,
     ExternalActionStatus.IN_PROGRESS.value,
     ExternalActionStatus.RECONCILIATION_REQUIRED.value,
 }

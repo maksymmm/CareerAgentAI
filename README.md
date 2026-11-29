@@ -1047,7 +1047,7 @@ same maximum. Rejected observations leave provider and durable workflow state un
 
 The authenticated candidate sandbox exposes a bounded, read-only
 `GET /v1/candidate/schedule-actions` projection for active calendar accept, decline,
-and reschedule operations. It filters by the authenticated owner in SQLite, validates
+and reschedule operations in the `in_progress` or `reconciliation_required` states. It filters by the authenticated owner in SQLite, validates
 the durable operation against the exact event version/source slot, and returns only
 candidate-safe event and target-slot details. Operation IDs, provider event IDs, and
 application IDs remain private. The endpoint performs no provider I/O, writes, or
