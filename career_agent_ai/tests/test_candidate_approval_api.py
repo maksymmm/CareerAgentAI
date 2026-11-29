@@ -47,6 +47,13 @@ class Loop:
         self.submission = submission
         return SimpleNamespace(run_id="run-1", phase=SimpleNamespace(value="message_approval"))
 
+    def edit_candidate_message_draft(
+        self, run_id, *, user_id, expected_state_version, subject, body
+    ):
+        assert (run_id, user_id) == ("run-1", "candidate-1")
+        self.draft_edit = (run_id, user_id, expected_state_version, subject, body)
+        return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="message_approval"))
+
     def continue_run(self, run_id, *, user_id):
         assert (run_id, user_id) == ("run-1", "candidate-1")
         return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
@@ -849,6 +856,10 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
             self.prompt_reads = 0
             self.status_reads = 0
             self.submission_attempts = 0
+            self.message_subject = "\ufeffApplication follow-up\ufeff"
+            self.message_body = "\ufeffThank you for considering my application.\ufeff"
+            self.message_state_version = 4
+            self.draft_updates = []
 
         def start(self, request, *, run_id=None):
             self.started = (request, run_id)
@@ -910,8 +921,8 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
                     "message_id": "message-1",
                     "sender": "candidate@example.test",
                     "recipient": "recruiter@example.test",
-                    "subject": "\ufeffApplication follow-up\ufeff",
-                    "body": "\ufeffThank you for considering my application.\ufeff",
+                    "subject": self.message_subject,
+                    "body": self.message_body,
                 }
                 if self.prompt_reads == 11:
                     details["message_id"] = "../private-message"
@@ -929,7 +940,7 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
                 to_dict=lambda: {
                     "schema_version": 1,
                     "run_id": run_id,
-                    "state_version": 3 if self.prompt_reads <= 6 else 4,
+                    "state_version": 3 if self.prompt_reads <= 6 else self.message_state_version,
                     "action_kind": action_kind,
                     "allowed_decisions": ["approve", "decline"],
                     "action_fingerprint": fingerprint,
@@ -938,13 +949,27 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
                 }
             )
 
+        def edit_candidate_message_draft(
+            self, run_id, *, user_id, expected_state_version, subject, body
+        ):
+            assert (run_id, user_id) == (self.run_id, "candidate-1")
+            assert expected_state_version == self.message_state_version
+            self.message_subject = subject
+            self.message_body = body
+            self.message_state_version += 1
+            self.draft_updates.append((subject, body))
+            return SimpleNamespace(
+                run_id=run_id,
+                phase=SimpleNamespace(value="message_approval"),
+            )
+
         def get_candidate_run_status(self, run_id, *, user_id):
             assert (run_id, user_id) == (self.run_id, "candidate-1")
             self.status_reads += 1
             return {
                 "schema_version": 1,
                 "run_id": run_id,
-                "state_version": 4,
+                "state_version": self.message_state_version,
                 "phase": "application_approval",
                 "waiting_for_human": True,
                 "terminal": False,
@@ -1071,6 +1096,35 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
             assert '"message_id": "message-1"' in page.locator("#action-details").text_content()
             assert "Application follow-up" in page.locator("#action-details").text_content()
             assert not page.locator("#approve").is_disabled()
+            assert page.locator("#message-draft-editor").is_visible()
+            assert page.locator("#message-draft-subject").input_value() == loop.message_subject
+            assert page.locator("#save-message-draft").is_disabled()
+
+            edited_subject = "Candidate-approved revised subject"
+            edited_body = "Please find the updated message body for my application."
+            page.locator("#message-draft-subject").fill(edited_subject)
+            page.locator("#message-draft-body").fill(edited_body)
+            assert not page.locator("#save-message-draft").is_disabled()
+            page.locator("#save-message-draft").click()
+            page.locator("#result").get_by_text('"phase": "message_approval"').wait_for()
+            page.locator("#action-title").get_by_text(
+                "Draft saved. Load the updated approval prompt."
+            ).wait_for()
+            assert page.locator("#approve").is_disabled()
+            assert page.locator("#decline").is_disabled()
+            assert page.locator("#message-draft-editor").is_hidden()
+
+            page.locator("#prompt").click()
+            page.locator("#action-title").get_by_text(
+                "Review edited recruiter/employer message"
+            ).wait_for()
+            assert page.locator("#message-draft-editor").is_visible()
+            assert page.locator("#message-draft-subject").input_value() == edited_subject
+            assert page.locator("#message-draft-body").input_value() == edited_body
+            assert edited_subject in page.locator("#action-details").text_content()
+            assert edited_body in page.locator("#action-details").text_content()
+            assert page.locator("#save-message-draft").is_disabled()
+            assert not page.locator("#approve").is_disabled()
             browser.close()
     finally:
         server.shutdown()
@@ -1083,6 +1137,10 @@ def test_candidate_sandbox_browser_completes_prompt_bound_approval():
     assert loop.submission.state_version == 4
     assert loop.submission.action_fingerprint != "0" * 64
     assert loop.submission.decision is ApprovalDecision.APPROVE
+    assert loop.draft_updates == [(
+        "Candidate-approved revised subject",
+        "Please find the updated message body for my application.",
+    )]
 
 
 def test_candidate_sandbox_browser_recovers_when_approval_is_unavailable():
@@ -3171,3 +3229,70 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+
+
+def test_candidate_message_draft_edit_binds_authenticated_owner_and_state_version():
+    loop = Loop()
+    (status, headers), body = request(
+        app(loop),
+        method="PATCH",
+        path="/v1/candidate/runs/run-1/message-draft",
+        body={
+            "schema_version": 1,
+            "state_version": 12,
+            "subject": "Revised subject",
+            "body": "Revised candidate-approved body.",
+        },
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body == {"run_id": "run-1", "phase": "message_approval"}
+    assert loop.draft_edit == (
+        "run-1", "candidate-1", 12, "Revised subject", "Revised candidate-approved body."
+    )
+
+
+@pytest.mark.parametrize("payload", [
+    {"schema_version": 1, "state_version": 12, "subject": "Subject", "body": "Body", "user_id": "other"},
+    {"schema_version": 1, "state_version": True, "subject": "Subject", "body": "Body"},
+    {"schema_version": 1, "state_version": -1, "subject": "Subject", "body": "Body"},
+    {"schema_version": 1, "state_version": 12, "subject": "Subject\r\nBcc: attacker@example.test", "body": "Body"},
+    {"schema_version": 1, "state_version": 12, "subject": "Subject", "body": ""},
+    {"schema_version": 1, "state_version": 12, "subject": "Subject", "body": "Body", "message_id": "forged"},
+])
+def test_candidate_message_draft_edit_rejects_malformed_or_identity_bearing_payload(payload):
+    loop = Loop()
+    (status, _), body = request(
+        app(loop),
+        method="PATCH",
+        path="/v1/candidate/runs/run-1/message-draft",
+        body=payload,
+    )
+    assert status == "400 Bad Request"
+    assert body["error"] == "invalid_request"
+    assert not hasattr(loop, "draft_edit")
+
+
+def test_candidate_message_draft_edit_requires_authentication_and_patch():
+    route = "/v1/candidate/runs/run-1/message-draft"
+    (status, _), body = request(app(Loop()), method="PATCH", path=route, token=None)
+    assert status == "401 Unauthorized"
+    assert body["error"] == "unauthorized"
+    (status, headers), body = request(app(Loop()), method="POST", path=route)
+    assert status == "405 Method Not Allowed"
+    assert ("Allow", "PATCH") in headers
+    assert body["error"] == "method_not_allowed"
+
+
+def test_candidate_message_draft_edit_openapi_is_strict_and_authenticated():
+    route = candidate_approval_openapi_document()["paths"][
+        "/v1/candidate/runs/{run_id}/message-draft"
+    ]["patch"]
+    schema = route["requestBody"]["content"]["application/json"]["schema"]
+    assert route["security"] == [{"bearerAuth": []}]
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == ["schema_version", "state_version", "subject", "body"]
+    assert schema["properties"]["subject"]["maxLength"] == 500
+    assert schema["properties"]["body"]["maxLength"] == 100_000
+    assert {"400", "401", "404", "405", "409", "415", "500"} <= set(route["responses"])
