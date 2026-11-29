@@ -43,7 +43,10 @@ def test_candidate_dashboard_completes_sandbox_reply_approval_without_delivery(t
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page()
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
             page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            assert not page_errors, "; ".join(page_errors)
             page.locator("#token").fill("candidate-token")
             page.locator("#communication-message-id").fill("inbound-ui-1")
             page.locator("#communication-thread-id").fill("thread-ui-1")
