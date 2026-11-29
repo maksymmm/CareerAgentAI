@@ -1041,3 +1041,12 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate API JSON nesting limit
+
+The authenticated candidate WSGI boundary rejects request JSON deeper than 64
+structural object/array levels before invoking Python's recursive JSON decoder.
+Delimiters inside quoted or escaped strings do not contribute to the depth.
+Excessive nesting returns a sanitized 400 response before any workflow or
+provider method is called. The request byte limit remains an independent bound.
