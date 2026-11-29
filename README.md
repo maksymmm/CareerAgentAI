@@ -312,6 +312,13 @@ reopened into a duplicate send, and an interruption before the effect can be saf
 reopened and retried. Neither provider performs network I/O or needs credentials; no
 production communication provider or credential configuration is included.
 
+The mailbox binds the operation ID to the complete message fingerprint on the first
+attempt, including an explicit `NO_EFFECT` or `INTERRUPTED_BEFORE_EFFECT` outcome.
+After restart, a changed message ID, thread, sender, recipient, subject, body, or reply
+parent is rejected before the outcome plan or attempt ledger can advance. Only the
+same original message intent can use a later explicitly approved retry, preventing a
+candidate from changing the content under an already-consumed idempotency key.
+
 The candidate sandbox composes a durable application-submission provider
 (`SQLiteSandboxSubmissionProvider`) instead of an in-memory fake. Its SQLite sandbox ledger
 (`sandbox_submission_intents`, `sandbox_submission_ledger`,
