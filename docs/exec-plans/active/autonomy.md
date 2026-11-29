@@ -1613,8 +1613,10 @@ draft. The old fingerprint cannot authorize the changed content; no provider att
 occurs until a fresh prompt is loaded and explicitly approved. The send-time exact
 draft check remains as defense in depth. Parameterized SQLite regressions cover all
 four editable message fields and prove one delivery only after the new approval.
-The sandbox currently has no candidate-visible draft-edit endpoint; tests simulate
-the edit at the persistence boundary.
+Run-derived message/thread IDs, the creation timestamp and the non-reply identity are
+also checked; missing or changed hidden provider identity retires the approval and
+fails closed without provider I/O. The sandbox currently has no candidate-visible
+draft-edit endpoint; tests simulate the edit at the persistence boundary.
 Next: add an authenticated candidate draft-edit route that atomically updates the
 persisted draft and prompt snapshot under the same run lease, then prove edit/reload/
 approve in Chromium without permitting a stale prompt or duplicate provider effect.

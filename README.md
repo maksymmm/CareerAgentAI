@@ -1059,6 +1059,9 @@ after the prompt was read, the stale submission returns the existing
 `409 approval_conflict` contract and persists a new prompt for the current draft.
 The state version and action fingerprint advance; no mailbox provider attempt occurs
 until the candidate reloads and explicitly approves that updated prompt. The send
-boundary retains its own exact-draft check as defense in depth. The current sandbox
-does not expose a draft-edit endpoint; regressions simulate a concurrent editor write
-for each message field using only temporary SQLite and the no-network provider.
+boundary also verifies the run-derived message/thread IDs, creation timestamp and
+non-reply identity as defense in depth. A missing draft, changed thread, timestamp or
+reply parent retires the approval and fails the run without provider I/O. The current
+sandbox does not expose a draft-edit endpoint; regressions simulate a concurrent editor
+write for each message field and tampering with hidden provider identity using only
+temporary SQLite and the no-network provider.

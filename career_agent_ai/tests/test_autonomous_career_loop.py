@@ -313,6 +313,78 @@ def test_changed_persisted_message_requires_fresh_prompt_bound_approval(
     database.close()
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["thread_id", "created_at", "in_reply_to", "missing_message"],
+)
+def test_candidate_message_approval_fails_closed_when_provider_identity_changes(
+    tmp_path, field
+):
+    """Hidden provider routing identity cannot be rebound as an editable draft field."""
+    path = str(tmp_path / f"changed-message-identity-{field}.sqlite")
+    run_id = f"changed-message-identity-{field}"
+    (
+        database,
+        loop,
+        _,
+        _,
+        _,
+        _,
+        communication_provider,
+        _,
+    ) = build_stack(path, with_schedule=False)
+
+    assert loop.start(request(with_schedule=False), run_id=run_id).phase == CareerLoopPhase.APPLICATION_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    prompt = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    message_id = prompt.details["message_id"]
+    state_before = loop._states.get(run_id)
+    assert state_before is not None
+
+    if field == "missing_message":
+        database.connection.execute(
+            "DELETE FROM communication_messages WHERE message_id = ?",
+            (message_id,),
+        )
+    elif field == "created_at":
+        changed_at = state_before.created_at + timedelta(seconds=1)
+        database.connection.execute(
+            "UPDATE communication_messages SET created_at = ?, created_at_epoch_us = ? "
+            "WHERE message_id = ?",
+            (
+                changed_at.isoformat(),
+                int(changed_at.timestamp() * 1_000_000),
+                message_id,
+            ),
+        )
+    else:
+        database.connection.execute(
+            f"UPDATE communication_messages SET {field} = ? WHERE message_id = ?",
+            (
+                "unexpected-thread" if field == "thread_id" else "unexpected-parent",
+                message_id,
+            ),
+        )
+    database.connection.commit()
+
+    with pytest.raises(CandidateApprovalConflictError, match="identity"):
+        loop.resume_candidate_submission(
+            user_id="user-1",
+            submission=_submission_for(prompt),
+        )
+
+    failed = loop._states.get(run_id)
+    assert failed is not None
+    assert failed.phase == CareerLoopPhase.FAILED
+    assert failed.version == state_before.version + 1
+    assert failed.pending_human_action is None
+    assert failed.approved_human_action is None
+    assert failed.last_error == "message_draft_identity_mismatch"
+    assert communication_provider.calls == [("draft", f"{run_id}:message")]
+    assert loop._communication.get_operation(f"{run_id}:message-send") is None
+    database.close()
+
+
 def test_identical_start_replay_returns_existing_run_without_new_execution(tmp_path):
     database, loop, _, _, _, submission, *_ = build_stack(
         str(tmp_path / "start-replay.sqlite")

@@ -349,6 +349,34 @@ class AutonomousCareerLoop:
             return result
         return self._continue(state)
 
+    @staticmethod
+    def _message_identity_matches_run(
+        state: CareerLoopState, message: CommunicationMessage
+    ) -> bool:
+        """Bind hidden provider identity to the run as well as visible draft text."""
+        return (
+            state.message_id == _bounded_run_child_id(state.run_id, ":message")
+            and message.message_id == state.message_id
+            and message.thread_id == _bounded_run_child_id(state.run_id, ":thread")
+            and message.created_at.astimezone(timezone.utc)
+            == state.created_at.astimezone(timezone.utc)
+            and message.in_reply_to is None
+        )
+
+    def _fail_message_approval_identity(
+        self, state: CareerLoopState, *, expected_owner_id: str
+    ) -> None:
+        """Retire an approval whose hidden provider identity is no longer trustworthy."""
+        state.pending_human_action = None
+        state.approved_human_action = None
+        state.phase = CareerLoopPhase.FAILED
+        state.last_error = "message_draft_identity_mismatch"
+        state.touch()
+        self._persist(state, expected_owner_id=expected_owner_id)
+        raise CandidateApprovalConflictError(
+            "The persisted message draft identity is no longer valid for this approval."
+        )
+
     def _refresh_message_approval_for_changed_draft(
         self,
         state: CareerLoopState,
@@ -365,9 +393,13 @@ class AutonomousCareerLoop:
                 "Message approval no longer matches the persisted run intent."
             )
         message = self._communication.get_persisted(message_id)
-        if message is None or message.direction != MessageDirection.DRAFT:
-            raise CandidateApprovalConflictError(
-                "The persisted message draft is no longer available for approval."
+        if (
+            message is None
+            or message.direction != MessageDirection.DRAFT
+            or not self._message_identity_matches_run(state, message)
+        ):
+            self._fail_message_approval_identity(
+                state, expected_owner_id=expected_owner_id
             )
         current_details = {
             "message_id": message.message_id,
@@ -1578,6 +1610,7 @@ class AutonomousCareerLoop:
             or approved.details.get("recipient") != persisted.recipient
             or approved.details.get("subject") != persisted.subject
             or approved.details.get("body") != persisted.body
+            or not self._message_identity_matches_run(state, persisted)
             or persisted.direction
             not in {MessageDirection.DRAFT, MessageDirection.OUTBOUND}
         ):

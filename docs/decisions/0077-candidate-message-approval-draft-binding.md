@@ -20,9 +20,12 @@ While holding the per-run execution lease, validate the candidate submission aga
 the durable prompt and then reload the exact persisted message before consuming an
 `approve_message` decision.
 
-- The persisted message must retain the run's message ID and remain a draft.
+- The persisted message must retain the run-derived message and thread IDs, creation
+  timestamp, null reply parent and draft direction.
 - Compare message ID, sender, recipient, subject and body with the candidate-visible
   action details.
+- Missing or changed hidden provider identity retires the pending approval and fails
+  the run closed; it is never treated as an editable message field.
 - If the draft content changed, replace the pending action with a prompt built from
   the current persisted draft, clear any prior approved action, advance the state
   version, and persist the replacement under the same execution lease.
@@ -37,7 +40,9 @@ the durable prompt and then reload the exact persisted message before consuming 
 
 A stale prompt cannot authorize changed message content. A valid edit becomes
 candidate-visible as a new immutable approval snapshot, and only a fresh approval
-can send it. Regressions change each of sender, recipient, subject and body between
+can send it. Hidden provider routing identity cannot be changed through this rebind;
+a missing message, changed thread, timestamp or reply parent fails closed.
+Regressions change each of sender, recipient, subject and body between
 prompt retrieval and approval, verify the state-version/fingerprint advance, then
 approve the refreshed prompt and prove exactly one provider delivery.
 
