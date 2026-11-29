@@ -267,7 +267,7 @@ def test_candidate_mailbox_no_effect_requires_fresh_approval_after_runtime_resta
     assert messages == [(message_id, MessageDirection.OUTBOUND.value)]
     assert provider_messages == [(message_id, MessageDirection.OUTBOUND.value)]
 
-    database = SQLiteDatabase.open_read_only(database_path)
+    database = SQLiteDatabase(database_path)
     try:
         state = SQLiteCareerLoopRepository(database).get(run_id)
         assert state is not None
