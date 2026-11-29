@@ -323,7 +323,7 @@ def test_no_effect_reconciliation_requires_fresh_approval_before_retry(tmp_path)
 
     def plan(_key, attempt):
         return (
-            SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT
+            SandboxCommunicationOutcome.INTERRUPTED_BEFORE_EFFECT
             if attempt == 1 else SandboxCommunicationOutcome.SUCCESS
         )
 
