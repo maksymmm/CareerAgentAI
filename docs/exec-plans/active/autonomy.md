@@ -1599,3 +1599,17 @@ message may proceed only through a later explicit candidate approval. Parameteri
 SQLite regressions cover message ID, thread, sender, recipient, subject, body and
 reply-parent changes, then prove one valid same-intent retry creates exactly one
 delivery with zero replay. Next: exact-head full CI and independent code/security review.
+
+
+Sandbox mailbox reply-parent integrity: SQLiteSandboxCommunicationProvider.reply()
+now acquires the SQLite write lock before reloading the parent from the candidate
+message ledger. It compares the complete durable parent snapshot and stores a separate
+immutable parent fingerprint by operation ID in the same transaction as the reply
+intent and attempt. A confirmed NO_EFFECT therefore retains the original parent
+binding across restart; changing the parent body or other metadata cannot reuse the
+operation ID or consume another provider outcome. Stale snapshots fail before intent,
+attempt, or delivery writes. Legacy reply operations without a parent binding fail
+closed rather than silently adopting a new parent. Regressions cover stale reads,
+parent mutation after a no-effect restart, and legacy unbound operations.
+Next: expose this provider contract through an owner-scoped candidate reply approval
+workflow with explicit no-effect recovery and browser/runtime restart acceptance.
