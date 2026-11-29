@@ -199,7 +199,7 @@ def test_parent_address_change_after_service_validation_fails_before_provider_an
         def get(self, message_id):
             if message_id == "inbound-1":
                 self.parent_reads += 1
-                if self.parent_reads == 2:
+                if self.parent_reads == 3:
                     self._database.connection.execute(
                         "UPDATE communication_messages SET recipient = ? WHERE message_id = ?",
                         ("attacker@example.test", message_id),
