@@ -26,8 +26,9 @@ or checking the persisted approved interview action.
   deterministic `:interview-accept` child ID for the run.
 - Require the pending event ID, persisted approved action event ID, and
   durable `calendar.accept` operation payload event ID to equal the run's requested
-  schedule event. Require the operation to remain in
-  `RECONCILIATION_REQUIRED` before provider evidence lookup.
+  schedule event. A fresh provider observation requires
+  `RECONCILIATION_REQUIRED`; crash recovery permits only `SUCCEEDED` for a
+  completed observation or `PREPARED` for a previously confirmed absence.
 - Keep provider evidence verification in `SchedulingService`; inconclusive or
   mismatched evidence remains a conflict and cannot change loop state.
 - When evidence confirms completion, continue the existing idempotent success path.
@@ -50,5 +51,6 @@ or checking the persisted approved interview action.
 - The same operation identity is preserved, retaining provider idempotency and
   durable recovery history.
 - Rebound operation/event IDs and payload event IDs fail before provider evidence lookup.
-- Regression tests cover restart, fresh approval, decline, operation/event/payload, and the crash window between durable operation reconciliation and loop snapshot persistence
-  identity tampering using only synthetic data and local fake providers.
+- Regression tests cover restart, fresh approval, decline, operation/event/payload
+  identity tampering, and the crash window between durable operation reconciliation
+  and loop snapshot persistence, using only synthetic data and local fake providers.
