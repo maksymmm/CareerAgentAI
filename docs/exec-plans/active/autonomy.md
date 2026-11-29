@@ -1615,3 +1615,22 @@ Next: connect the durable approval receipt to the already-hardened SQLite sandbo
 reply execution/reconciliation path, including confirmed NO_EFFECT recovery, fresh
 approval after restart, and exactly one delivery without replay. Keep all network
 providers disabled until independent review and explicit operator enablement.
+
+
+Candidate-approved sandbox reply execution (ADR 0091): the owner-scoped reply preview and
+version-bound approval now connect to the SQLite no-network communication provider through
+a deterministic server-derived operation ID. A second explicit send confirmation is required.
+The shared external-action concurrency guard protects live provider calls and concurrent
+claims; duplicate requests observe the durable winner. The provider rechecks the exact parent
+snapshot and reverse sender/recipient binding under its SQLite write lock. Confirmed no-effect
+outcomes invalidate the previous approval and require fresh approval before reusing the same
+operation ID. Ambiguous outcomes are exposed through a read-only execution projection and
+resolved only by explicit state-version-bound provider-evidence reconciliation. Stale
+in-progress operations can be promoted to reconciliation without provider replay, including
+the crash window before the local delivery claim was acquired. Regression coverage spans
+success, duplicate/restart, no-effect retry, timeout-after-effect, false evidence attestation,
+live/stale in-progress recovery, parent mutation, provider writer contention, and owner
+authentication.
+
+Next: exact-head full CI and independent code/security review; then add the execution and
+reconciliation controls to the candidate dashboard and verify the full browser workflow.
