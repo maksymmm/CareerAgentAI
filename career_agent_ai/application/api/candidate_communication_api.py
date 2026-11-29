@@ -459,9 +459,13 @@ class CandidateCommunicationWSGIApp:
             if operation is not None:
                 self._validate_operation(operation, reply_id, preview["parent_message_id"])
                 if operation.status.value == "succeeded":
-                    if preview["status"] != "sent" or operation.result is None:
+                    if (
+                        preview["status"] != "approved"
+                        or preview["reply"]["direction"] != "outbound"
+                        or operation.result is None
+                    ):
                         raise CandidateCommunicationConflictError(
-                            "Successful operation does not match the persisted sent reply."
+                            "Successful operation does not match the persisted outbound reply."
                         )
                     if operation.result.get("message_id") != reply_id:
                         raise CandidateCommunicationConflictError(
@@ -569,6 +573,11 @@ class CandidateCommunicationWSGIApp:
                     "Reply operation is not awaiting provider reconciliation."
                 )
             if request["delivered"] is False:
+                evidence = provider.verify_delivery(operation_id)
+                if evidence.state != DeliveryEvidenceState.ABSENT_CONFIRMED:
+                    raise CommunicationReconciliationEvidenceError(
+                        "Provider has not confirmed that no reply was delivered."
+                    )
                 reset = store.reset_reply_approval_for_reapproval(
                     owner, reply_id, expected_state_version=state_version,
                     action_fingerprint=fingerprint,
