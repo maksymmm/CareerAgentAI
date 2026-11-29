@@ -1601,8 +1601,8 @@ same durable operation; a decline leaves the event unchanged and the operation p
 The reconciliation POST also binds the pending operation ID, pending event ID,
 persisted approved action, and durable `calendar.accept` payload event ID to the
 run-derived operation key and requested schedule event before consulting provider
-evidence. Restart, fresh approve, fresh decline, and
-operation/event rebinding regressions cover the boundary.
+evidence. Restart, fresh approve, fresh decline, operation/event/payload rebinding, and
+operation-before-loop-snapshot crash-window regressions cover the boundary.
 Next: exact-head full CI with both 90% coverage gates and independent security review,
 then extend the same explicit re-approval contract to any remaining candidate
 calendar retry surfaces.
