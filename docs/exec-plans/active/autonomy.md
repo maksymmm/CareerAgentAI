@@ -1590,3 +1590,13 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate API JSON parser hardening: the authenticated WSGI boundary now rejects
+JSON object/array nesting deeper than 64 levels before recursive decoding. The
+scanner honors quoted strings and escapes, so bracket characters in candidate text
+do not count as structure. Deeply nested requests return a sanitized 400 before
+workflow dispatch; boundary-depth and escaped-string regressions cover the parser.
+The CI workflow independently enforces the 90% coverage threshold after pytest,
+including a failing pytest step. Next: continue authenticated candidate messaging
+workflow completion and durable sandbox recovery.
