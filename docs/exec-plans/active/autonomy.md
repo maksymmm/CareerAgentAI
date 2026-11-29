@@ -1660,8 +1660,9 @@ Status and prompt reads create no provider attempts. Only a new explicit post-re
 approval may perform attempt two, producing exactly one delivery with the edited text
 in both candidate and sandbox-provider ledgers and zero replays. No real outbound
 message is sent.
-Next: obtain independent code/security review when available, then extend the
-same workflow to ambiguous-delivery reconciliation for edited drafts.
+Next: exact-head full CI and independent code/security review, then audit the
+candidate recovery inbox against edited-message reconciliation and stale-version
+invalidation.
 
 
 The no-effect acceptance also covers the terminal persistence crash window. A
@@ -1671,3 +1672,18 @@ operation, message ID, run version and retained draft under the execution lease,
 restores a fresh approval prompt, and performs no second provider attempt. A separate
 unit regression proves that only a new explicit approval can reopen the stable
 operation ID. This is sandbox evidence only; real messaging remains outside scope.
+
+
+Candidate edited-message timeout-after-effect reconciliation: a Chromium acceptance
+now composes the authenticated draft editor with the existing provider-evidence
+reconciliation boundary. The candidate edits and approves the exact subject/body;
+the sandbox provider commits one outbound delivery and returns TIMEOUT_AFTER_EFFECT.
+After browser, WSGI listener and runtime restart, old pre-edit and pre-send approvals
+are rejected. A deliberately corrupted provider body fails closed and clears the
+browser attestation. Restoring exact evidence still requires a fresh status read and
+new attestation, after which the candidate run completes without a second provider
+attempt or replay. Local and provider ledgers finish with the same edited outbound
+content. No real outbound message is sent.
+Next: exact-head full CI and independent code/security review, then audit the
+candidate recovery inbox against edited-message reconciliation and stale-version
+invalidation.
