@@ -20,6 +20,7 @@ from career_agent_ai.application.career.application_submission import (
     FakeApplicationSubmissionAdapter,
 )
 from career_agent_ai.application.career.approval_contract import (
+    CandidateApprovalConflictError,
     CandidateApprovalSubmission,
 )
 from career_agent_ai.application.career.autonomous_career_loop import AutonomousCareerLoop
@@ -37,6 +38,7 @@ from career_agent_ai.application.career.autonomous_loop_repository import (
 from career_agent_ai.application.communication import (
     CommunicationService,
     FakeCommunicationAdapter,
+    MessageDirection,
 )
 from career_agent_ai.application.external_actions import (
     ExternalActionOperation,
@@ -232,6 +234,154 @@ def test_candidate_submission_cannot_approve_a_later_gate(tmp_path):
 
     assert [call for call in communication.calls if call[0] == "send"] == []
     assert loop.get("bound", user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    database.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "updated_value"),
+    [
+        ("sender", "candidate-updated@example.test"),
+        ("recipient", "new-recruiter@example.test"),
+        ("subject", "Updated application follow-up"),
+        ("body", "I would like to clarify my availability before sending."),
+    ],
+)
+def test_changed_persisted_message_requires_fresh_prompt_bound_approval(
+    tmp_path, field, updated_value
+):
+    """A prompt loaded before a draft edit cannot authorize the changed content."""
+    path = str(tmp_path / f"changed-message-draft-{field}.sqlite")
+    run_id = f"changed-message-draft-{field}"
+    (
+        database,
+        loop,
+        _,
+        messages,
+        _,
+        _,
+        communication_provider,
+        _,
+    ) = build_stack(path, with_schedule=False)
+
+    started = loop.start(request(with_schedule=False), run_id=run_id)
+    assert started.phase == CareerLoopPhase.APPLICATION_APPROVAL
+    after_application = loop.resume(run_id, approved=True, user_id="user-1")
+    assert after_application.phase == CareerLoopPhase.MESSAGE_APPROVAL
+
+    stale_prompt = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    message_id = stale_prompt.details["message_id"]
+    assert stale_prompt.details[field] != updated_value
+
+    # Simulate a draft editor updating the persisted message after the prompt
+    # was read but before the candidate's approval POST reaches the service.
+    database.connection.execute(
+        f"UPDATE communication_messages SET {field} = ? WHERE message_id = ?",
+        (updated_value, message_id),
+    )
+    database.connection.commit()
+
+    with pytest.raises(CandidateApprovalConflictError, match="draft changed"):
+        loop.resume_candidate_submission(
+            user_id="user-1",
+            submission=_submission_for(stale_prompt),
+        )
+
+    refreshed = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    assert refreshed.state_version == stale_prompt.state_version + 1
+    assert refreshed.action_fingerprint != stale_prompt.action_fingerprint
+    assert refreshed.title == "Review updated recruiter/employer message"
+    assert refreshed.details[field] == updated_value
+    assert communication_provider.calls == [("draft", f"{run_id}:message")]
+    assert loop._communication.get_operation(f"{run_id}:message-send") is None
+
+    completed = loop.resume_candidate_submission(
+        user_id="user-1",
+        submission=_submission_for(refreshed),
+    )
+    assert completed.completed is True
+    assert communication_provider.calls == [
+        ("draft", f"{run_id}:message"),
+        ("send", f"{run_id}:message-send"),
+    ]
+    persisted = messages.get(message_id)
+    assert persisted is not None
+    assert persisted.direction is MessageDirection.OUTBOUND
+    assert getattr(persisted, field) == updated_value
+    operation = loop._communication.get_operation(f"{run_id}:message-send")
+    assert operation is not None
+    assert operation.status is ExternalActionStatus.SUCCEEDED
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["thread_id", "created_at", "in_reply_to", "missing_message"],
+)
+def test_candidate_message_approval_fails_closed_when_provider_identity_changes(
+    tmp_path, field
+):
+    """Hidden provider routing identity cannot be rebound as an editable draft field."""
+    path = str(tmp_path / f"changed-message-identity-{field}.sqlite")
+    run_id = f"changed-message-identity-{field}"
+    (
+        database,
+        loop,
+        _,
+        _,
+        _,
+        _,
+        communication_provider,
+        _,
+    ) = build_stack(path, with_schedule=False)
+
+    assert loop.start(request(with_schedule=False), run_id=run_id).phase == CareerLoopPhase.APPLICATION_APPROVAL
+    assert loop.resume(run_id, approved=True, user_id="user-1").phase == CareerLoopPhase.MESSAGE_APPROVAL
+    prompt = loop.get_candidate_approval_prompt(run_id, user_id="user-1")
+    message_id = prompt.details["message_id"]
+    state_before = loop._states.get(run_id)
+    assert state_before is not None
+
+    if field == "missing_message":
+        database.connection.execute(
+            "DELETE FROM communication_messages WHERE message_id = ?",
+            (message_id,),
+        )
+    elif field == "created_at":
+        changed_at = state_before.created_at + timedelta(seconds=1)
+        database.connection.execute(
+            "UPDATE communication_messages SET created_at = ?, created_at_epoch_us = ? "
+            "WHERE message_id = ?",
+            (
+                changed_at.isoformat(),
+                int(changed_at.timestamp() * 1_000_000),
+                message_id,
+            ),
+        )
+    else:
+        database.connection.execute(
+            f"UPDATE communication_messages SET {field} = ? WHERE message_id = ?",
+            (
+                "unexpected-thread" if field == "thread_id" else "unexpected-parent",
+                message_id,
+            ),
+        )
+    database.connection.commit()
+
+    with pytest.raises(CandidateApprovalConflictError, match="identity"):
+        loop.resume_candidate_submission(
+            user_id="user-1",
+            submission=_submission_for(prompt),
+        )
+
+    failed = loop._states.get(run_id)
+    assert failed is not None
+    assert failed.phase == CareerLoopPhase.FAILED
+    assert failed.version == state_before.version + 1
+    assert failed.pending_human_action is None
+    assert failed.approved_human_action is None
+    assert failed.last_error == "message_draft_identity_mismatch"
+    assert communication_provider.calls == [("draft", f"{run_id}:message")]
+    assert loop._communication.get_operation(f"{run_id}:message-send") is None
     database.close()
 
 
