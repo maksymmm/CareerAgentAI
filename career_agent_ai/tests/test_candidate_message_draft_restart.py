@@ -177,6 +177,7 @@ def test_candidate_message_draft_edit_survives_fresh_browser_and_runtime_restart
             page.locator("#prompt").click()
             expect(page.locator("#approve")).to_be_enabled()
             page.locator("#approve").click()
+            expect(page.locator("#result")).to_contain_text('"phase": "message_approval"')
 
             page.locator("#status").click()
             expect(page.locator("#run-overview")).to_contain_text("message approval")
