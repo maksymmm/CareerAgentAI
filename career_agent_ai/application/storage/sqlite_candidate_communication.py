@@ -233,7 +233,7 @@ class SQLiteCandidateCommunicationStore:
             "parent_message_id": parent.message_id,
             "thread_id": reply.thread_id,
             "state_version": row[4],
-            "status": "sent" if reply.direction == MessageDirection.OUTBOUND else row[5],
+            "status": row[5],
             "action_fingerprint": row[3],
             "parent": self._message_snapshot(parent),
             "reply": self._message_snapshot(reply),
