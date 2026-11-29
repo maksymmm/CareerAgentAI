@@ -1671,6 +1671,17 @@ refreshes the tracker, and clears controls after conflicts or uncertain results
 without automatic retry. A Chromium acceptance proves the one-effect path and
 terminal tracker state after a fresh runtime/browser restart. The existing
 tracker-only withdrawal remains a separate local action.
-Next: exercise no-effect retry and timeout-after-effect reconciliation through the
-candidate dashboard across runtime restart, preserving explicit second approval
-for any retry and zero provider replay for an already-applied withdrawal.
+Candidate dashboard employer-withdrawal recovery after restart: a Chromium
+acceptance now exercises three independent runtime/browser sessions over the same
+temporary SQLite database. The first candidate approval receives confirmed NO_EFFECT;
+the UI clears the stale view and does not retry. After a fresh read and explicit second
+approval, the sandbox provider commits TIMEOUT_AFTER_EFFECT. An injected SQLite trigger
+rejects the local tracker transition, leaving one durable provider effect and a
+succeeded operation while the tracker remains at its source version. After removing the
+trigger and restarting again, a fresh explicit candidate confirmation reuses the
+succeeded operation and exact provider evidence without a third provider attempt or
+replay, then advances the tracker exactly once to withdrawn at version + 1. ADR 0075
+records the acceptance boundary. This remains a no-network same-process sandbox test,
+not a separate-process or power-loss claim.
+Next: prove the same explicit no-effect retry-after-restart boundary for candidate
+mailbox delivery, including a fresh browser attestation and exactly one final delivery.
