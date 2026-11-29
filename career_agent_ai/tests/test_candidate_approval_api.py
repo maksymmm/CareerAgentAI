@@ -3195,7 +3195,12 @@ def test_candidate_api_json_nesting_limit_allows_boundary_and_ignores_string_del
         "wsgi.input": BytesIO(raw_json),
     })
 
-    assert payload["nested"] == [0] * (CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1)
+    nested_value = payload["nested"]
+    for _ in range(CandidateApprovalWSGIApp.MAX_JSON_NESTING - 1):
+        assert isinstance(nested_value, list)
+        assert len(nested_value) == 1
+        nested_value = nested_value[0]
+    assert nested_value == 0
     assert payload["text"] == (
         'braces [{]} and escaped quote "' + brace_text + ' remain inside this string'
     )
