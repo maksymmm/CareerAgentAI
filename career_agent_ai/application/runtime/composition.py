@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from career_agent_ai.application.api import (
     CandidateApprovalWSGIApp,
+    CandidateCommunicationWSGIApp,
     OperationalApiService,
     OperationalWSGIApp,
     start_owner_scoped_run,
@@ -58,6 +59,9 @@ from career_agent_ai.application.storage.sqlite_career_loop_repository import (
 )
 from career_agent_ai.application.storage.sqlite_communication_repository import (
     SQLiteCommunicationRepository,
+)
+from career_agent_ai.application.storage.sqlite_candidate_communication import (
+    SQLiteCandidateCommunicationStore,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_sandbox_submission_provider import (
@@ -142,11 +146,17 @@ class RuntimeCandidateApp:
         """Serve a candidate approval request while the sandbox is open."""
         if self._closed:
             raise RuntimeError("Candidate sandbox runtime is closed.")
-        app = CandidateApprovalWSGIApp(
+        approval_app = CandidateApprovalWSGIApp(
             _RequestCandidateLoop(
                 self._database_path, self._jobs, self._sandbox_outcome_plan
             ),
             resolve_bearer=self._resolve_bearer,
+        )
+        app = CandidateCommunicationWSGIApp(
+            database_path=self._database_path,
+            resolve_bearer=self._resolve_bearer,
+            fallback=approval_app,
+            sandbox_outcome_plan=self._sandbox_outcome_plan,
         )
         return app(environ, start_response)
 
@@ -441,6 +451,7 @@ def build_candidate_sandbox_app_from_env(
         if database.is_memory:
             raise ValueError("Candidate sandbox requires durable SQLite storage.")
         _build_candidate_loop(database, configured_jobs, sandbox_outcome_plan)
+        SQLiteCandidateCommunicationStore(database)
     finally:
         database.close()
     return RuntimeCandidateApp(
