@@ -200,7 +200,12 @@ class CommunicationService:
         return self._external_actions.reopen_failed(operation_id)
 
     def reopen_failed_send(self, operation_id: str, message_id: str) -> ExternalActionOperation:
-        """Backward-compatible name for reopening a verified no-effect send."""
+        """Backward-compatible send-only entry point."""
+        operation = self._external_actions.get(operation_id)
+        if operation is None:
+            raise KeyError(f"Unknown communication operation: {operation_id!r}")
+        if operation.action_type != "communication.send":
+            raise ValueError("Operation is not a communication send.")
         return self.reopen_failed(operation_id, message_id)
 
     def resolve_reconciliation(
