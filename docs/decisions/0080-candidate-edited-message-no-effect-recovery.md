@@ -35,3 +35,16 @@ must have zero replays.
 - The provider-side draft mirror is updated only at the approved delivery boundary.
 - The test uses synthetic data, temporary SQLite, Chromium, and a no-network sandbox
   provider. It does not send real messages or use production credentials.
+
+
+## Persistence-failure recovery
+
+If the provider's no-effect attempt is durable but the candidate-loop snapshot write
+fails, the loop can remain at its pre-transition message-send version with the old
+approval stored. The recovery entry point must not continue the send phase. It first
+checks the failed operation's action type and message binding, acquires the run
+execution lease at the observed version, reloads and revalidates both state and
+operation, confirms that the exact persisted message remains a draft, then clears the
+old approval and persists a fresh approval event. The recovery path never invokes the
+provider. A SQLite-trigger regression proves this behavior before a subsequent fresh
+approval retries the stable operation.
