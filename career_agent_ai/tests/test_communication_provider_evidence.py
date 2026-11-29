@@ -243,3 +243,233 @@ def test_no_effect_operation_remains_bound_to_original_message_after_restart(
         ("send:evidence",),
     ).fetchone() == (0,)
     restarted.close()
+
+
+def test_reply_provider_binds_parent_snapshot_across_no_effect_restart(tmp_path):
+    path = str(tmp_path / "reply-parent.sqlite")
+    database = SQLiteDatabase(path)
+    repository = SQLiteCommunicationRepository(database)
+    parent = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "parent-evidence",
+            "sender": "recruiter@example.test",
+            "recipient": "candidate@example.test",
+            "direction": MessageDirection.INBOUND,
+        }
+    )
+    reply = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "reply-evidence",
+            "in_reply_to": parent.message_id,
+        }
+    )
+    repository.save(parent)
+    first_provider = SQLiteSandboxCommunicationProvider(
+        database,
+        lambda _key, _attempt: SandboxCommunicationOutcome.NO_EFFECT,
+    )
+
+    with pytest.raises(PreDeliveryCommunicationError, match="no delivery"):
+        first_provider.reply("reply:parent-bound", parent, reply)
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
+        ("reply:parent-bound",),
+    ).fetchone()[0] == 1
+    database.close()
+
+    restarted = SQLiteDatabase(path)
+    restarted_repository = SQLiteCommunicationRepository(restarted)
+    current_parent = restarted_repository.get(parent.message_id)
+    assert current_parent == parent
+    outcome_calls = []
+    second_provider = SQLiteSandboxCommunicationProvider(
+        restarted,
+        lambda key, attempt: outcome_calls.append((key, attempt))
+        or SandboxCommunicationOutcome.SUCCESS,
+    )
+
+    delivered = second_provider.reply("reply:parent-bound", current_parent, reply)
+    assert delivered.direction == MessageDirection.OUTBOUND
+    assert outcome_calls == [("reply:parent-bound", 2)]
+    assert restarted.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
+        ("reply:parent-bound",),
+    ).fetchone()[0] == 2
+    assert second_provider.delivery_count("reply:parent-bound") == 1
+
+    restarted.connection.execute(
+        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+        ("Parent content changed after the confirmed no-effect attempt.", parent.message_id),
+    )
+    restarted.connection.commit()
+    changed_parent = restarted_repository.get(parent.message_id)
+    assert changed_parent is not None
+
+    with pytest.raises(
+        PreDeliveryCommunicationError,
+        match="different parent snapshot",
+    ):
+        second_provider.reply("reply:parent-bound", changed_parent, reply)
+
+    assert outcome_calls == [("reply:parent-bound", 2)]
+    assert restarted.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
+        ("reply:parent-bound",),
+    ).fetchone()[0] == 2
+    assert second_provider.delivery_count("reply:parent-bound") == 1
+    assert restarted.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        ("reply:parent-bound",),
+    ).fetchone() == (0,)
+    restarted.close()
+def test_reply_provider_rejects_stale_parent_before_creating_intent(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "stale-reply-parent.sqlite"))
+    repository = SQLiteCommunicationRepository(database)
+    parent = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "parent-stale",
+            "sender": "recruiter@example.test",
+            "recipient": "candidate@example.test",
+            "direction": MessageDirection.INBOUND,
+        }
+    )
+    reply = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "reply-stale",
+            "in_reply_to": parent.message_id,
+        }
+    )
+    repository.save(parent)
+    database.connection.execute(
+        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+        ("Changed after the adapter read the parent.", parent.message_id),
+    )
+    database.connection.commit()
+    outcome_calls = []
+    provider = SQLiteSandboxCommunicationProvider(
+        database,
+        lambda key, attempt: outcome_calls.append((key, attempt))
+        or SandboxCommunicationOutcome.SUCCESS,
+    )
+
+    with pytest.raises(
+        PreDeliveryCommunicationError,
+        match="changed before provider delivery",
+    ):
+        provider.reply("reply:stale-parent", parent, reply)
+
+    assert outcome_calls == []
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_intents WHERE operation_id = ?",
+        ("reply:stale-parent",),
+    ).fetchone()[0] == 0
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
+        ("reply:stale-parent",),
+    ).fetchone()[0] == 0
+    database.close()
+
+
+def test_reply_provider_fails_closed_for_legacy_unbound_operation(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "legacy-reply.sqlite"))
+    repository = SQLiteCommunicationRepository(database)
+    parent = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "parent-legacy",
+            "sender": "recruiter@example.test",
+            "recipient": "candidate@example.test",
+            "direction": MessageDirection.INBOUND,
+        }
+    )
+    reply = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "reply-legacy",
+            "in_reply_to": parent.message_id,
+        }
+    )
+    repository.save(parent)
+    provider = SQLiteSandboxCommunicationProvider(database)
+    database.connection.execute(
+        "INSERT INTO sandbox_communication_intents VALUES (?, ?)",
+        ("reply:legacy-unbound", "legacy-fingerprint"),
+    )
+    database.connection.commit()
+    outcome_calls = []
+    provider._plan = (
+        lambda key, attempt: outcome_calls.append((key, attempt))
+        or SandboxCommunicationOutcome.SUCCESS
+    )
+
+    with pytest.raises(
+        PreDeliveryCommunicationError,
+        match="Legacy reply operation has no durable parent binding",
+    ):
+        provider.reply("reply:legacy-unbound", parent, reply)
+
+    assert outcome_calls == []
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
+        ("reply:legacy-unbound",),
+    ).fetchone()[0] == 0
+    assert provider.delivery_count("reply:legacy-unbound") == 0
+    database.close()
+
+
+def test_reply_provider_replays_only_with_the_same_parent_snapshot(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "reply-replay.sqlite"))
+    repository = SQLiteCommunicationRepository(database)
+    parent = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "parent-replay",
+            "sender": "recruiter@example.test",
+            "recipient": "candidate@example.test",
+            "direction": MessageDirection.INBOUND,
+        }
+    )
+    reply = CommunicationMessage(
+        **{
+            **_message().__dict__,
+            "message_id": "reply-replay",
+            "in_reply_to": parent.message_id,
+        }
+    )
+    repository.save(parent)
+    provider = SQLiteSandboxCommunicationProvider(database)
+
+    delivered = provider.reply("reply:stable-parent", parent, reply)
+    replayed = provider.reply("reply:stable-parent", parent, reply)
+
+    assert delivered.direction == MessageDirection.OUTBOUND
+    assert replayed == delivered
+    assert provider.delivery_count("reply:stable-parent") == 1
+    assert database.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        ("reply:stable-parent",),
+    ).fetchone() == (1,)
+
+    database.connection.execute(
+        "UPDATE communication_messages SET body = ? WHERE message_id = ?",
+        ("Parent changed after the successful reply.", parent.message_id),
+    )
+    database.connection.commit()
+    changed_parent = repository.get(parent.message_id)
+    assert changed_parent is not None
+    with pytest.raises(
+        PreDeliveryCommunicationError,
+        match="different parent snapshot",
+    ):
+        provider.reply("reply:stable-parent", changed_parent, reply)
+
+    assert provider.delivery_count("reply:stable-parent") == 1
+    assert database.connection.execute(
+        "SELECT replays FROM sandbox_communication_deliveries WHERE operation_id = ?",
+        ("reply:stable-parent",),
+    ).fetchone() == (1,)
+    database.close()

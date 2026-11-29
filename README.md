@@ -1048,3 +1048,17 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Sandbox reply parent binding
+
+The SQLite sandbox mailbox now validates a reply's complete persisted parent snapshot
+inside the same BEGIN IMMEDIATE transaction that records its idempotency intent and
+provider outcome. The stable operation ID is separately bound to a SHA-256 fingerprint
+of the parent message, so a retry after NO_EFFECT or a restart cannot silently adopt
+a changed parent even when the thread and parent IDs remain the same.
+
+Missing, malformed, stale, or changed parents fail before the outcome plan, attempt
+ledger, or delivery ledger is touched. Legacy reply operations that predate the durable
+parent binding are rejected rather than having a new parent silently attached. This
+remains a no-network sandbox guarantee; it does not enable real messaging.
