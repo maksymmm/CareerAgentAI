@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .communication_adapter import PreDeliveryCommunicationError
-from .models import CommunicationMessage, MessageDirection, validate_identifier
+from .models import (
+    CommunicationMessage,
+    MessageDirection,
+    validate_identifier,
+    validate_reply_addressing,
+)
 
 
 class FakeCommunicationAdapter:
@@ -47,6 +52,7 @@ class FakeCommunicationAdapter:
         """Simulate an idempotent reply in the parent's thread."""
         if reply.thread_id != parent.thread_id or reply.in_reply_to != parent.message_id:
             raise ValueError("Reply identifiers do not match the parent message.")
+        validate_reply_addressing(parent, reply)
         return self._deliver("reply", operation_id, reply)
 
     def _deliver(

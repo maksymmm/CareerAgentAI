@@ -34,11 +34,16 @@ def message(
     direction: MessageDirection = MessageDirection.DRAFT,
     in_reply_to: str | None = None,
 ) -> CommunicationMessage:
+    sender, recipient = (
+        ("recruiter@example.test", "candidate@example.test")
+        if direction == MessageDirection.INBOUND
+        else ("candidate@example.test", "recruiter@example.test")
+    )
     return CommunicationMessage(
         message_id=message_id,
         thread_id=thread_id,
-        sender="candidate@example.test",
-        recipient="recruiter@example.test",
+        sender=sender,
+        recipient=recipient,
         subject="Opportunity",
         body="Hello,\nI am interested.",
         direction=direction,

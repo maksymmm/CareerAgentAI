@@ -20,7 +20,12 @@ from .communication_adapter import (
     PreDeliveryCommunicationError,
 )
 from .communication_repository import CommunicationRepository
-from .models import CommunicationMessage, MessageDirection, validate_identifier
+from .models import (
+    CommunicationMessage,
+    MessageDirection,
+    validate_identifier,
+    validate_reply_addressing,
+)
 
 
 class _CommunicationActionAdapter:
@@ -286,6 +291,7 @@ class CommunicationService:
         """Persist and send a reply once, retaining its conversation identifiers."""
         self._validate_human_approval(human_approved)
         parent = self._require_message(parent_message_id)
+        validate_reply_addressing(parent, reply)
         payload = {"message_id": reply.message_id, "parent_message_id": parent.message_id}
         existing_operation = self._external_actions.get(operation_id)
         if existing_operation is not None:

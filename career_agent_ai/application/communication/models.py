@@ -96,3 +96,19 @@ class CommunicationMessage:
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError("created_at must be timezone-aware.")
         object.__setattr__(self, "created_at", self.created_at.astimezone(timezone.utc))
+
+
+
+def validate_reply_addressing(
+    parent: CommunicationMessage,
+    reply: CommunicationMessage,
+) -> None:
+    """Require a reply envelope to reverse the persisted parent addresses."""
+    if not isinstance(parent, CommunicationMessage):
+        raise TypeError("parent must be a CommunicationMessage.")
+    if not isinstance(reply, CommunicationMessage):
+        raise TypeError("reply must be a CommunicationMessage.")
+    if reply.sender != parent.recipient or reply.recipient != parent.sender:
+        raise ValueError(
+            "Reply addresses do not reverse the parent message addresses."
+        )
