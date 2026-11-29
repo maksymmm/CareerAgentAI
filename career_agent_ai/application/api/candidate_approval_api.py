@@ -57,6 +57,8 @@ class CandidateApprovalLoop(Protocol):
     def get_schedule_event(self, event_id: str, *, user_id: str) -> dict[str, Any]: ...
     def list_schedule_events(self, *, user_id: str, limit: int = 25, after: str | None = None,
                              status: ScheduleStatus | None = None) -> dict[str, Any]: ...
+    def list_schedule_actions(self, *, user_id: str, limit: int = 25,
+                              after: str | None = None) -> dict[str, Any]: ...
     def resume_candidate_submission(self, *, user_id: str, submission): ...
     def continue_run(self, run_id: str, *, user_id: str): ...
     def resolve_application_reconciliation(
@@ -146,7 +148,13 @@ class CandidateApprovalWSGIApp:
         is_application = parts == ["v1", "candidate", "application"] or is_history
         is_schedule = parts == ["v1", "candidate", "schedule-event"]
         is_schedule_list = parts == ["v1", "candidate", "schedule-events"]
-        is_list = parts == ["v1", "candidate", "run-statuses"] or is_applications or is_schedule_list
+        is_schedule_actions = parts == ["v1", "candidate", "schedule-actions"]
+        is_list = (
+            parts == ["v1", "candidate", "run-statuses"]
+            or is_applications
+            or is_schedule_list
+            or is_schedule_actions
+        )
         is_existing_run = (
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
@@ -215,14 +223,18 @@ class CandidateApprovalWSGIApp:
                     # 200 scalars * 4 UTF-8 bytes * 3 escape characters + overhead.
                     if len(query) > (2500 if is_applications else 1000):
                         raise ValueError("query too long")
-                    if is_schedule_list and re.search(r"%(?![0-9A-Fa-f]{2})", query):
+                    if (is_schedule_list or is_schedule_actions) and re.search(r"%(?![0-9A-Fa-f]{2})", query):
                         raise ValueError("invalid escape")
                     pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
                                       max_num_fields=3,
                                       errors="strict")
                     values = dict(pairs)
-                    allowed = ({"limit", "after", "status"} if (is_applications or is_schedule_list)
-                               else {"limit", "after", "phase"})
+                    if is_applications or is_schedule_list:
+                        allowed = {"limit", "after", "status"}
+                    elif is_schedule_actions:
+                        allowed = {"limit", "after"}
+                    else:
+                        allowed = {"limit", "after", "phase"}
                     if len(values) != len(pairs) or set(values) - allowed:
                         raise ValueError("unknown or duplicate query parameter")
                     raw_limit = values.get("limit", "25")
@@ -237,7 +249,7 @@ class CandidateApprovalWSGIApp:
                             if not after or len(after) > 200 or after != after.strip():
                                 raise ValueError("invalid cursor")
                             after.encode("utf-8", errors="strict")
-                        elif is_schedule_list:
+                        elif is_schedule_list or is_schedule_actions:
                             if validate_schedule_identifier(after, "after") != after:
                                 raise ValueError("invalid cursor")
                         elif validate_loop_identifier(after, "after") != after:
@@ -248,18 +260,20 @@ class CandidateApprovalWSGIApp:
                     elif is_schedule_list and "status" in values:
                         status = ScheduleStatus(values["status"])
                     phase = None
-                    if not is_applications and not is_schedule_list and "phase" in values:
+                    if not is_applications and not is_schedule_list and not is_schedule_actions and "phase" in values:
                         phase = CareerLoopPhase(values["phase"])
                 except (TypeError, ValueError):
                     return self._respond(start_response, "400 Bad Request", {"error": "invalid_request"})
                 if is_schedule_list:
                     collection = self._loop.list_schedule_events
+                elif is_schedule_actions:
+                    collection = self._loop.list_schedule_actions
                 else:
                     collection = self._loop.list_applications if is_applications else self._loop.list_run_statuses
                 arguments = {"user_id": user_id, "limit": limit, "after": after}
                 if is_applications or (is_schedule_list and status is not None):
                     arguments["status"] = status
-                elif not is_schedule_list and phase is not None:
+                elif not is_schedule_list and not is_schedule_actions and phase is not None:
                     arguments["phase"] = phase
                 return self._respond(start_response, "200 OK", collection(**arguments))
             if is_start:
@@ -1389,4 +1403,89 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                             "type": "object", "additionalProperties": False,
                             "required": list(event_properties), "properties": event_properties}},
                         "next_after": {**event_properties["event_id"], "type": ["string", "null"]}}})}}}}
+
+    action_event_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(event_properties),
+        "properties": event_properties,
+    }
+    schedule_action_item = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "action_kind", "operation_status", "source_state_version", "event", "target"
+        ],
+        "properties": {
+            "action_kind": {
+                "type": "string",
+                "enum": ["accept", "decline", "reschedule"],
+            },
+            "operation_status": {
+                "type": "string",
+                "enum": ["in_progress", "reconciliation_required"],
+            },
+            "source_state_version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_SQLITE_STATE_VERSION,
+            },
+            "event": action_event_schema,
+            "target": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["start_at", "end_at", "timezone_name"],
+                "properties": {
+                    "start_at": {"type": "string", "format": "date-time"},
+                    "end_at": {"type": ["string", "null"], "format": "date-time"},
+                    "timezone_name": {"type": "string"},
+                },
+            },
+        },
+    }
+    document["paths"]["/v1/candidate/schedule-actions"] = {"get": {
+        "operationId": "listCandidateScheduleActions",
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+            {
+                "name": "limit",
+                "in": "query",
+                "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+            },
+            {
+                "name": "after",
+                "in": "query",
+                "description": "Exclusive event-ID cursor; it is not an ownership credential",
+                "schema": event_properties["event_id"],
+            },
+        ],
+        "responses": {
+            **common_responses,
+            "405": schedule_detail["responses"]["405"],
+            "200": {
+                "description": (
+                    "Bounded read-only active owner-scoped calendar actions. "
+                    "No provider I/O or writes; operation and provider identifiers are omitted."
+                ),
+                "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                "content": content({
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["schema_version", "items", "next_after"],
+                    "properties": {
+                        "schema_version": {"const": 1},
+                        "items": {
+                            "type": "array",
+                            "maxItems": 100,
+                            "items": schedule_action_item,
+                        },
+                        "next_after": {
+                            **event_properties["event_id"],
+                            "type": ["string", "null"],
+                        },
+                    },
+                }),
+            },
+        },
+    }}
     return document

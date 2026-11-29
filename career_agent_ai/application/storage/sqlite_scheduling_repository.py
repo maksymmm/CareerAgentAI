@@ -453,6 +453,11 @@ class SQLiteSchedulingRepository:
                ON scheduling_events(candidate_id, event_id)"""
         )
         connection.execute(
+            """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_active_action
+               ON scheduling_events(candidate_id, event_id, active_action_operation_id)
+               WHERE active_action_operation_id IS NOT NULL"""
+        )
+        connection.execute(
             """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_status
                ON scheduling_events(candidate_id, status)"""
         )

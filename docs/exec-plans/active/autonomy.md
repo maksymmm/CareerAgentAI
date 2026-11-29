@@ -1590,3 +1590,18 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate schedule action inbox delivered: authenticated
+`GET /v1/candidate/schedule-actions` now discovers active calendar accept, decline,
+and reschedule claims in `in_progress` or `reconciliation_required` after browser/runtime restart. The projection uses one read-only
+SQLite snapshot, filters owner and active-action rows in SQL before parsing operation
+payloads, and validates the exact action type/status, event pointer, source version,
+source slot, and reschedule target. Its bounded keyset page exposes only candidate-safe
+event/target details; operation, provider, application, and owner identifiers remain
+private. A partial owner/event index bounds active-action discovery, with an EXPLAIN
+QUERY PLAN regression requiring indexed range search. HTTP/OpenAPI, foreign-corruption,
+tamper, pagination/restart, read-only, and malformed-input tests cover the contract.
+No calendar provider is called and no action is executed by discovery.
+Next: add the dashboard recovery surface and version-bound candidate reconciliation
+for reschedule actions, backed only by independently verified sandbox provider evidence.

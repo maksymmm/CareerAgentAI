@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from career_agent_ai.application.storage.sqlite_candidate_schedule import SQLiteCandidateSchedule
+from career_agent_ai.application.storage.sqlite_candidate_schedule_actions import SQLiteCandidateScheduleActions
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
@@ -227,6 +228,14 @@ class RuntimeCandidateApp:
         return SQLiteCandidateSchedule(self._database_path).list_page(
             user_id=user_id, limit=limit, after=after, status=status)
 
+    def list_schedule_actions(self, *, user_id: str, limit: int = 25,
+                              after: str | None = None) -> dict[str, Any]:
+        """Read bounded owner-scoped active calendar actions without provider I/O."""
+        if self._closed:
+            raise RuntimeError("Candidate sandbox runtime is closed.")
+        return SQLiteCandidateScheduleActions(self._database_path).list_page(
+            user_id=user_id, limit=limit, after=after)
+
     def __enter__(self) -> "RuntimeCandidateApp":
         """Return this open candidate sandbox runtime."""
         if self._closed:
@@ -261,6 +270,12 @@ class _RequestCandidateLoop:
         """Read authenticated event pages using request-local read-only storage."""
         return SQLiteCandidateSchedule(self._database_path).list_page(
             user_id=user_id, limit=limit, after=after, status=status)
+
+    def list_schedule_actions(self, *, user_id: str, limit: int = 25,
+                              after: str | None = None) -> dict[str, Any]:
+        """Read authenticated active calendar actions through read-only storage."""
+        return SQLiteCandidateScheduleActions(self._database_path).list_page(
+            user_id=user_id, limit=limit, after=after)
 
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]:
         """Read authenticated owner's history through request-local read-only storage."""
