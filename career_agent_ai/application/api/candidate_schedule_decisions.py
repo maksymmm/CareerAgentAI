@@ -645,10 +645,34 @@ class CandidateScheduleDeclineWSGIApp:
         event_version: int,
         active_operation_id: str | None,
     ) -> tuple[str, ...]:
-        """Resolve only deterministic event operation keys with primary-key lookups."""
+        """Resolve this event's bounded ambiguous rows and deterministic operation keys."""
         if type(event_version) is not int or not 1 <= event_version <= _MAX_STATE_VERSION:
             raise SchedulingOperationConflict(
                 "The event version cannot be used for bounded decline recovery."
+            )
+
+        rows = connection.execute(
+            """
+            SELECT operation_id, action_type, payload_json, status
+            FROM external_action_operations
+            WHERE action_type = 'calendar.decline'
+              AND status IN (?, ?)
+              AND CASE
+                    WHEN json_valid(payload_json)
+                    THEN json_extract(payload_json, '$.event_id')
+                    ELSE NULL
+                  END = ?
+            LIMIT 1001
+            """,
+            (
+                ExternalActionStatus.IN_PROGRESS.value,
+                ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+                event_id,
+            ),
+        ).fetchall()
+        if len(rows) > 1000:
+            raise SchedulingOperationConflict(
+                "Too many ambiguous declines are bound to this event."
             )
 
         candidate_operation_ids = []
@@ -675,11 +699,10 @@ class CandidateScheduleDeclineWSGIApp:
                 cls._operation_id(user_id, event_id, event_version - 1)
             )
 
-        ambiguous_statuses = {
-            ExternalActionStatus.IN_PROGRESS.value,
-            ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+        rows_by_id = {
+            operation_id: (action_type, payload_json, status)
+            for operation_id, action_type, payload_json, status in rows
         }
-        matches = []
         for operation_id in dict.fromkeys(candidate_operation_ids):
             row = connection.execute(
                 """
@@ -689,13 +712,25 @@ class CandidateScheduleDeclineWSGIApp:
                 """,
                 (operation_id,),
             ).fetchone()
-            if row is None:
-                continue
-            action_type, payload_json, status = row
+            if row is not None:
+                rows_by_id[operation_id] = row
+
+        ambiguous_statuses = {
+            ExternalActionStatus.IN_PROGRESS.value,
+            ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+        }
+        matches = []
+        for operation_id, (action_type, payload_json, status) in rows_by_id.items():
             if action_type != "calendar.decline":
                 raise SchedulingOperationConflict(
                     "A deterministic decline operation is bound to another action type."
                 )
+            if status == ExternalActionStatus.PREPARED.value:
+                if operation_id != active_operation_id:
+                    raise SchedulingOperationConflict(
+                        "A prepared decline is missing its event active-action pointer."
+                    )
+                continue
             if status not in ambiguous_statuses:
                 continue
 

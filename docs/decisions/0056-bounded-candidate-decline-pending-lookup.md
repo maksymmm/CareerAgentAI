@@ -1,4 +1,4 @@
-# ADR 0056: Bound candidate decline recovery to deterministic operation keys
+# ADR 0056: Bound candidate decline recovery to event-scoped indexed rows
 
 - Status: Accepted
 - Date: 2026-11-30
@@ -8,31 +8,26 @@
 
 The pending-decline projection previously scanned up to 1,001 rows from the global
 calendar.decline ambiguous-operation ledger, then parsed each payload to find one
-candidate/event match. The row cap bounded one query, but unrelated candidates could
-consume the entire budget. A malformed foreign payload could also make an otherwise
-valid candidate recovery unavailable. The same global scan was repeated for the
-read-only snapshot and the writable recovery pass.
+candidate/event match. Unrelated candidates could consume the shared budget or expose
+another candidate's malformed row as an availability failure. Replacing the scan with
+only current/previous-version point lookups was insufficient: it hid a stale pointerless
+operation after a later same-slot event version advanced.
 
 ## Decision
 
-Resolve only deterministic operation keys for the requested owner-scoped event:
-
-- the event's validated active_action_operation_id, when present;
-- the operation ID derived from the authenticated candidate, event and current event
-  version; and
-- the operation ID derived from the same candidate/event and immediately preceding
-  source version, when the event version is greater than one.
-
-Each candidate key is read by the external_action_operations.operation_id primary
-key. The lookup is therefore bounded to at most three point queries per projection
-pass. Every matching ambiguous row still has its JSON payload, action type, owner,
-event, source version and deterministic operation identity validated. The existing
-active-pointer and pointerless target checks remain authoritative.
+Create a partial expression index on the JSON event ID (guarded by json_valid), status
+and operation ID for calendar.decline rows. Pending discovery scans at most 1,001
+ambiguous rows for the requested event, failing closed above 1,000. It also checks the
+event's validated active-action pointer and the deterministic current and immediately
+preceding source-version operation IDs by primary key. Every matching ambiguous row
+still undergoes strict JSON, owner, event, version and operation-ID validation. The
+existing active-pointer and pointerless target checks remain authoritative.
 
 ## Consequences
 
-- Unrelated ambiguous rows cannot consume a shared 1,000-row budget.
-- Malformed foreign-candidate payloads cannot block another candidate's recovery.
-- Active-pointer and pointerless recovery retain their exact identity/version fences.
+- Unrelated ambiguous rows cannot consume another candidate's event-scoped scan budget.
+- Malformed foreign JSON is excluded from the event index without raising JSON errors.
+- Stale pointerless operations for the same event remain discoverable and fail closed.
+- The scan is bounded and uses the event/status expression index without a temporary sort.
 - Pending discovery remains provider-free and never retries a provider effect.
 - Tests use synthetic SQLite operations and the no-network sandbox calendar provider.
