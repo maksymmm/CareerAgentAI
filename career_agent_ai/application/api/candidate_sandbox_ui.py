@@ -46,6 +46,7 @@ _HTML = r"""<!doctype html>
     <a href="#decision-panel">Pending decision</a>
     <a href="#overview-title">Run overview</a>
     <a href="#applications-title">My applications</a>
+    <a href="#withdrawal-recovery-title">Withdrawal recoveries</a>
     <a href="#schedule-title">Interviews and events</a>
   </nav>
   <main id="dashboard-content" tabindex="-1">
@@ -138,6 +139,12 @@ _HTML = r"""<!doctype html>
   </section>
   <section aria-labelledby="applications-title">
     <h2 id="applications-title" tabindex="-1">My applications</h2>
+    <h3 id="withdrawal-recovery-title" tabindex="-1">Employer withdrawals needing attention</h3>
+    <button id="list-withdrawal-recoveries" type="button">Load pending employer withdrawals</button>
+    <ul id="withdrawal-recovery-items" aria-label="My employer-withdrawal recoveries" aria-busy="false"></ul>
+    <p id="withdrawal-recovery-state" role="status"></p>
+    <button id="next-withdrawal-recoveries" type="button" disabled>Next withdrawal recovery page</button>
+    <p class="muted">This read-only inbox never calls a provider. Selecting an item reloads the owned application; a fresh explicit approval is still required before the sandbox workflow can reconcile or complete it.</p>
     <label for="application-status">Status</label>
     <select id="application-status">
       <option value="">All statuses</option>
@@ -214,6 +221,8 @@ _HTML = r"""<!doctype html>
     let inputContextGeneration = 0;
     let listGeneration = 0;
     let nextRunCursor = null;
+    let withdrawalRecoveryGeneration = 0;
+    let nextWithdrawalRecoveryCursor = null;
     let selectedRunVersion = null;
     const byId = (id) => document.getElementById(id);
     const pageSummary = (count, singular, plural, hasMore, instruction = '') =>
@@ -595,6 +604,7 @@ _HTML = r"""<!doctype html>
         throw new Error('Select an eligible application and explicitly confirm employer-side withdrawal.');
       }
       employerWithdrawalInFlight = true;
+      clearWithdrawalRecoveries();
       let providerConfirmed = false;
       byId('employer-withdrawal-panel').setAttribute('aria-busy', 'true');
       byId('confirm-employer-withdrawal').disabled = true;
@@ -678,6 +688,112 @@ _HTML = r"""<!doctype html>
       byId('owned-applications').replaceChildren();
       byId('applications-state').textContent = '';
       byId('next-applications').disabled = true;
+    }
+    function clearWithdrawalRecoveries() {
+      withdrawalRecoveryGeneration += 1;
+      nextWithdrawalRecoveryCursor = null;
+      byId('list-withdrawal-recoveries').disabled = false;
+      byId('withdrawal-recovery-items').setAttribute('aria-busy', 'false');
+      byId('withdrawal-recovery-items').replaceChildren();
+      byId('withdrawal-recovery-state').textContent = '';
+      byId('next-withdrawal-recoveries').disabled = true;
+    }
+    async function loadWithdrawalRecoveries(after = null) {
+      clearWithdrawalRecoveries();
+      const generation = withdrawalRecoveryGeneration;
+      byId('list-withdrawal-recoveries').disabled = true;
+      byId('withdrawal-recovery-items').setAttribute('aria-busy', 'true');
+      byId('withdrawal-recovery-state').textContent = 'Loading…';
+      try {
+        const page = await call('/v1/candidate/withdrawal-recoveries?limit=25' +
+          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          'Withdrawal recovery request failed.', true);
+        if (generation !== withdrawalRecoveryGeneration) return;
+        const identifier = value => typeof value === 'string' &&
+          Array.from(value).length >= 1 && Array.from(value).length <= 200;
+        const compareIdentifiers = (left, right) => {
+          const leftScalars = Array.from(left, character => character.codePointAt(0));
+          const rightScalars = Array.from(right, character => character.codePointAt(0));
+          for (let index = 0; index < Math.min(leftScalars.length, rightScalars.length); index += 1) {
+            if (leftScalars[index] !== rightScalars[index]) return leftScalars[index] - rightScalars[index];
+          }
+          return leftScalars.length - rightScalars.length;
+        };
+        const statuses = ['prepared', 'in_progress', 'failed', 'reconciliation_required', 'succeeded'];
+        const exactItem = item => item && typeof item === 'object' && !Array.isArray(item) &&
+          Object.keys(item).length === 6 &&
+          ['application_id', 'state_version', 'application_status', 'operation_status',
+            'action_kind', 'updated_at'].every(key => Object.hasOwn(item, key)) &&
+          identifier(item.application_id) && Number.isSafeInteger(item.state_version) &&
+          item.state_version >= 1 &&
+          ['applied', 'interview', 'offer'].includes(item.application_status) &&
+          statuses.includes(item.operation_status) &&
+          item.action_kind === 'employer_withdrawal' &&
+          typeof item.updated_at === 'string' && item.updated_at.length <= 64 &&
+          Number.isFinite(Date.parse(item.updated_at)) &&
+          /(?:Z|[+-]\d{2}:\d{2})$/.test(item.updated_at);
+        if (!page || typeof page !== 'object' || Array.isArray(page) ||
+            Object.keys(page).length !== 3 || page.schema_version !== 1 ||
+            !Array.isArray(page.items) || page.items.length > 25 ||
+            !(page.next_after === null || identifier(page.next_after)) ||
+            !page.items.every(exactItem) ||
+            new Set(page.items.map(item => item.application_id)).size !== page.items.length ||
+            !page.items.every((item, index) => {
+              const floor = index ? page.items[index - 1].application_id : after;
+              return floor === null || floor === undefined ||
+                compareIdentifiers(item.application_id, floor) > 0;
+            }) ||
+            (page.next_after !== null &&
+              ((after !== null && compareIdentifiers(page.next_after, after) <= 0) ||
+               (page.items.length > 0 &&
+                compareIdentifiers(page.next_after, page.items.at(-1).application_id) < 0)))) {
+          throw new Error('Invalid employer-withdrawal recovery page.');
+        }
+        for (const item of page.items) {
+          const row = document.createElement('li');
+          row.textContent = item.application_id + ' — ' + item.application_status +
+            ' — operation ' + item.operation_status + ' — version ' + item.state_version +
+            ' — ' + item.updated_at;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Review application';
+          button.setAttribute('aria-label', 'Review employer withdrawal for ' + item.application_id);
+          button.addEventListener('click', () => {
+            if (generation !== withdrawalRecoveryGeneration) return;
+            guarded(async () => {
+              await loadApplicationDetail(item.application_id, item.state_version, button);
+              if (generation === withdrawalRecoveryGeneration) {
+                byId('withdrawal-recovery-state').textContent =
+                  'Application reloaded. Review its current version and provide a fresh explicit approval if still appropriate.';
+              }
+            }, true);
+          });
+          row.append(button);
+          byId('withdrawal-recovery-items').append(row);
+        }
+        nextWithdrawalRecoveryCursor = page.next_after;
+        byId('next-withdrawal-recoveries').disabled = nextWithdrawalRecoveryCursor === null;
+        byId('withdrawal-recovery-state').textContent = pageSummary(
+          page.items.length, 'withdrawal recovery', 'withdrawal recoveries',
+          nextWithdrawalRecoveryCursor !== null,
+          page.items.length ? 'Select an item to reload its application.' :
+            (nextWithdrawalRecoveryCursor !== null ? 'Continue to scan older applications.' : ''));
+      } catch (error) {
+        if (generation === withdrawalRecoveryGeneration) {
+          byId('withdrawal-recovery-items').replaceChildren();
+          nextWithdrawalRecoveryCursor = after;
+          byId('next-withdrawal-recoveries').disabled = after === null;
+          byId('withdrawal-recovery-state').textContent = after === null
+            ? 'Load pending employer withdrawals to retry.'
+            : 'Next recovery page failed. Retry Next withdrawal recovery page.';
+        }
+        throw error;
+      } finally {
+        if (generation === withdrawalRecoveryGeneration) {
+          byId('list-withdrawal-recoveries').disabled = false;
+          byId('withdrawal-recovery-items').setAttribute('aria-busy', 'false');
+        }
+      }
     }
     async function loadApplications(after = null) {
       clearApplications();
@@ -772,6 +888,12 @@ _HTML = r"""<!doctype html>
     byId('next-applications').addEventListener('click', () => guarded(() => {
       if (nextApplicationCursor !== null) return loadApplications(nextApplicationCursor);
     }, true));
+    byId('list-withdrawal-recoveries').addEventListener(
+      'click', () => guarded(() => loadWithdrawalRecoveries(), true));
+    byId('next-withdrawal-recoveries').addEventListener('click', () => guarded(() => {
+      if (nextWithdrawalRecoveryCursor !== null) return loadWithdrawalRecoveries(nextWithdrawalRecoveryCursor);
+    }, true));
+    byId('token').addEventListener('input', clearWithdrawalRecoveries);
     byId('application-status').addEventListener('change', clearApplications);
     byId('token').addEventListener('input', clearApplications);
     function clearRunList() {
@@ -1141,6 +1263,7 @@ _HTML = r"""<!doctype html>
       }
     }));
     function invalidateInputContext() {
+      clearWithdrawalRecoveries();
       clearOverview();
       selectedRunVersion = null;
       inputContextGeneration += 1;
@@ -1159,7 +1282,7 @@ _HTML = r"""<!doctype html>
     }
     byId('clear-session').addEventListener('click', () => {
       for (const id of ['token', 'profile', 'keyword', 'location', 'run-id', 'start-run-id', 'run-phase', 'application-status', 'event-status']) byId(id).value = '';
-      clearEvents(); clearApplications(); clearRunList(); invalidateInputContext();
+      clearEvents(); clearApplications(); clearRunList(); clearWithdrawalRecoveries(); invalidateInputContext();
       byId('result').textContent = 'Session cleared from this tab. Enter credentials again to continue.';
     });
     byId('status').addEventListener('click', () => guarded(async () => {

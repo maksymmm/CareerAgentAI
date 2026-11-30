@@ -78,6 +78,9 @@ from career_agent_ai.application.storage.sqlite_sandbox_withdrawal_provider impo
     SQLiteSandboxApplicationWithdrawalProvider,
 )
 from career_agent_ai.application.storage.sqlite_candidate_applications import SQLiteCandidateApplications
+from career_agent_ai.application.storage.sqlite_candidate_withdrawal_recovery import (
+    SQLiteCandidateWithdrawalRecoveryProjection,
+)
 from career_agent_ai.application.storage.sqlite_operational_probe import (
     SQLiteOperationalProbe,
 )
@@ -240,6 +243,16 @@ class RuntimeCandidateApp:
         return SQLiteCandidateApplications(self._database_path).get_snapshot(
             application_id, user_id=user_id)
 
+    def list_withdrawal_recoveries(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]:
+        """Discover the caller's pending employer withdrawals without provider I/O."""
+        if self._closed:
+            raise RuntimeError("Candidate sandbox runtime is closed.")
+        return SQLiteCandidateWithdrawalRecoveryProjection(self._database_path).list_page(
+            user_id=user_id, limit=limit, after=after
+        )
+
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]:
         """Read trusted caller's minimal lifecycle history without execution or writes."""
         if self._closed:
@@ -325,6 +338,14 @@ class _RequestCandidateLoop:
         """Read authenticated owner snapshots without building writable repositories."""
         return SQLiteCandidateApplications(self._database_path).list_page(
             user_id=user_id, limit=limit, after=after, status=status)
+
+    def list_withdrawal_recoveries(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]:
+        """Read the authenticated owner's withdrawal recovery hints without writes."""
+        return SQLiteCandidateWithdrawalRecoveryProjection(self._database_path).list_page(
+            user_id=user_id, limit=limit, after=after
+        )
 
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]:

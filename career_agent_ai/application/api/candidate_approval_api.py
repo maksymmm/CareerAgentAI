@@ -53,6 +53,9 @@ class CandidateApprovalLoop(Protocol):
     def list_applications(self, *, user_id: str, limit: int = 25,
                           after: str | None = None,
                           status: JobApplicationStatus | None = None) -> dict[str, Any]: ...
+    def list_withdrawal_recoveries(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]: ...
     def get_application(self, application_id: str, *, user_id: str) -> dict[str, Any]: ...
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]: ...
     def withdraw_application_with_provider(
@@ -146,19 +149,28 @@ class CandidateApprovalWSGIApp:
         parts = path.strip("/").split("/")
         is_start = parts == ["v1", "candidate", "runs"]
         is_applications = parts == ["v1", "candidate", "applications"]
+        is_withdrawal_recoveries = parts == ["v1", "candidate", "withdrawal-recoveries"]
         is_employer_withdrawal = parts == ["v1", "candidate", "application", "withdraw-employer"]
         is_history = parts == ["v1", "candidate", "application", "history"]
         is_application = parts == ["v1", "candidate", "application"] or is_history
         is_schedule = parts == ["v1", "candidate", "schedule-event"]
         is_schedule_list = parts == ["v1", "candidate", "schedule-events"]
-        is_list = parts == ["v1", "candidate", "run-statuses"] or is_applications or is_schedule_list
+        is_list = (
+            parts == ["v1", "candidate", "run-statuses"]
+            or is_applications
+            or is_schedule_list
+            or is_withdrawal_recoveries
+        )
         is_existing_run = (
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
                              "message-reconciliation", "interview-reconciliation"}
         )
-        if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule and not is_employer_withdrawal:
+        if (
+            not is_start and not is_existing_run and not is_list and not is_application
+            and not is_schedule and not is_employer_withdrawal
+        ):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
         authorization = str(environ.get("HTTP_AUTHORIZATION", ""))
         scheme, separator, credentials = authorization.partition(" ")
@@ -247,7 +259,7 @@ class CandidateApprovalWSGIApp:
                 try:
                     query = str(environ.get("QUERY_STRING", ""))
                     # 200 scalars * 4 UTF-8 bytes * 3 escape characters + overhead.
-                    if len(query) > (2500 if is_applications else 1000):
+                    if len(query) > (2500 if (is_applications or is_withdrawal_recoveries) else 1000):
                         raise ValueError("query too long")
                     if is_schedule_list and re.search(r"%(?![0-9A-Fa-f]{2})", query):
                         raise ValueError("invalid escape")
@@ -255,8 +267,12 @@ class CandidateApprovalWSGIApp:
                                       max_num_fields=3,
                                       errors="strict")
                     values = dict(pairs)
-                    allowed = ({"limit", "after", "status"} if (is_applications or is_schedule_list)
-                               else {"limit", "after", "phase"})
+                    if is_withdrawal_recoveries:
+                        allowed = {"limit", "after"}
+                    elif is_applications or is_schedule_list:
+                        allowed = {"limit", "after", "status"}
+                    else:
+                        allowed = {"limit", "after", "phase"}
                     if len(values) != len(pairs) or set(values) - allowed:
                         raise ValueError("unknown or duplicate query parameter")
                     raw_limit = values.get("limit", "25")
@@ -267,7 +283,7 @@ class CandidateApprovalWSGIApp:
                         raise ValueError("invalid limit")
                     after = values.get("after")
                     if after is not None:
-                        if is_applications:
+                        if is_applications or is_withdrawal_recoveries:
                             if not after or len(after) > 200 or after != after.strip():
                                 raise ValueError("invalid cursor")
                             after.encode("utf-8", errors="strict")
@@ -288,6 +304,8 @@ class CandidateApprovalWSGIApp:
                     return self._respond(start_response, "400 Bad Request", {"error": "invalid_request"})
                 if is_schedule_list:
                     collection = self._loop.list_schedule_events
+                elif is_withdrawal_recoveries:
+                    collection = self._loop.list_withdrawal_recoveries
                 else:
                     collection = self._loop.list_applications if is_applications else self._loop.list_run_statuses
                 arguments = {"user_id": user_id, "limit": limit, "after": after}
@@ -1066,6 +1084,54 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                 }})},
                         **common_responses,
                         "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": content(error_schema)},
+                    },
+                },
+            },
+            "/v1/candidate/withdrawal-recoveries": {
+                "get": {
+                    "operationId": "listCandidateEmployerWithdrawalRecoveries",
+                    "security": [{"bearerAuth": []}],
+                    "parameters": [
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
+                        {"name": "after", "in": "query", "description": "Exclusive application-ID scan cursor; on sparse pages it may advance beyond the last visible item", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "Read-only owner-scoped employer-withdrawal recovery hints. Selecting an item requires a fresh application read and explicit approval; no provider action is performed by this endpoint.",
+                            "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                            "content": content({
+                                "type": "object",
+                                "additionalProperties": False,
+                                "required": ["schema_version", "items", "next_after"],
+                                "properties": {
+                                    "schema_version": {"const": 1},
+                                    "next_after": {"type": ["string", "null"]},
+                                    "items": {
+                                        "type": "array",
+                                        "maxItems": 100,
+                                        "items": {
+                                            "type": "object",
+                                            "additionalProperties": False,
+                                            "required": ["application_id", "state_version", "application_status", "operation_status", "action_kind", "updated_at"],
+                                            "properties": {
+                                                "application_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                                "state_version": {"type": "integer", "minimum": 1, "maximum": MAX_SQLITE_STATE_VERSION},
+                                                "application_status": {"type": "string", "enum": ["applied", "interview", "offer"]},
+                                                "operation_status": {"type": "string", "enum": ["prepared", "in_progress", "failed", "reconciliation_required", "succeeded"]},
+                                                "action_kind": {"const": "employer_withdrawal"},
+                                                "updated_at": {"type": "string", "format": "date-time"},
+                                            },
+                                        },
+                                    },
+                                },
+                            }),
+                        },
+                        **common_responses,
+                        "405": {
+                            "description": "Only GET is allowed",
+                            "headers": {"Allow": {"schema": {"const": "GET"}}},
+                            "content": content(error_schema),
+                        },
                     },
                 },
             },

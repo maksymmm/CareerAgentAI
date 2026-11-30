@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 from typing import Callable, Mapping, Any
 
 from career_agent_ai.application.external_actions import (
@@ -23,6 +22,9 @@ from career_agent_ai.application.jobs.job_application_repository import (
     JobApplicationRepository,
 )
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
+from career_agent_ai.application.jobs.candidate_employer_withdrawal_identity import (
+    candidate_employer_withdrawal_operation_id,
+)
 from career_agent_ai.application.storage.sqlite_sandbox_withdrawal_provider import (
     SQLiteSandboxApplicationWithdrawalProvider,
     WithdrawalEvidenceState,
@@ -101,8 +103,7 @@ class CandidateEmployerApplicationWithdrawalService:
         application = CandidateEmployerApplicationWithdrawalService._identifier(
             application_id, "application_id"
         )
-        digest = sha256(f"{user}\0{application}".encode("utf-8")).hexdigest()
-        return f"candidate-application-withdrawal:{digest}"
+        return candidate_employer_withdrawal_operation_id(user, application)
 
     def withdraw(
         self,
