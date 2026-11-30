@@ -1590,3 +1590,14 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Cross-process sandbox submission evidence serialization (ADR 0106): a writer process
+pauses after inserting the provider ledger effect but before committing its SQLite
+transaction. A second process starts `verify_submission()`; a SQLite trace assertion
+proves it reaches `BEGIN IMMEDIATE`, and the test requires that it cannot return while
+the writer still holds the lock. After commit, the verifier must return exact PRESENT
+evidence for the same job, application, provider ID, artifact digest and candidate
+snapshot. The ledger must retain one attempt, one effect and zero replays. Next: define
+the same fail-closed evidence contract for any future non-SQLite provider, where
+eventual consistency must map to UNKNOWN rather than confirmed absence.
