@@ -464,6 +464,9 @@ def test_candidate_withdrawal_recovery_http_is_read_only_authenticated_and_docum
         assert after_schema["maxLength"] == 256
         schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
         assert schema["properties"]["next_after"]["maxLength"] == 256
+        assert operation["responses"]["409"]["description"].startswith(
+            "The owner-scoped recovery collection changed"
+        )
         assert schema["additionalProperties"] is False
         assert set(schema["properties"]["items"]["items"]["required"]) == set(body["items"][0])
     finally:

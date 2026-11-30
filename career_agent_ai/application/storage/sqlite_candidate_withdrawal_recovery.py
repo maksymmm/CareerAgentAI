@@ -17,6 +17,10 @@ from career_agent_ai.application.jobs.job_application_status import JobApplicati
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 
 
+class CandidateWithdrawalRecoveryCursorInvalidError(ValueError):
+    """Raised when a continuation cursor is malformed or bound to another owner."""
+
+
 class CandidateWithdrawalRecoveryCursorStaleError(RuntimeError):
     """Raised when a collection mutation invalidates a continuation cursor."""
 
@@ -157,23 +161,28 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
             not isinstance(cursor, str) or not cursor
             or len(cursor) > cls._MAX_CURSOR_LENGTH or cursor != cursor.strip()
         ):
-            raise ValueError("after must be a canonical recovery cursor.")
+            raise CandidateWithdrawalRecoveryCursorInvalidError("after must be a canonical recovery cursor.")
         try:
             version, raw_revision, owner_digest, application_id = cursor.split(".", 3)
         except ValueError as exc:
-            raise ValueError("after must be a canonical recovery cursor.") from exc
+            raise CandidateWithdrawalRecoveryCursorInvalidError("after must be a canonical recovery cursor.") from exc
         if (
             version != "v1"
             or re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", raw_revision) is None
             or owner_digest != cls._owner_cursor_digest(owner)
         ):
-            raise ValueError("after must be a canonical recovery cursor for this owner.")
+            raise CandidateWithdrawalRecoveryCursorInvalidError("after must be a canonical recovery cursor for this owner.")
         revision = int(raw_revision)
         if revision > cls._MAX_SQLITE_INTEGER:
-            raise ValueError("after contains an out-of-range collection revision.")
-        normalized = cls._identifier(application_id, "after application_id", 200)
+            raise CandidateWithdrawalRecoveryCursorInvalidError("after contains an out-of-range collection revision.")
+        try:
+            normalized = cls._identifier(application_id, "after application_id", 200)
+        except ValueError as exc:
+            raise CandidateWithdrawalRecoveryCursorInvalidError(
+                "after contains an invalid application identifier."
+            ) from exc
         if cls._encode_cursor(owner, revision, normalized) != cursor:
-            raise ValueError("after must be a canonical recovery cursor.")
+            raise CandidateWithdrawalRecoveryCursorInvalidError("after must be a canonical recovery cursor.")
         return revision, normalized
 
     @classmethod

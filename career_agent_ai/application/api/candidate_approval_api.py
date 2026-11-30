@@ -29,6 +29,7 @@ from career_agent_ai.application.scheduling.models import ScheduleStatus, valida
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.jobs.job_application_repository import ApplicationConflictError
 from career_agent_ai.application.storage.sqlite_candidate_withdrawal_recovery import (
+    CandidateWithdrawalRecoveryCursorInvalidError,
     CandidateWithdrawalRecoveryCursorStaleError,
 )
 
@@ -519,6 +520,10 @@ class CandidateApprovalWSGIApp:
             )
         except (KeyError, PermissionError):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
+        except CandidateWithdrawalRecoveryCursorInvalidError:
+            return self._respond(
+                start_response, "400 Bad Request", {"error": "invalid_request"}
+            )
         except CandidateWithdrawalRecoveryCursorStaleError:
             return self._respond(
                 start_response, "409 Conflict", {"error": "recovery_cursor_stale"}
@@ -1133,6 +1138,10 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                     },
                                 },
                             }),
+                        },
+                        "409": {
+                            "description": "The owner-scoped recovery collection changed between pages; reload the first page.",
+                            "content": content(error_schema),
                         },
                         **common_responses,
                         "405": {
