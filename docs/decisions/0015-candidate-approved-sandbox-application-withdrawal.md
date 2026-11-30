@@ -59,6 +59,7 @@ mutations are used.
 - Provider submission identity is derived from durable server-side history.
 - One stable operation ID is bound to one owner/application pair.
 - A successful provider effect is durably reconciled before the tracker changes.
+- The succeeded operation payload and result must exactly match the approved intent and independently verified provider ledger.
 - Restart and no-effect retries reuse the same idempotency key.
 - Owner isolation, state-version fencing, provider evidence, and durable audit
   history are exercised through the authenticated WSGI runtime.
