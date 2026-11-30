@@ -1694,8 +1694,9 @@ is still in an eligible source state. The projection reads one SQLite snapshot,
 filters the application owner and status in indexed SQL before deriving stable
 owner/application operation IDs, and loads only those exact operation rows. It
 validates action type, immutable application/submission intent, operation status,
-successful result binding, and timezone-aware timestamps. Provider IDs, operation
-IDs, errors and private payloads are never returned. Each request scans at most 250
+successful result binding, the unique linked successful application submission,
+and equality of its provider submission ID to the withdrawal intent. Provider IDs,
+operation IDs, errors and private payloads are never returned. Each request scans at most 250
 owned eligible applications; sparse pages may advance the cursor past rows with no
 withdrawal intent, keeping the scan bounded without hiding later pending operations.
 
