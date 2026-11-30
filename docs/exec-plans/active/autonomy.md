@@ -1655,7 +1655,21 @@ stale versions, strict body validation, and a rebound-intent retry. This is a
 SQLite sandbox simulation only; it does not contact an employer or claim a
 real-world withdrawal.
 
-Next: add the candidate dashboard's separate employer-withdrawal confirmation and
-status presentation, preserving the existing tracker-only withdrawal as a distinct
-action. Then verify browser restart/reload behavior against the same durable
-operation and provider evidence.
+The candidate dashboard's separate employer-withdrawal confirmation and
+status presentation, plus browser/runtime restart recovery, are covered by the stacked
+follow-ups #417 and #424. Separate-process single-winner execution is covered by #459.
+
+Candidate employer-withdrawal terminal-write recovery: a spawned process performs the
+candidate-approved provider action while a deterministic SQLite trigger aborts both
+the `IN_PROGRESS → SUCCEEDED` write and the conservative
+`IN_PROGRESS → RECONCILIATION_REQUIRED` fallback. The provider effect is already
+committed, but the operation remains `IN_PROGRESS` and the application claim remains
+held when the first process stops. A second independent process then observes the stale
+operation, verifies exact PRESENT provider evidence, persists the terminal success, and
+completes the application at source version + 1 without invoking its provider plan.
+Regression assertions require one attempt, one effect, zero replays, one withdrawn
+transition, and a cleared claim. This is a process-restart proof for the injected SQLite
+failure window, not a power-loss or production-employer durability claim.
+
+Next: exact-head CI and independent review for the withdrawal workflow stack, then
+owner-scoped operator recovery observability.
