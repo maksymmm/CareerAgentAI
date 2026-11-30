@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Protocol
 
 from career_agent_ai.application.observability.structured_logging import redact_text
 
 from .external_action_operation import ExternalActionOperation, ExternalActionStatus
 from .external_action_repository import ExternalActionOperationRepository
+
+
+_LIVE_EXECUTION_GRACE_PERIOD = timedelta(minutes=5)
 
 
 class AmbiguousExternalActionError(RuntimeError):
@@ -66,8 +70,10 @@ class ExternalActionService:
     ) -> ExternalActionOperation:
         """Execute a prepared action once after explicit human approval.
 
-        An operation already left in ``in_progress`` is ambiguous: it is moved to
-        ``reconciliation_required`` and the adapter is deliberately not called.
+        An operation left in ``in_progress`` remains live for a bounded grace
+        period so a concurrent duplicate cannot steal an active execution. Once that
+        timestamp is stale, it is moved to ``reconciliation_required``; the adapter
+        is never called again from this recovery path.
         """
         operation = self._require_operation(operation_id)
         if operation.status in {
@@ -77,6 +83,9 @@ class ExternalActionService:
         }:
             return operation
         if operation.status == ExternalActionStatus.IN_PROGRESS:
+            age = datetime.now(timezone.utc) - operation.updated_at
+            if age < _LIVE_EXECUTION_GRACE_PERIOD:
+                return operation
             return self._repository.transition(
                 operation.operation_id,
                 ExternalActionStatus.IN_PROGRESS,
