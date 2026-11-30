@@ -91,21 +91,22 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
             connection.execute("BEGIN")
             current = connection.execute(
                 """SELECT user_id, job_id, created_at, version,
-                          submission_claim_operation_id, job_title, job_skills_json
+                          submission_claim_operation_id, submission_claim_owner_id,
+                          job_title, job_skills_json
                    FROM job_applications WHERE application_id = ?""",
                 (application.application_id,),
             ).fetchone()
             if current is None or current[3] != expected_version:
                 raise ApplicationConflictError("Application is missing or has changed.")
-            if current[4] is not None:
+            if current[4] is not None or current[5] is not None:
                 raise ApplicationConflictError(
                     "Application is reserved for an in-flight external action."
                 )
             if (
                 application.user_id != current[0]
                 or application.job_id != current[1]
-                or application.job_title != current[5]
-                or application.job_skills != self._load_skills(current[6])
+                or application.job_title != current[6]
+                or application.job_skills != self._load_skills(current[7])
             ):
                 raise ApplicationConflictError("Application identity cannot be changed.")
             try:
