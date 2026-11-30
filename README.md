@@ -508,6 +508,18 @@ restarting pagination or restoring another authentication context.
 Sparse owner/phase projections may carry a valid next cursor; it must identify the
 final visible run while run IDs remain strictly increasing across the traversal.
 
+Authenticated `GET /v1/candidate/withdrawal-recoveries` exposes a separate bounded,
+read-only inbox for employer-withdrawal operations whose candidate-owned application
+remains in an eligible source state. It scans at most 250 owner-filtered applications
+per request, derives each expected operation ID from the authenticated owner and
+application ID, and loads only those exact operation rows. Pages may be sparse: the
+exclusive application cursor can advance beyond the last visible item when the scan
+contains applications without a withdrawal operation. The projection validates the
+durable intent/result binding but does not inspect provider evidence or execute a
+provider call. Selecting an item reloads the owned application and resets the
+confirmation checkbox; the existing withdrawal service rechecks provider evidence
+and requires a fresh explicit candidate approval before changing the tracker.
+
 The application tracker persists an immutable aggregate for each candidate/job pair.
 It models validated transitions through `saved`, `applied`, `interview`, `offer`,
 `rejected`, and `withdrawn`, while retaining a chronologically ordered timeline.
