@@ -1163,6 +1163,49 @@ def test_pending_decline_scan_is_bounded_per_event(tmp_path):
     )
 
 
+def test_pending_decline_rejects_prepared_operation_without_active_pointer(tmp_path):
+    path = tmp_path / "decline-prepared-without-active-pointer.sqlite"
+    _seed(path, _event())
+    candidate = Candidate(
+        path,
+        lambda _key, _attempt: SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT,
+    )
+    assert candidate.decline()[0] == "202 Accepted"
+    assert _effect_count(path) == 0
+
+    operation_id = CandidateScheduleDeclineWSGIApp._operation_id(
+        OWNER, EVENT_ID, 1
+    )
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            """
+            UPDATE external_action_operations
+            SET status = 'prepared'
+            WHERE operation_id = ?
+            """,
+            (operation_id,),
+        )
+        connection.execute(
+            """
+            UPDATE scheduling_events
+            SET active_action_operation_id = NULL
+            WHERE event_id = ?
+            """,
+            (EVENT_ID,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    restarted = Candidate(path)
+    assert restarted.pending() == (
+        "409 Conflict",
+        {"error": "approval_conflict"},
+    )
+    assert _effect_count(path) == 0
+
+
 def test_pointerless_decline_recovery_rejects_later_same_slot_version(
     monkeypatch, tmp_path
 ):
