@@ -162,7 +162,7 @@ def _projection(path):
 def test_recovery_projection_is_owner_first_read_only_and_validates_private_intent(tmp_path):
     path = tmp_path / "withdrawal-recoveries.sqlite"
     database, operations = _seed_schema(path)
-    _seed_application(database, "owned-app")
+    _seed_application(database, "owned-app", submission_operations=operations)
     _seed_operation(operations, "candidate-1", "owned-app", "reconciliation_required")
     _seed_application(database, "foreign-app", owner="candidate-2")
     foreign_id = candidate_employer_withdrawal_operation_id("candidate-2", "foreign-app")
@@ -309,7 +309,7 @@ def test_recovery_projection_rejects_noncanonical_cursors(tmp_path, cursor):
 def test_recovery_projection_fails_closed_for_malformed_owned_operation(tmp_path):
     path = tmp_path / "malformed-owned.sqlite"
     database, _ = _seed_schema(path)
-    _seed_application(database, "owned-app", submission_operations=operations)
+    _seed_application(database, "owned-app")
     operation_id = candidate_employer_withdrawal_operation_id("candidate-1", "owned-app")
     _insert_raw_operation(database, operation_id, "{malformed owned payload")
     database.close()
