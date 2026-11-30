@@ -274,6 +274,7 @@ def test_cross_process_calendar_evidence_waits_for_uncommitted_effect(tmp_path):
             "calendar evidence must not return while the provider effect is uncommitted"
         )
         assert writer.is_alive(), "writer must still hold its transaction before release"
+        assert verifier.is_alive(), "verifier must remain blocked before the writer commits"
 
         release_writer.set()
         assert writer_receiver.poll(30), "calendar writer did not report its result"
