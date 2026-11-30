@@ -649,3 +649,107 @@ def test_recovery_cursor_stale_http_response_requires_first_page_reload(tmp_path
         assert refreshed["items"][0]["application_id"] == "application-00"
     finally:
         runtime.close()
+
+
+
+@pytest.mark.parametrize(
+    ("mutation", "stale_owners"),
+    [
+        ("application_owner_transfer", {"candidate-1", "candidate-2"}),
+        ("application_delete", {"candidate-1"}),
+        ("submission_link_delete", {"candidate-1"}),
+        ("submission_link_update", {"candidate-1"}),
+        ("submission_operation_update", {"candidate-1"}),
+        ("withdrawal_operation_delete", {"candidate-1"}),
+        ("unbound_withdrawal_insert", {"candidate-1", "candidate-2"}),
+    ],
+)
+def test_recovery_cursor_revision_tracks_every_source_mutation(
+    tmp_path, mutation, stale_owners
+):
+    path = tmp_path / f"recovery-revision-mutation-{mutation}.sqlite"
+    database, operations = _seed_schema(path)
+    for owner in ("candidate-1", "candidate-2"):
+        for suffix in ("01", "02"):
+            application_id = f"{owner}-{suffix}"
+            _seed_application(
+                database, application_id, owner=owner,
+                submission_operations=operations,
+            )
+            _seed_operation(operations, owner, application_id, "in_progress")
+    database.close()
+
+    projection = _projection(path)
+    cursors = {}
+    for owner in ("candidate-1", "candidate-2"):
+        first = projection.list_page(user_id=owner, limit=1)
+        assert len(first["items"]) == 1
+        assert first["next_after"] is not None
+        cursors[owner] = first["next_after"]
+
+    changed_application = "candidate-1-02"
+    database = SQLiteDatabase(str(path))
+    try:
+        if mutation == "application_owner_transfer":
+            database.connection.execute(
+                "UPDATE job_applications SET user_id = ? WHERE application_id = ?",
+                ("candidate-2", changed_application),
+            )
+        elif mutation == "application_delete":
+            database.connection.execute(
+                "DELETE FROM job_applications WHERE application_id = ?",
+                (changed_application,),
+            )
+        elif mutation == "submission_link_delete":
+            database.connection.execute(
+                "DELETE FROM application_external_actions WHERE application_id = ?",
+                (changed_application,),
+            )
+        elif mutation == "submission_link_update":
+            database.connection.execute(
+                "UPDATE application_external_actions SET operation_id = ? "
+                "WHERE application_id = ?",
+                ("tampered-submission-link", changed_application),
+            )
+        elif mutation == "submission_operation_update":
+            database.connection.execute(
+                "UPDATE external_action_operations SET result_json = ? "
+                "WHERE operation_id = ?",
+                (
+                    json.dumps({"provider_submission_id": "rebound-submission"}),
+                    "submission:" + changed_application,
+                ),
+            )
+        elif mutation == "withdrawal_operation_delete":
+            operation_id = candidate_employer_withdrawal_operation_id(
+                "candidate-1", changed_application
+            )
+            database.connection.execute(
+                "DELETE FROM external_action_operations WHERE operation_id = ?",
+                (operation_id,),
+            )
+        elif mutation == "unbound_withdrawal_insert":
+            database.connection.execute(
+                """
+                INSERT INTO external_action_operations (
+                    operation_id, action_type, payload_json, status, result_json,
+                    error, created_at, updated_at
+                ) VALUES (?, 'application.withdraw', ?, 'in_progress', NULL, NULL, ?, ?)
+                """,
+                ("unbound-withdrawal", "{malformed payload", _TIMESTAMP, _TIMESTAMP),
+            )
+        else:
+            raise AssertionError(mutation)
+        database.connection.commit()
+    finally:
+        database.close()
+
+    for owner, cursor in cursors.items():
+        if owner in stale_owners:
+            with pytest.raises(CandidateWithdrawalRecoveryCursorStaleError):
+                projection.list_page(user_id=owner, limit=1, after=cursor)
+        else:
+            second = projection.list_page(user_id=owner, limit=1, after=cursor)
+            assert [item["application_id"] for item in second["items"]] == [
+                f"{owner}-02"
+            ]
