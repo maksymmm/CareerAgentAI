@@ -1041,3 +1041,12 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+## Version-bound candidate calendar decline
+
+Candidate-facing callers can pass the version shown in the approved event snapshot
+to SchedulingService.decline(..., expected_version=...). New durable decline
+intents are created only when the current event still has that exact version.
+Existing operations remain replayable only when their stored source version matches
+the same approval. The optional argument preserves compatibility for trusted callers;
+candidate-facing routes should always supply it.

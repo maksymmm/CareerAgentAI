@@ -1029,3 +1029,110 @@ def test_succeeded_calendar_reconciliation_replay_enriches_missing_provider_id()
     assert persisted is not None
     assert persisted.provider_event_id == opaque_id
     assert replay.result["event_snapshot"]["provider_event_id"] == opaque_id
+
+
+def test_decline_rejects_a_concurrent_version_advance_against_candidate_approval(
+    tmp_path, monkeypatch
+):
+    path = str(tmp_path / "decline-approved-version-race.sqlite")
+    database = SQLiteDatabase(path)
+    service, repository, operations, provider = stack(database)
+    service.add_event(event())
+    original_get_event = SchedulingService.get_event
+    advanced = False
+
+    def concurrent_writer(current_service, event_id):
+        nonlocal advanced
+        if not advanced:
+            advanced = True
+            connection = sqlite3.connect(path)
+            try:
+                cursor = connection.execute(
+                    """
+                    UPDATE scheduling_events
+                    SET status = ?, version = version + 1, updated_at = ?
+                    WHERE event_id = ? AND version = ?
+                    """,
+                    (
+                        ScheduleStatus.RESCHEDULE_REQUESTED.value,
+                        datetime.now(timezone.utc).isoformat(),
+                        event_id,
+                        1,
+                    ),
+                )
+                assert cursor.rowcount == 1
+                connection.commit()
+            finally:
+                connection.close()
+        return original_get_event(current_service, event_id)
+
+    monkeypatch.setattr(SchedulingService, "get_event", concurrent_writer)
+    with pytest.raises(SchedulingConflictError, match="candidate approved"):
+        service.decline(
+            "decline:approved-version-race",
+            "event-1",
+            human_approved=True,
+            expected_version=1,
+        )
+
+    assert advanced
+    assert operations.get("decline:approved-version-race") is None
+    assert provider.calls == []
+    persisted = repository.get("event-1")
+    assert persisted is not None
+    assert persisted.version == 2
+    assert persisted.status == ScheduleStatus.RESCHEDULE_REQUESTED
+    database.close()
+
+
+def test_decline_replay_is_bound_to_the_original_approved_version():
+    service, repository, operations, provider = stack(SQLiteDatabase())
+    service.add_event(event())
+
+    completed = service.decline(
+        "decline:approved-version-replay",
+        "event-1",
+        human_approved=True,
+        expected_version=1,
+    )
+    assert completed is not None
+    assert completed.status == ScheduleStatus.DECLINED
+    assert operations.get("decline:approved-version-replay").status == ExternalActionStatus.SUCCEEDED
+
+    replay = service.decline(
+        "decline:approved-version-replay",
+        "event-1",
+        human_approved=True,
+        expected_version=1,
+    )
+    assert replay == completed
+    with pytest.raises(SchedulingConflictError, match="approved event version"):
+        service.decline(
+            "decline:approved-version-replay",
+            "event-1",
+            human_approved=True,
+            expected_version=2,
+        )
+    assert provider.calls == [("decline", "decline:approved-version-replay")]
+
+
+@pytest.mark.parametrize(
+    "expected_version",
+    [True, False, 0, -1, 1.5, (1 << 63)],
+)
+def test_decline_rejects_invalid_candidate_approved_versions_before_intent(
+    expected_version,
+):
+    service, _, operations, provider = stack(SQLiteDatabase())
+    service.add_event(event())
+
+    with pytest.raises(ValueError, match="positive SQLite integer"):
+        service.decline(
+            "decline:invalid-approved-version",
+            "event-1",
+            human_approved=True,
+            expected_version=expected_version,
+        )
+
+    assert operations.get("decline:invalid-approved-version") is None
+    assert provider.calls == []
