@@ -16,7 +16,7 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
-Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
+Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. The two-connection writer-contention audit (ADR 0071) covers all three evidence readers; this follow-up adds a separate-OS-process proof for calendar acceptance (ADR 0107), requiring the verifier to wait until the uncommitted effect is committed before returning PRESENT. Next: extend the same process-level proof to communication evidence; the independent application submission process proof is proposed in PR #472.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory
 submission fake with a SQLite-ledger provider whose outcomes (success, no effect, retryable no

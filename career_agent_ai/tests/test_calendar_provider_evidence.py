@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+import multiprocessing
 
 import pytest
 
@@ -17,6 +18,10 @@ from career_agent_ai.application.scheduling import (
     SchedulingService,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai_test_support.calendar_evidence import (
+    accept_with_uncommitted_effect_process as _accept_with_uncommitted_effect_process,
+    verify_calendar_action_process as _verify_calendar_action_process,
+)
 from career_agent_ai.application.storage.sqlite_external_action_repository import (
     SQLiteExternalActionOperationRepository,
 )
@@ -199,3 +204,133 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
     with pytest.raises(CalendarReconciliationEvidenceError, match="existing provider"):
         service.resolve_reconciliation("accept:evidence", completed=True)
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+
+
+def test_cross_process_calendar_evidence_waits_for_uncommitted_effect(tmp_path):
+    path = str(tmp_path / "calendar-cross-process.db")
+    initialized = SQLiteDatabase(path)
+    SQLiteSandboxCalendarProvider(initialized)
+    initialized.close()
+
+    context = multiprocessing.get_context("spawn")
+    verifier_ready = context.Event()
+    writer_ready = context.Event()
+    start_verifier = context.Event()
+    start_writer = context.Event()
+    effect_inserted = context.Event()
+    release_writer = context.Event()
+    verifier_begin_attempted = context.Event()
+    writer_receiver, writer_sender = context.Pipe(duplex=False)
+    verifier_receiver, verifier_sender = context.Pipe(duplex=False)
+    operation_id = "accept:cross-process-calendar-evidence"
+
+    verifier = context.Process(
+        target=_verify_calendar_action_process,
+        args=(
+            path,
+            verifier_ready,
+            start_verifier,
+            verifier_begin_attempted,
+            verifier_sender,
+            operation_id,
+        ),
+    )
+    writer = context.Process(
+        target=_accept_with_uncommitted_effect_process,
+        args=(
+            path,
+            writer_ready,
+            start_writer,
+            effect_inserted,
+            release_writer,
+            writer_sender,
+            operation_id,
+        ),
+    )
+    processes = (verifier, writer)
+    writer_result = None
+    verifier_result = None
+
+    try:
+        verifier.start()
+        verifier_sender.close()
+        assert verifier_ready.wait(timeout=20), "verifier process did not initialize"
+
+        writer.start()
+        writer_sender.close()
+        assert writer_ready.wait(timeout=20), "writer process did not initialize"
+
+        start_writer.set()
+        assert effect_inserted.wait(timeout=20), (
+            "writer did not pause after inserting its uncommitted calendar effect"
+        )
+
+        start_verifier.set()
+        assert verifier_begin_attempted.wait(timeout=10), (
+            "evidence verification did not attempt BEGIN IMMEDIATE"
+        )
+        assert not verifier_receiver.poll(0.25), (
+            "calendar evidence must not return while the provider effect is uncommitted"
+        )
+        assert writer.is_alive(), "writer must still hold its transaction before release"
+
+        release_writer.set()
+        assert writer_receiver.poll(30), "calendar writer did not report its result"
+        writer_result = writer_receiver.recv()
+        assert verifier_receiver.poll(30), "calendar verifier did not report its result"
+        verifier_result = verifier_receiver.recv()
+
+        for process in processes:
+            process.join(timeout=15)
+            assert not process.is_alive(), "calendar evidence worker did not exit"
+            assert process.exitcode == 0
+    finally:
+        release_writer.set()
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        writer_receiver.close()
+        verifier_receiver.close()
+
+    assert "error" not in writer_result, writer_result
+    assert "error" not in verifier_result, verifier_result
+    assert writer_result["pid"] != verifier_result["pid"]
+    assert writer_result["is_dry_run"] is True
+    assert writer_result["status"] == ScheduleStatus.ACCEPTED.value
+    assert writer_result["provider_event_id"] == "fake-interview-cross-process"
+
+    assert verifier_result == {
+        "pid": verifier_result["pid"],
+        "state": CalendarEvidenceState.PRESENT.value,
+        "event_id": "interview-cross-process",
+        "status": ScheduleStatus.ACCEPTED.value,
+        "provider_event_id": "fake-interview-cross-process",
+        "version": 1,
+    }
+
+    restarted = SQLiteDatabase(path)
+    try:
+        provider = SQLiteSandboxCalendarProvider(restarted)
+        evidence = provider.verify_calendar_action(operation_id)
+        assert evidence.state == CalendarEvidenceState.PRESENT
+        assert evidence.event is not None
+        assert evidence.event.status == ScheduleStatus.ACCEPTED
+        assert evidence.event.provider_event_id == "fake-interview-cross-process"
+        assert provider.effect_count(operation_id) == 1
+
+        attempts = restarted.connection.execute(
+            "SELECT outcome FROM sandbox_calendar_attempts "
+            "WHERE operation_id = ? ORDER BY attempt_no",
+            (operation_id,),
+        ).fetchall()
+        assert attempts == [(SandboxCalendarOutcome.SUCCESS.value,)]
+        effect = restarted.connection.execute(
+            "SELECT action, replays FROM sandbox_calendar_effects "
+            "WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        assert effect == ("accept", 0)
+    finally:
+        restarted.close()
