@@ -121,6 +121,8 @@ _HTML = r"""<!doctype html>
   <fieldset id="interview-reconciliation-panel" tabindex="-1" aria-busy="false">
     <legend>Interview calendar reconciliation</legend>
     <p id="interview-reconciliation-state" role="status">Refresh a run in interview reconciliation before recording independently verified calendar evidence.</p>
+    <p class="muted">Approved interview intent restored from owner-scoped durable state (before the provider outcome).</p>
+    <pre id="interview-recovery-details" role="region" aria-label="Approved interview intent"></pre>
     <label>Provider event ID
       <input id="provider-event-id" autocomplete="off" maxlength="1000" disabled>
     </label>
@@ -199,6 +201,9 @@ _HTML = r"""<!doctype html>
     let messageReconciliationVersion = null;
     let interviewReconciliationAvailable = false;
     let interviewReconciliationVersion = null;
+    let interviewRecoveryAvailable = false;
+    let interviewRecoveryVersion = null;
+    let interviewRecoveryGeneration = 0;
     let latestStartRequest = 0;
     let approvalPromptGeneration = 0;
     let latestResultRequest = 0;
@@ -876,11 +881,59 @@ _HTML = r"""<!doctype html>
       'Refresh a run in interview reconciliation before recording independently verified calendar evidence.') {
       interviewReconciliationAvailable = false;
       interviewReconciliationVersion = null;
+      interviewRecoveryAvailable = false;
+      interviewRecoveryVersion = null;
+      interviewRecoveryGeneration += 1;
+      byId('interview-recovery-details').textContent = '';
       byId('interview-reconciliation-state').textContent = message;
       byId('provider-event-id').value = '';
       byId('provider-event-id').disabled = true;
       setReconciliationAttestation('interview-reconciliation-verified', false);
       byId('confirm-calendar-completed').disabled = true; byId('confirm-calendar-not-completed').disabled = true;
+    }
+    async function loadInterviewRecovery(runId, version, contextGeneration) {
+      const generation = ++interviewRecoveryGeneration;
+      byId('interview-recovery-details').textContent = 'Loading approved interview intent…';
+      try {
+        const snapshot = await call(
+          '/v1/candidate/runs/' + encodeURIComponent(runId) + '/interview-recovery',
+          {}, 'Interview recovery details unavailable. Refresh run status.', true);
+        if (generation !== interviewRecoveryGeneration ||
+            contextGeneration !== inputContextGeneration || runId !== byId('run-id').value) return;
+        const fields = ['schema_version', 'run_id', 'state_version', 'action_kind', 'event'];
+        const eventFields = ['event_id', 'employer', 'event_type', 'location', 'local_date',
+          'local_start_time', 'local_end_date', 'local_end_time', 'timezone', 'utc_offset',
+          'end_utc_offset', 'status'];
+        if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) ||
+            Object.keys(snapshot).length !== fields.length ||
+            !fields.every(field => Object.hasOwn(snapshot, field)) ||
+            snapshot.schema_version !== 1 || snapshot.run_id !== runId ||
+            snapshot.state_version !== version || selectedRunVersion !== version ||
+            snapshot.action_kind !== 'reconcile_interview_response' ||
+            !snapshot.event || typeof snapshot.event !== 'object' || Array.isArray(snapshot.event) ||
+            Object.keys(snapshot.event).length !== eventFields.length ||
+            !eventFields.every(field => Object.hasOwn(snapshot.event, field)) ||
+            !await validApprovalDetails('approve_interview', snapshot.event)) {
+          throw new Error('Invalid owner-scoped interview recovery snapshot.');
+        }
+        if (generation !== interviewRecoveryGeneration ||
+            contextGeneration !== inputContextGeneration || runId !== byId('run-id').value) return;
+        interviewRecoveryAvailable = true;
+        interviewRecoveryVersion = version;
+        byId('interview-recovery-details').textContent = JSON.stringify({
+          state_version: version,
+          approved_event: snapshot.event,
+        }, null, 2);
+        enableInterviewReconciliation(version);
+        byId('interview-reconciliation-state').textContent =
+          'Exact approved interview intent restored. Independently verify the provider outcome before recording evidence.';
+      } catch (error) {
+        if (generation === interviewRecoveryGeneration) {
+          invalidateInterviewReconciliation(
+            'Interview recovery details could not be verified. Refresh run status.');
+        }
+        throw error;
+      }
     }
     function enableInterviewReconciliation(version) {
       if (interviewReconciliationVersion !== version) byId('provider-event-id').value = '';
@@ -1069,7 +1122,8 @@ _HTML = r"""<!doctype html>
           invalidateMessageReconciliation();
         }
         if (snapshot.phase === 'interview_reconciliation' && snapshot.waiting_for_human) {
-          enableInterviewReconciliation(snapshot.state_version);
+          invalidateInterviewReconciliation('Loading the exact approved interview intent…');
+          await loadInterviewRecovery(runId, snapshot.state_version, statusContextGeneration);
         } else {
           invalidateInterviewReconciliation();
         }
@@ -1368,8 +1422,9 @@ _HTML = r"""<!doctype html>
       guarded(() => reconcileMessage(false)));
     async function reconcileInterview(completed) {
       if (!interviewReconciliationAvailable || selectedRunVersion === null ||
-          interviewReconciliationVersion !== selectedRunVersion) {
-        throw new Error('Refresh the interview reconciliation state first.');
+          interviewReconciliationVersion !== selectedRunVersion ||
+          !interviewRecoveryAvailable || interviewRecoveryVersion !== selectedRunVersion) {
+        throw new Error('Refresh and verify the exact interview recovery snapshot first.');
       }
       if (startInFlight || statusInFlight || promptInFlight || recoveryInFlight || decisionInFlight) {
         throw new Error('Wait for the current workflow request to finish.');

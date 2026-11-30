@@ -1041,3 +1041,16 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate interview recovery after browser reload
+
+When an autonomous run is awaiting interview/calendar reconciliation, the candidate
+dashboard first loads the authenticated run status and then restores the exact approved
+interview snapshot from a read-only, owner-scoped recovery projection. The snapshot is
+bound to the observed run version and contains only candidate-visible event details;
+internal operation IDs and provider identifiers are never returned. Reconciliation
+controls remain disabled until the snapshot passes exact-field, event and version
+validation. A stale or unavailable snapshot requires a fresh status read. The GET path
+does not initialize storage, mutate the run, or call a calendar provider; the existing
+version-bound POST still requires independently verified provider evidence.

@@ -42,6 +42,23 @@ class Loop:
         assert (run_id, user_id) == ("run-1", "candidate-1")
         return self.prompt
 
+    def get_candidate_interview_recovery(self, run_id, *, user_id):
+        assert (run_id, user_id) == ("run-1", "candidate-1")
+        return {
+            "schema_version": 1,
+            "run_id": run_id,
+            "state_version": 3,
+            "action_kind": "reconcile_interview_response",
+            "event": {
+                "event_id": "event-1", "employer": "Sandbox GmbH",
+                "event_type": "interview", "location": "Berlin",
+                "local_date": "2026-10-29", "local_start_time": "10:00:00",
+                "local_end_date": None, "local_end_time": None,
+                "timezone": "Europe/Berlin", "utc_offset": "+01:00",
+                "end_utc_offset": None, "status": "proposed",
+            },
+        }
+
     def resume_candidate_submission(self, *, user_id, submission):
         assert user_id == "candidate-1"
         self.submission = submission
@@ -240,6 +257,133 @@ def test_interview_reconciliation_rejects_ambiguous_or_identity_bearing_body(bod
     assert status == "400 Bad Request"
     assert response["error"] == "invalid_request"
     assert not hasattr(loop, "interview_reconciliation_call")
+
+
+def test_interview_recovery_is_owner_scoped_read_only_get():
+    loop = Loop()
+    (status, headers), body = request(
+        app(loop), method="GET",
+        path="/v1/candidate/runs/run-1/interview-recovery",
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body["schema_version"] == 1
+    assert body["run_id"] == "run-1"
+    assert body["state_version"] == 3
+    assert body["action_kind"] == "reconcile_interview_response"
+    assert body["event"]["event_id"] == "event-1"
+    assert body["event"]["employer"] == "Sandbox GmbH"
+    assert "operation_id" not in str(body)
+    assert "provider_event_id" not in str(body)
+
+    (status, headers), body = request(
+        app(Loop()), method="POST",
+        path="/v1/candidate/runs/run-1/interview-recovery",
+    )
+    assert status == "405 Method Not Allowed"
+    assert ("Allow", "GET") in headers
+    assert body == {"error": "method_not_allowed"}
+
+    (status, _), body = request(
+        app(Loop()), method="GET",
+        path="/v1/candidate/runs/run-1/interview-recovery",
+        query="unexpected=1",
+    )
+    assert status == "400 Bad Request"
+    assert body["error"] == "invalid_request"
+
+
+def test_runtime_candidate_app_reads_interview_recovery_without_mutating_sqlite(tmp_path):
+    from career_agent_ai.application.career.autonomous_loop_models import (
+        CareerLoopPhase, CareerLoopRequest, CareerLoopState,
+        HumanActionEvent, HumanActionKind,
+    )
+    from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
+    from career_agent_ai.application.storage.sqlite_career_loop_repository import (
+        SQLiteCareerLoopRepository,
+    )
+    from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+
+    path = tmp_path / "candidate-interview-recovery.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteCareerLoopRepository(database)
+    event = {
+        "event_id": "event-1", "employer": "Sandbox GmbH",
+        "event_type": "interview", "location": "Berlin",
+        "local_date": "2026-10-29", "local_start_time": "10:00:00",
+        "local_end_date": None, "local_end_time": None,
+        "timezone": "Europe/Berlin", "utc_offset": "+01:00",
+        "end_utc_offset": None, "status": "proposed",
+    }
+    request_state = CareerLoopRequest(
+        user_id="candidate-1", keyword="Platform Engineer",
+        candidate_profile="Synthetic candidate", schedule_event_id="event-1",
+    )
+    state = CareerLoopState(
+        run_id="run-1", request=request_state,
+        phase=CareerLoopPhase.INTERVIEW_RECONCILIATION,
+        pending_human_action=HumanActionEvent(
+            kind=HumanActionKind.RECONCILE_INTERVIEW_RESPONSE,
+            title="Reconcile ambiguous interview/calendar response",
+            details={
+                "operation_id": "run-1:interview-accept",
+                "event_id": "event-1", "employer": "Sandbox GmbH",
+                "local_date": "2026-10-29", "local_start_time": "10:00:00",
+                "timezone": "Europe/Berlin",
+                "instruction": "Verify the calendar provider outcome.",
+            },
+        ),
+        approved_human_action=HumanActionEvent(
+            kind=HumanActionKind.APPROVE_INTERVIEW,
+            title="Approve interview/trial-day calendar response",
+            details=event,
+        ),
+    )
+    repository.save(state)
+    database.close()
+    baseline = path.read_bytes()
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
+    )
+    (status, headers), body = request(
+        runtime, method="GET",
+        path="/v1/candidate/runs/run-1/interview-recovery",
+    )
+    runtime.close()
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert body == {
+        "schema_version": 1, "run_id": "run-1", "state_version": 1,
+        "action_kind": "reconcile_interview_response", "event": event,
+    }
+    assert path.read_bytes() == baseline
+    assert "run-1:interview-accept" not in json.dumps(body)
+
+    foreign = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _token: "candidate-2",
+    )
+    (status, _), body = request(
+        foreign, method="GET",
+        path="/v1/candidate/runs/run-1/interview-recovery",
+    )
+    foreign.close()
+    assert status == "404 Not Found"
+    assert body == {"error": "not_found"}
+    assert path.read_bytes() == baseline
+
+
+def test_interview_recovery_openapi_is_strict_and_get_only():
+    route = "/v1/candidate/runs/{run_id}/interview-recovery"
+    operation = candidate_approval_openapi_document()["paths"][route]["get"]
+    assert operation["operationId"] == "getCandidateInterviewRecovery"
+    assert operation["security"] == [{"bearerAuth": []}]
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["action_kind"]["const"] == "reconcile_interview_response"
+    assert schema["properties"]["event"]["additionalProperties"] is False
+    assert operation["responses"]["405"]["description"] == "Only GET is allowed"
 
 
 def test_interview_reconciliation_openapi_is_strict_and_post_only():
@@ -1794,6 +1938,22 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
                     "phase": "interview_reconciliation", "waiting_for_human": True,
                     "terminal": False}
 
+        def get_candidate_interview_recovery(self, run_id, *, user_id):
+            assert (run_id, user_id) == ("run-1", "candidate-1")
+            return {
+                "schema_version": 1, "run_id": run_id,
+                "state_version": self.status_version,
+                "action_kind": "reconcile_interview_response",
+                "event": {
+                    "event_id": "event-1", "employer": "Sandbox GmbH",
+                    "event_type": "interview", "location": "Berlin",
+                    "local_date": "2026-10-29", "local_start_time": "10:00:00",
+                    "local_end_date": None, "local_end_time": None,
+                    "timezone": "Europe/Berlin", "utc_offset": "+01:00",
+                    "end_utc_offset": None, "status": "proposed",
+                },
+            }
+
         def resolve_interview_reconciliation(self, run_id, **kwargs):
             self.resolutions.append((run_id, kwargs))
             return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
@@ -1815,8 +1975,11 @@ def test_candidate_sandbox_browser_submits_versioned_interview_reconciliation():
             page.locator("#run-id").fill("run-1")
             page.locator("#status").click()
             page.locator("#interview-reconciliation-state").get_by_text(
-                "Verify the calendar provider outcome outside this sandbox", exact=False
+                "Exact approved interview intent restored", exact=False
             ).wait_for()
+            page.locator("#interview-recovery-details").get_by_text("Sandbox GmbH").wait_for()
+            assert "event-1" in page.locator("#interview-recovery-details").text_content()
+            assert "operation_id" not in page.locator("#interview-recovery-details").text_content()
             page.locator("#provider-event-id").fill("version-23-evidence")
             loop.status_version = 29
             page.locator("#status").click()

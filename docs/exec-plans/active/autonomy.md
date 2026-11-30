@@ -1590,3 +1590,16 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate interview recovery intent (ADR 0104): an authenticated, read-only
+owner-scoped projection now restores the exact approved interview snapshot when a
+run is awaiting calendar reconciliation. It validates the durable reconciliation
+phase, deterministic internal operation identity, approved event snapshot and owner
+before returning a strict allowlisted response. The operation ID and provider IDs are
+never exposed. The browser reloads the snapshot after status, binds it to the same run
+state version, and keeps reconciliation controls disabled until exact response and
+event validation succeeds. SQLite/HTTP/OpenAPI, no-write, owner-isolation and Chromium
+regressions cover the recovery path; GET performs no provider call or durable mutation.
+Next: prove a cross-process race between recovery snapshot discovery and reconciliation
+POST, including stale-version 409, zero provider replay and browser refresh guidance.

@@ -46,6 +46,9 @@ class CandidateApprovalLoop(Protocol):
     ): ...
     def get_candidate_approval_prompt(self, run_id: str, *, user_id: str): ...
     def get_candidate_run_status(self, run_id: str, *, user_id: str) -> dict[str, Any]: ...
+    def get_candidate_interview_recovery(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any] | None: ...
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]: ...
 
@@ -301,6 +304,26 @@ class CandidateApprovalWSGIApp:
                     "201 Created",
                     {"run_id": result.run_id, "phase": result.phase.value},
                 )
+            if parts[4] == "interview-recovery":
+                if method != "GET":
+                    return self._respond(
+                        start_response, "405 Method Not Allowed",
+                        {"error": "method_not_allowed"}, [("Allow", "GET")],
+                    )
+                if str(environ.get("QUERY_STRING", "")):
+                    return self._respond(
+                        start_response, "400 Bad Request",
+                        {"error": "invalid_request", "message": "Query parameters are not accepted."},
+                    )
+                snapshot = self._loop.get_candidate_interview_recovery(
+                    run_id, user_id=user_id
+                )
+                if snapshot is None:
+                    return self._respond(
+                        start_response, "409 Conflict",
+                        {"error": "approval_unavailable"},
+                    )
+                return self._respond(start_response, "200 OK", snapshot)
             if parts[4] == "status":
                 if method != "GET":
                     return self._respond(
@@ -1299,6 +1322,64 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                 "content": content(approval_conflict_schema)},
                         "405": {"description": "Only POST is allowed", "content": content(error_schema)},
                         "415": {"description": "Request body is not application/json", "content": content(error_schema)},
+                    },
+                },
+            },
+            "/v1/candidate/runs/{run_id}/interview-recovery": {
+                "parameters": [{
+                    "name": "run_id", "in": "path", "required": True,
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 200,
+                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]*$"},
+                }],
+                "get": {
+                    "operationId": "getCandidateInterviewRecovery",
+                    "security": [{"bearerAuth": []}],
+                    "responses": {
+                        "200": {
+                            "description": "Exact owner-scoped approved interview snapshot awaiting provider reconciliation",
+                            "content": content({
+                                "type": "object",
+                                "required": ["schema_version", "run_id", "state_version", "action_kind", "event"],
+                                "properties": {
+                                    "schema_version": {"type": "integer", "const": 1},
+                                    "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "state_version": {"type": "integer", "minimum": 1, "maximum": MAX_SQLITE_STATE_VERSION},
+                                    "action_kind": {"type": "string", "const": "reconcile_interview_response"},
+                                    "event": {
+                                        "type": "object",
+                                        "required": ["event_id", "employer", "event_type", "location", "local_date",
+                                                     "local_start_time", "local_end_date", "local_end_time", "timezone",
+                                                     "utc_offset", "end_utc_offset", "status"],
+                                        "properties": {
+                                            "event_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                            "employer": {"type": "string", "minLength": 1, "maxLength": 500},
+                                            "event_type": {"type": "string", "enum": ["interview", "trial_day", "phone_call", "video_call", "other"]},
+                                            "location": {"type": "string", "maxLength": 2000},
+                                            "local_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                                            "local_start_time": {"type": "string", "maxLength": 50},
+                                            "local_end_date": {"type": ["string", "null"], "maxLength": 50},
+                                            "local_end_time": {"type": ["string", "null"], "maxLength": 50},
+                                            "timezone": {"type": "string", "minLength": 1, "maxLength": 100},
+                                            "utc_offset": {"type": "string", "minLength": 1, "maxLength": 20},
+                                            "end_utc_offset": {"type": ["string", "null"], "maxLength": 50},
+                                            "status": {"type": "string", "enum": ["proposed", "reschedule_requested"]},
+                                        },
+                                        "additionalProperties": False,
+                                    },
+                                },
+                                "additionalProperties": False,
+                            }),
+                        },
+                        **common_responses,
+                        "409": {
+                            "description": "The run no longer has the same pending interview reconciliation",
+                            "content": content({
+                                "type": "object", "required": ["error"],
+                                "properties": {"error": {"type": "string", "const": "approval_unavailable"}},
+                                "additionalProperties": False,
+                            }),
+                        },
+                        "405": {"description": "Only GET is allowed", "content": content(error_schema)},
                     },
                 },
             },

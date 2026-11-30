@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from hashlib import sha256
 from math import isfinite
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -785,6 +786,143 @@ class SQLiteCandidateRunStatusProjection:
         if row is None or row[0] != owner:
             raise KeyError("Unknown autonomous career loop for this user.")
         return self._status_from_row(identifier, row, owner=owner)
+
+    @staticmethod
+    def _interview_operation_id(run_id: str) -> str:
+        """Rebuild the deterministic interview-accept key without exposing it."""
+        suffix = ":interview-accept"
+        candidate = f"{run_id}{suffix}"
+        if len(candidate) <= 200:
+            return candidate
+        return f"run-child:{sha256(run_id.encode('utf-8')).hexdigest()}{suffix}"
+
+    def get_interview_recovery(
+        self, run_id: str, *, user_id: str
+    ) -> dict[str, Any] | None:
+        """Read one owner's pending interview intent without writes or provider I/O."""
+        identifier = SQLiteCareerLoopRepository._identifier(run_id, "run_id")
+        owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
+        row = self._database.connection.execute(
+            """
+            SELECT owner_user_id, payload_json, version
+            FROM autonomous_career_loops
+            WHERE run_id = ?
+            """,
+            (identifier,),
+        ).fetchone()
+        # Check trusted ownership metadata before parsing the serialized snapshot.
+        if row is None or row[0] != owner:
+            raise KeyError("Unknown autonomous career loop for this user.")
+        try:
+            payload = json.loads(
+                row[1],
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError(f"Invalid JSON constant: {token}.")
+                ),
+            )
+            state = SQLiteCareerLoopRepository._deserialize(
+                payload, storage_version=row[2]
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError, OverflowError) as exc:
+            raise ValueError("Persisted interview recovery is malformed.") from exc
+        if state.run_id != identifier or state.request.user_id != owner:
+            raise KeyError("Unknown autonomous career loop for this user.")
+        if state.phase != CareerLoopPhase.INTERVIEW_RECONCILIATION:
+            return None
+
+        pending = state.pending_human_action
+        approved = state.approved_human_action
+        if (
+            pending is None
+            or pending.kind != HumanActionKind.RECONCILE_INTERVIEW_RESPONSE
+            or approved is None
+            or approved.kind != HumanActionKind.APPROVE_INTERVIEW
+        ):
+            raise ValueError("Persisted interview recovery action is inconsistent.")
+
+        pending_details = dict(pending.details)
+        event_details = dict(approved.details)
+        pending_fields = {
+            "operation_id", "event_id", "employer", "local_date",
+            "local_start_time", "timezone", "instruction",
+        }
+        event_fields = {
+            "event_id", "employer", "event_type", "location", "local_date",
+            "local_start_time", "local_end_date", "local_end_time", "timezone",
+            "utc_offset", "end_utc_offset", "status",
+        }
+        if set(pending_details) != pending_fields or set(event_details) != event_fields:
+            raise ValueError("Persisted interview recovery fields are malformed.")
+
+        operation_id = pending_details["operation_id"]
+        expected_operation_id = self._interview_operation_id(identifier)
+        if not isinstance(operation_id, str) or operation_id != expected_operation_id:
+            raise ValueError("Persisted interview recovery operation identity is malformed.")
+        if (
+            not isinstance(pending_details["instruction"], str)
+            or not pending_details["instruction"]
+            or len(pending_details["instruction"]) > 500
+        ):
+            raise ValueError("Persisted interview recovery instruction is malformed.")
+
+        for field in ("event_id", "employer", "local_date", "local_start_time", "timezone"):
+            if pending_details[field] != event_details[field]:
+                raise ValueError("Pending interview recovery does not match the approved snapshot.")
+        event_id = event_details["event_id"]
+        if (
+            not isinstance(event_id, str)
+            or not event_id
+            or event_id != event_id.strip()
+            or len(event_id) > 200
+            or state.request.schedule_event_id != event_id
+        ):
+            raise ValueError("Pending interview recovery event identity is malformed.")
+
+        required_text_limits = {
+            "employer": 500,
+            "event_type": 50,
+            "location": 2_000,
+            "local_date": 50,
+            "local_start_time": 50,
+            "timezone": 100,
+            "utc_offset": 20,
+            "status": 50,
+        }
+        for field, maximum in required_text_limits.items():
+            value = event_details[field]
+            if (
+                not isinstance(value, str)
+                or value != value.strip()
+                or len(value) > maximum
+                or (field != "location" and not value)
+            ):
+                raise ValueError("Approved interview snapshot contains malformed text.")
+        if event_details["event_type"] not in {
+            "interview", "trial_day", "phone_call", "video_call", "other",
+        } or event_details["status"] not in {"proposed", "reschedule_requested"}:
+            raise ValueError("Approved interview snapshot contains an unsupported state.")
+
+        optional_fields = ("local_end_date", "local_end_time", "end_utc_offset")
+        for field in optional_fields:
+            value = event_details[field]
+            if value is not None and (
+                not isinstance(value, str) or value != value.strip() or len(value) > 50
+            ):
+                raise ValueError("Approved interview snapshot contains malformed optional text.")
+        if len({event_details[field] is None for field in optional_fields}) != 1:
+            raise ValueError("Approved interview end-time fields are inconsistent.")
+
+        return {
+            "schema_version": 1,
+            "run_id": identifier,
+            "state_version": state.version,
+            "action_kind": pending.kind.value,
+            "event": {field: event_details[field] for field in (
+                "event_id", "employer", "event_type", "location", "local_date",
+                "local_start_time", "local_end_date", "local_end_time", "timezone",
+                "utc_offset", "end_utc_offset", "status",
+            )},
+        }
 
     @staticmethod
     def _status_from_row(identifier: str, row: tuple[Any, ...], *, owner: str) -> dict[str, Any]:
