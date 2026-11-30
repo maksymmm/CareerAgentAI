@@ -181,10 +181,46 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         connection = self._database.connection
         self._begin()
         try:
+            effect = connection.execute(
+                "SELECT fingerprint, action, event_json FROM sandbox_calendar_effects "
+                "WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
             intent = connection.execute(
                 "SELECT fingerprint FROM sandbox_calendar_intents WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
+            if effect is not None:
+                if (
+                    intent is None
+                    or intent[0] != fingerprint
+                    or effect[0] != fingerprint
+                    or effect[1] != action
+                ):
+                    raise ValueError(
+                        "Sandbox calendar durable effect conflicts with its intent."
+                    )
+                replay_event = self._decode_event(effect[2])
+                expected_status = {
+                    "accept": ScheduleStatus.ACCEPTED,
+                    "decline": ScheduleStatus.DECLINED,
+                    "reschedule": ScheduleStatus.RESCHEDULE_REQUESTED,
+                }.get(action)
+                if (
+                    expected_status is None
+                    or replay_event.status != expected_status
+                    or replay_event.provider_event_id is None
+                ):
+                    raise ValueError(
+                        "Sandbox calendar durable effect conflicts with its action."
+                    )
+                connection.execute(
+                    "UPDATE sandbox_calendar_effects SET replays = replays + 1 "
+                    "WHERE operation_id = ?",
+                    (operation_id,),
+                )
+                connection.commit()
+                return replay_event
             if intent is None:
                 connection.execute(
                     "INSERT INTO sandbox_calendar_intents VALUES (?, ?)",
@@ -194,23 +230,6 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
                 raise PreCalendarActionError(
                     "Sandbox idempotency key was reused with a different calendar intent."
                 )
-            effect = connection.execute(
-                "SELECT fingerprint, event_json FROM sandbox_calendar_effects "
-                "WHERE operation_id = ?",
-                (operation_id,),
-            ).fetchone()
-            if effect is not None:
-                if effect[0] != fingerprint:
-                    raise PreCalendarActionError(
-                        "Sandbox calendar evidence conflicts with the action intent."
-                    )
-                connection.execute(
-                    "UPDATE sandbox_calendar_effects SET replays = replays + 1 "
-                    "WHERE operation_id = ?",
-                    (operation_id,),
-                )
-                connection.commit()
-                return self._decode_event(effect[1])
             attempt = connection.execute(
                 "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
                 (operation_id,),
