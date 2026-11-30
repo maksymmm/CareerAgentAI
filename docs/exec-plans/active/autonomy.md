@@ -1684,3 +1684,15 @@ and foreign cases remain rejected. HTTP/runtime/SQLite and Chromium regressions 
 the restart path, read-only discovery, no-replay effect counts, index plans, and a
 concurrent event-version advance. Next: exact-head full CI, both coverage gates, and
 independent code/security review.
+
+
+Cross-process pointerless candidate accept recovery (ADR 0103): the terminal-write
+failure path is now exercised by two independently spawned OS processes sharing only
+the temporary SQLite database. The writer process commits exactly one sandbox accept
+effect, leaves the operation reconciliation_required with the event accepted and the
+active pointer cleared, then exits. A fresh reader process opens a new runtime, discovers
+the owner-bound pointerless item, verifies PRESENT sandbox evidence, and finalizes the
+operation without invoking the provider again. The regression checks distinct process
+IDs, one attempt, one effect, zero replays, unchanged accepted event version, and cleared
+pointer. This does not claim power-loss durability. Next: extend the same process-boundary
+proof to ambiguous accept reconciliation racing a competing event mutation.

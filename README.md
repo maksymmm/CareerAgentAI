@@ -1146,3 +1146,11 @@ action and never accepts a client-supplied provider event ID.
 
 This unit covers active-pointer recovery. Pointerless terminal-write recovery remains
 a separate recovery path and is not inferred from a missing active-action pointer.
+
+
+Pointerless candidate accept recovery is also covered across two independently spawned
+OS processes: the first commits the sandbox effect and exits with the operation awaiting
+reconciliation after the terminal write fails; the second opens the same SQLite database,
+discovers the owner-bound item, verifies PRESENT evidence, and finalizes without replay.
+The regression requires one attempt, one effect and zero replays. This is a process-restart
+acceptance, not a power-loss durability claim.
