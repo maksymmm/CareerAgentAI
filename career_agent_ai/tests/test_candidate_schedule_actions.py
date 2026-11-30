@@ -564,8 +564,9 @@ def _seed_timeout_reschedule(path, *, owner: str = "candidate-1", event_id: str 
     return operation_id, target_start, target_end
 
 
-
-def _seed_timeout_simple_action(path, action_kind: str, *, owner: str = "candidate-1", event_id: str):
+def _seed_timeout_simple_action(
+    path, action_kind: str, *, owner: str = "candidate-1", event_id: str
+):
     """Create one accepted/declined provider effect whose local terminal write is ambiguous."""
     if action_kind not in {"accept", "decline"}:
         raise ValueError("action_kind must be accept or decline.")
@@ -730,6 +731,71 @@ def test_candidate_accept_and_decline_reconciliation_fail_closed_without_present
     assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
     database.close()
 
+
+
+def test_candidate_reconciliation_rejects_payload_bound_to_a_different_event_even_with_matching_fingerprint(
+    tmp_path,
+):
+    path = tmp_path / "candidate-action-event-binding.sqlite"
+    event_id = "event-tampered"
+    operation_id, _payload = _seed_action(
+        path,
+        event_id=event_id,
+        action_type="calendar.accept",
+        operation_status=ExternalActionStatus.RECONCILIATION_REQUIRED,
+        event_status=ScheduleStatus.PROPOSED,
+    )
+    database = SQLiteDatabase(str(path))
+    stored = database.connection.execute(
+        "SELECT payload_json FROM external_action_operations WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    tampered_payload = json.loads(stored)
+    tampered_payload["event_id"] = "different-event"
+    database.connection.execute(
+        "UPDATE external_action_operations SET payload_json = ? WHERE operation_id = ?",
+        (json.dumps(tampered_payload), operation_id),
+    )
+    database.connection.commit()
+    fingerprint = calendar_action_fingerprint(
+        operation_id, "calendar.accept", tampered_payload
+    )
+    database.close()
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    try:
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                event_id,
+                user_id="candidate-1",
+                action_kind="accept",
+                source_state_version=1,
+                action_fingerprint=fingerprint,
+            )
+    finally:
+        runtime.close()
+
+    database = SQLiteDatabase(str(path))
+    event = SQLiteSchedulingRepository(database).get(event_id)
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    active = database.connection.execute(
+        "SELECT active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+        (event_id,),
+    ).fetchone()[0]
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    assert event.status == ScheduleStatus.PROPOSED
+    assert event.version == 1
+    assert active == operation_id
+    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert attempts == 0
+    database.close()
+
+
 def test_candidate_reschedule_reconciliation_is_owner_version_and_fingerprint_bound(tmp_path):
     path = tmp_path / "candidate-reschedule-reconcile.sqlite"
     operation_id, target_start, target_end = _seed_timeout_reschedule(path)
@@ -856,7 +922,7 @@ def test_schedule_action_reconciliation_http_route_is_authenticated_and_strict(a
     assert loop.reconciliation_calls == [{
         "event_id": "event-1",
         "user_id": "candidate-1",
-        "action_kind": "reschedule",
+        "action_kind": action_kind,
         "source_state_version": 3,
         "action_fingerprint": "a" * 64,
     }]

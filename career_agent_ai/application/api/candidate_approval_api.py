@@ -1634,12 +1634,12 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "content": content(error_schema),
                 },
                 "409": {
-                    "description": "The exact reschedule is stale or provider evidence is unavailable",
+                    "description": "The exact calendar action is stale or provider evidence is unavailable",
                     "content": content(error_schema),
                 },
                 "200": {
                     "description": (
-                        "Candidate-confirmed calendar action reconciled only when the no-network 
+                        "Candidate-confirmed calendar action reconciled only when the no-network "
                         "provider proves the exact action effect. No provider action is retried."
                     ),
                     "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},

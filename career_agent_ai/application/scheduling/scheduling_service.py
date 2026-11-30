@@ -463,6 +463,8 @@ class SchedulingService:
             else set()
         )
         try:
+            if operation.payload.get("event_id") != event_id:
+                raise ValueError("Prepared calendar payload targets a different event.")
             if set(operation.payload) != source_fields | target_fields:
                 raise ValueError("Prepared calendar payload has unexpected fields.")
             prepared_version = _CalendarActionAdapter._prepared_version(operation.payload)
