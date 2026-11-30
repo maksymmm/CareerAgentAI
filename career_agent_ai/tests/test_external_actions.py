@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
+from threading import Event, Thread
 from typing import Any, Mapping
 
 import pytest
@@ -36,6 +38,27 @@ class RecordingAdapter:
         self.calls.append((operation_id, action_type, payload))
         if self.error is not None:
             raise self.error
+        return {"provider_reference": "ref-123"}
+
+
+class BlockingAdapter(RecordingAdapter):
+    """Hold one live provider call while a second service observes its operation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = Event()
+        self.release = Event()
+
+    def execute(
+        self,
+        operation_id: str,
+        action_type: str,
+        payload: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        self.calls.append((operation_id, action_type, payload))
+        self.started.set()
+        if not self.release.wait(timeout=10):
+            raise TimeoutError("test adapter was not released")
         return {"provider_reference": "ref-123"}
 
 
@@ -213,6 +236,46 @@ def test_adapter_failure_is_persisted_and_not_retried():
     assert len(adapter.calls) == 1
 
 
+def test_live_in_progress_operation_is_not_reconciled_by_concurrent_duplicate(tmp_path):
+    path = str(tmp_path / "live-actions.sqlite")
+    first_database = SQLiteDatabase(path)
+    second_database = SQLiteDatabase(path)
+    blocking_adapter = BlockingAdapter()
+    second_adapter = RecordingAdapter()
+    first_service, _ = make_service(first_database, blocking_adapter)
+    second_service, second_repository = make_service(second_database, second_adapter)
+    first_service.prepare("operation-live", "application", {"job_id": "1"})
+
+    outcomes = []
+    worker = Thread(
+        target=lambda: outcomes.append(
+            first_service.execute("operation-live", human_approved=True)
+        )
+    )
+    worker.start()
+    try:
+        assert blocking_adapter.started.wait(timeout=5)
+        observed = second_service.execute(
+            "operation-live", human_approved=True
+        )
+        assert observed.status == ExternalActionStatus.IN_PROGRESS
+        assert (
+            second_repository.get("operation-live").status
+            == ExternalActionStatus.IN_PROGRESS
+        )
+        assert second_adapter.calls == []
+    finally:
+        blocking_adapter.release.set()
+        worker.join(timeout=10)
+        first_database.close()
+        second_database.close()
+
+    assert not worker.is_alive()
+    assert len(outcomes) == 1
+    assert outcomes[0].status == ExternalActionStatus.SUCCEEDED
+    assert len(blocking_adapter.calls) == 1
+
+
 def test_restart_marks_in_progress_operation_for_reconciliation(tmp_path):
     path = str(tmp_path / "actions.sqlite")
     first_database = SQLiteDatabase(path)
@@ -223,6 +286,14 @@ def test_restart_marks_in_progress_operation_for_reconciliation(tmp_path):
         ExternalActionStatus.PREPARED,
         ExternalActionStatus.IN_PROGRESS,
     )
+    first_database.connection.execute(
+        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        (
+            (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+            "operation-1",
+        ),
+    )
+    first_database.connection.commit()
     first_database.close()
 
     adapter = RecordingAdapter()
@@ -233,6 +304,7 @@ def test_restart_marks_in_progress_operation_for_reconciliation(tmp_path):
     assert recovered.status == ExternalActionStatus.RECONCILIATION_REQUIRED
     assert "ambiguous outcome" in recovered.error
     assert adapter.calls == []
+    second_database.close()
 
 
 @pytest.mark.parametrize(
