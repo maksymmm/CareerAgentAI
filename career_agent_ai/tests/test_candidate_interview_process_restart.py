@@ -311,7 +311,7 @@ def test_candidate_interview_recovers_after_os_process_dies_post_calendar_commit
         assert (
             _calendar_durable_snapshot(database_path, run_id, event_id)
             == (
-                ("reconciliation_required", operation_id),
+                (operation_id, "reconciliation_required"),
                 event,
                 attempts,
                 ledger,
