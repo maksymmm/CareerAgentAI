@@ -486,3 +486,36 @@ def test_concurrent_duplicate_candidate_approvals_create_one_provider_effect(tmp
     assert operation.status is ExternalActionStatus.SUCCEEDED
     assert application.status is JobApplicationStatus.WITHDRAWN
     app.close()
+
+
+def test_withdrawal_replay_fails_closed_when_durable_result_differs_from_provider_evidence(tmp_path):
+    path = tmp_path / "candidate-withdrawal-result-mismatch.sqlite"
+    _seed_application(path)
+    operation_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
+        USER_ID, APPLICATION_ID
+    )
+    app = _app(path)
+
+    status, _, body = _request(app, _body())
+    assert status == "200 OK"
+    assert body["status"] == "withdrawn"
+
+    database = SQLiteDatabase(str(path))
+    operations = SQLiteExternalActionOperationRepository(database)
+    operation = operations.get(operation_id)
+    assert operation is not None and operation.result is not None
+    corrupted_result = dict(operation.result)
+    corrupted_result["provider_withdrawal_id"] = "forged-withdrawal-id"
+    operations.replace_succeeded_result(operation_id, corrupted_result)
+    database.close()
+
+    replay_status, _, replay_body = _request(app, _body(state_version=3))
+    assert replay_status == "409 Conflict"
+    assert replay_body == {"error": "approval_conflict"}
+    attempts, effects, persisted_operation, application = _inspect(path, operation_id)
+    assert attempts == (SandboxApplicationWithdrawalOutcome.SUCCESS,)
+    assert len(effects) == 1 and effects[0].replays == 0
+    assert persisted_operation.status is ExternalActionStatus.SUCCEEDED
+    assert persisted_operation.result == corrupted_result
+    assert application.status is JobApplicationStatus.WITHDRAWN
+    app.close()
