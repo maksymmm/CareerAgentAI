@@ -14,6 +14,9 @@ from career_agent_ai.application.external_actions.external_action_repository imp
     OperationConflictError,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_candidate_application_revision import (
+    install_candidate_application_collection_revision_triggers,
+)
 
 
 class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository):
@@ -235,6 +238,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             """CREATE INDEX IF NOT EXISTS idx_external_actions_type_status
                ON external_action_operations(action_type, status)"""
         )
+        install_candidate_application_collection_revision_triggers(connection)
         connection.commit()
 
     @staticmethod

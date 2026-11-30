@@ -480,6 +480,9 @@ def test_concurrent_duplicate_candidate_approvals_create_one_provider_effect(tmp
 
     statuses = sorted(result[0] for result in results)
     assert statuses == ["200 OK", "409 Conflict"]
+    assert [
+        result[2] for result in results if result[0] == "409 Conflict"
+    ] == [{"error": "approval_conflict"}]
     attempts, effects, operation, application = _inspect(path, operation_id)
     assert attempts == (SandboxApplicationWithdrawalOutcome.SUCCESS,)
     assert len(effects) == 1 and effects[0].replays == 0

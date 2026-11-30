@@ -16,6 +16,9 @@ from career_agent_ai.application.jobs.job_application_repository import (
 )
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_candidate_application_revision import (
+    install_candidate_application_collection_revision_triggers,
+)
 
 
 class SQLiteJobApplicationRepository(JobApplicationRepository):
@@ -569,6 +572,7 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
             """CREATE UNIQUE INDEX IF NOT EXISTS idx_application_timeline_sequence
                ON application_timeline(application_id, sequence)"""
         )
+        install_candidate_application_collection_revision_triggers(connection)
         connection.commit()
 
     @classmethod

@@ -28,6 +28,10 @@ from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.jobs.job_application_repository import ApplicationConflictError
+from career_agent_ai.application.storage.sqlite_candidate_withdrawal_recovery import (
+    CandidateWithdrawalRecoveryCursorInvalidError,
+    CandidateWithdrawalRecoveryCursorStaleError,
+)
 
 
 _STRICT_START_TEXT_PATTERN = (
@@ -284,7 +288,8 @@ class CandidateApprovalWSGIApp:
                     after = values.get("after")
                     if after is not None:
                         if is_applications or is_withdrawal_recoveries:
-                            if not after or len(after) > 200 or after != after.strip():
+                            maximum_cursor_length = 256 if is_withdrawal_recoveries else 200
+                            if not after or len(after) > maximum_cursor_length or after != after.strip():
                                 raise ValueError("invalid cursor")
                             after.encode("utf-8", errors="strict")
                         elif is_schedule_list:
@@ -515,6 +520,14 @@ class CandidateApprovalWSGIApp:
             )
         except (KeyError, PermissionError):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
+        except CandidateWithdrawalRecoveryCursorInvalidError:
+            return self._respond(
+                start_response, "400 Bad Request", {"error": "invalid_request"}
+            )
+        except CandidateWithdrawalRecoveryCursorStaleError:
+            return self._respond(
+                start_response, "409 Conflict", {"error": "recovery_cursor_stale"}
+            )
         except (ApplicationConflictError, CandidateApprovalConflictError, CareerLoopConflictError):
             return self._respond(
                 start_response,
@@ -1093,7 +1106,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "security": [{"bearerAuth": []}],
                     "parameters": [
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
-                        {"name": "after", "in": "query", "description": "Exclusive application-ID scan cursor; on sparse pages it may advance beyond the last visible item", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                        {"name": "after", "in": "query", "description": "Opaque owner-bound collection-revision cursor; reload the first page after a recovery_cursor_stale response", "schema": {"type": "string", "minLength": 1, "maxLength": 256}},
                     ],
                     "responses": {
                         "200": {
@@ -1105,7 +1118,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                 "required": ["schema_version", "items", "next_after"],
                                 "properties": {
                                     "schema_version": {"const": 1},
-                                    "next_after": {"type": ["string", "null"]},
+                                    "next_after": {"type": ["string", "null"], "maxLength": 256},
                                     "items": {
                                         "type": "array",
                                         "maxItems": 100,
@@ -1125,6 +1138,10 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                     },
                                 },
                             }),
+                        },
+                        "409": {
+                            "description": "The owner-scoped recovery collection changed between pages; reload the first page.",
+                            "content": content(error_schema),
                         },
                         **common_responses,
                         "405": {

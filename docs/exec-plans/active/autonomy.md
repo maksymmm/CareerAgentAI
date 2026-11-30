@@ -1728,3 +1728,36 @@ ORDER BY B-tree, one candidate query, and the 250-row sparse-page cursor boundar
 Next: prove keyset pagination remains monotonic when eligible applications change
 state between page requests, without skipping a still-eligible row or repeating an
 already returned application.
+
+
+## Consistent employer-withdrawal recovery pagination
+
+Recovery cursors now bind the authenticated owner, the last scanned application ID
+and a per-owner collection revision. SQLite triggers advance that revision in the
+same transaction as changes to owned applications, submission links, and submit/
+withdraw external-action records. A later page rejects a stale revision with a
+sanitized 409 instead of silently skipping a newly eligible older application or
+mixing pages from different collection states. Other owners' mutations do not
+invalidate the current candidate's cursor. The dashboard discards a stale cursor
+and requires a first-page reload; it never retries a provider action. Valid
+foreign-owner mutations remain isolated; malformed or unbound submit/withdraw rows
+conservatively invalidate all existing owner cursors because their owner cannot be
+proven. Regression
+coverage includes an older saved application becoming eligible after page one,
+withdrawal-operation status changes, foreign-owner isolation, HTTP 409 behavior,
+and Chromium recovery-inbox reload.
+Next: extend this snapshot-cursor contract to other candidate collections only
+where their mutation semantics require it.
+
+
+## Concurrent candidate schema initialization
+
+The per-owner recovery-revision trigger installer now acquires SQLite's writer
+reservation before reading the schema catalog or backfilling owner revisions.
+This prevents concurrent request-local repository constructors from holding
+competing read locks and then deadlocking while upgrading to trigger-installation
+writes. A SQL-trace regression requires `BEGIN IMMEDIATE` before the catalog
+read; the existing duplicate candidate-withdrawal HTTP race also asserts one
+successful approval, one sanitized conflict, and exactly one provider effect.
+Next: exact-head CI and independent code/security review for the revision-bound
+recovery cursor change.

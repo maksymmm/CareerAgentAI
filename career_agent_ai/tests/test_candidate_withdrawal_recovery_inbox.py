@@ -17,6 +17,7 @@ from career_agent_ai.application.jobs.candidate_employer_withdrawal_identity imp
 )
 from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.storage.sqlite_candidate_withdrawal_recovery import (
+    CandidateWithdrawalRecoveryCursorStaleError,
     SQLiteCandidateWithdrawalRecoveryProjection,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
@@ -158,6 +159,34 @@ def _request(app, *, path="/v1/candidate/withdrawal-recoveries", method="GET",
 def _projection(path):
     return SQLiteCandidateWithdrawalRecoveryProjection(str(path))
 
+ 
+def test_revision_trigger_installer_reserves_writer_before_catalog_read(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "revision-schema-lock.sqlite"))
+    statements = []
+    database.connection.set_trace_callback(statements.append)
+    try:
+        SQLiteJobApplicationRepository(database)
+        normalized = [statement.strip().upper() for statement in statements]
+        catalog_reads = [
+            index for index, statement in enumerate(normalized)
+            if "SELECT NAME FROM SQLITE_MASTER" in statement
+        ]
+        writer_reservations = [
+            index for index, statement in enumerate(normalized)
+            if statement == "BEGIN IMMEDIATE"
+        ]
+        assert catalog_reads
+        assert writer_reservations
+        assert writer_reservations[0] < catalog_reads[0]
+    finally:
+        database.close()
+
+
+def _cursor_application_id(cursor):
+    parts = cursor.split(".", 3)
+    assert len(parts) == 4 and parts[0] == "v1"
+    return parts[3]
+
 
 def test_recovery_projection_is_owner_first_read_only_and_validates_private_intent(tmp_path):
     path = tmp_path / "withdrawal-recoveries.sqlite"
@@ -243,7 +272,7 @@ def test_recovery_projection_uses_bounded_owner_status_keyset_and_sparse_cursor(
 
     first = _projection(path).list_page(user_id="candidate-1", limit=25)
     assert first["items"] == []
-    assert first["next_after"] == (
+    assert _cursor_application_id(first["next_after"]) == (
         f"application-{SQLiteCandidateWithdrawalRecoveryProjection.SCAN_LIMIT - 1:03d}"
     )
     second = _projection(path).list_page(
@@ -276,7 +305,7 @@ def test_recovery_projection_paginates_pending_operations_in_application_order(t
     assert [item["application_id"] for item in first["items"]] == [
         f"application-{index:02d}" for index in range(5)
     ]
-    assert first["next_after"] == "application-04"
+    assert _cursor_application_id(first["next_after"]) == "application-04"
     assert [item["application_id"] for item in second["items"]] == [
         f"application-{index:02d}" for index in range(5, 10)
     ]
@@ -296,7 +325,7 @@ def test_recovery_projection_rejects_invalid_limits(tmp_path, limit):
 
 
 @pytest.mark.parametrize(
-    "cursor", ["", " padded", "padded ", "\x01", "\ud800", "x" * 201]
+    "cursor", ["", " padded", "padded ", "\x01", "\ud800", "x" * 201, "application-04"]
 )
 def test_recovery_projection_rejects_noncanonical_cursors(tmp_path, cursor):
     path = tmp_path / "invalid-cursor.sqlite"
@@ -405,7 +434,7 @@ def test_recovery_projection_uses_one_global_250_row_scan_across_statuses(tmp_pa
     assert len(candidate_queries) == 1
     assert "LIMIT 251" in candidate_queries[0]
     assert page["items"] == []
-    assert page["next_after"] == eligible_ids[
+    assert _cursor_application_id(page["next_after"]) == eligible_ids[
         SQLiteCandidateWithdrawalRecoveryProjection.SCAN_LIMIT - 1
     ]
 
@@ -443,14 +472,23 @@ def test_candidate_withdrawal_recovery_http_is_read_only_authenticated_and_docum
         method_status, method_headers, _ = _request(runtime, method="POST")
         assert method_status == "405 Method Not Allowed"
         assert method_headers["Allow"] == "GET"
-        for query in ("limit=0", "limit=101", "limit=1&limit=2", "owner=foreign", "after="):
+        for query in ("limit=0", "limit=101", "limit=1&limit=2", "owner=foreign", "after=", "after=application-04"):
             assert _request(runtime, query=query)[0] == "400 Bad Request"
 
         operation = candidate_approval_openapi_document()["paths"][
             "/v1/candidate/withdrawal-recoveries"
         ]["get"]
         assert operation["security"] == [{"bearerAuth": []}]
+        after_schema = next(
+            parameter["schema"] for parameter in operation["parameters"]
+            if parameter["name"] == "after"
+        )
+        assert after_schema["maxLength"] == 256
         schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert schema["properties"]["next_after"]["maxLength"] == 256
+        assert operation["responses"]["409"]["description"].startswith(
+            "The owner-scoped recovery collection changed"
+        )
         assert schema["additionalProperties"] is False
         assert set(schema["properties"]["items"]["items"]["required"]) == set(body["items"][0])
     finally:
@@ -473,3 +511,141 @@ def test_recovery_projection_rejects_withdrawal_rebound_to_another_submission(tm
 
     with pytest.raises(ValueError, match="Persisted candidate withdrawal submission binding"):
         _projection(path).list_page(user_id="candidate-1")
+
+
+def _make_withdrawal_intent(database, operations, application_id, owner="candidate-1"):
+    submission_id = "submission:" + application_id
+    provider_submission_id = "provider-submission:" + application_id
+    operations.create(ExternalActionOperation(
+        operation_id=submission_id,
+        action_type="application.submit",
+        payload={"application_id": application_id},
+    ))
+    operations.transition(
+        submission_id, ExternalActionStatus.PREPARED, ExternalActionStatus.IN_PROGRESS
+    )
+    operations.transition(
+        submission_id, ExternalActionStatus.IN_PROGRESS, ExternalActionStatus.SUCCEEDED,
+        result={"provider_submission_id": provider_submission_id},
+    )
+    database.connection.execute(
+        "INSERT INTO application_external_actions (application_id, operation_id) VALUES (?, ?)",
+        (application_id, submission_id),
+    )
+    _seed_operation(operations, owner, application_id, "in_progress")
+
+
+def test_recovery_cursor_fails_closed_when_older_ineligible_application_becomes_visible(tmp_path):
+    path = tmp_path / "recovery-cursor-stale-older-row.sqlite"
+    database, operations = _seed_schema(path)
+    _seed_application(database, "application-00", status="saved")
+    for application_id in ("application-01", "application-02"):
+        _seed_application(database, application_id, submission_operations=operations)
+        _seed_operation(operations, "candidate-1", application_id, "in_progress")
+    database.close()
+
+    projection = _projection(path)
+    first = projection.list_page(user_id="candidate-1", limit=1)
+    assert [item["application_id"] for item in first["items"]] == ["application-01"]
+    assert _cursor_application_id(first["next_after"]) == "application-01"
+
+    database, operations = _seed_schema(path)
+    try:
+        database.connection.execute(
+            "UPDATE job_applications SET status = 'applied', version = version + 1, updated_at = ? WHERE application_id = ?",
+            (_TIMESTAMP, "application-00"),
+        )
+        _make_withdrawal_intent(database, operations, "application-00")
+        database.connection.commit()
+    finally:
+        database.close()
+
+    with pytest.raises(CandidateWithdrawalRecoveryCursorStaleError):
+        projection.list_page(user_id="candidate-1", limit=1, after=first["next_after"])
+    refreshed = projection.list_page(user_id="candidate-1", limit=1)
+    assert [item["application_id"] for item in refreshed["items"]] == ["application-00"]
+
+
+def test_recovery_cursor_is_not_invalidated_by_another_candidate_mutation(tmp_path):
+    path = tmp_path / "recovery-cursor-foreign-owner.sqlite"
+    database, operations = _seed_schema(path)
+    for application_id in ("application-01", "application-02"):
+        _seed_application(database, application_id, submission_operations=operations)
+        _seed_operation(operations, "candidate-1", application_id, "in_progress")
+    _seed_application(database, "foreign-application", owner="candidate-2", status="saved")
+    database.close()
+
+    projection = _projection(path)
+    first = projection.list_page(user_id="candidate-1", limit=1)
+    database = SQLiteDatabase(str(path))
+    try:
+        database.connection.execute(
+            "UPDATE job_applications SET status = 'applied', version = version + 1, updated_at = ? WHERE application_id = ?",
+            (_TIMESTAMP, "foreign-application"),
+        )
+        database.connection.commit()
+    finally:
+        database.close()
+    second = projection.list_page(user_id="candidate-1", limit=1, after=first["next_after"])
+    assert [item["application_id"] for item in second["items"]] == ["application-02"]
+
+
+def test_recovery_cursor_invalidates_when_withdrawal_operation_changes_between_pages(tmp_path):
+    path = tmp_path / "recovery-cursor-operation-change.sqlite"
+    database, operations = _seed_schema(path)
+    operation_ids = []
+    for application_id in ("application-01", "application-02"):
+        _seed_application(database, application_id, submission_operations=operations)
+        operation_ids.append(_seed_operation(operations, "candidate-1", application_id, "in_progress"))
+    database.close()
+
+    projection = _projection(path)
+    first = projection.list_page(user_id="candidate-1", limit=1)
+    database = SQLiteDatabase(str(path))
+    try:
+        operations = SQLiteExternalActionOperationRepository(database)
+        operations.transition(
+            operation_ids[1], ExternalActionStatus.IN_PROGRESS,
+            ExternalActionStatus.RECONCILIATION_REQUIRED,
+            error="synthetic provider outcome became ambiguous",
+        )
+    finally:
+        database.close()
+    with pytest.raises(CandidateWithdrawalRecoveryCursorStaleError):
+        projection.list_page(user_id="candidate-1", limit=1, after=first["next_after"])
+
+
+def test_recovery_cursor_stale_http_response_requires_first_page_reload(tmp_path):
+    path = tmp_path / "recovery-cursor-stale-http.sqlite"
+    database, operations = _seed_schema(path)
+    _seed_application(database, "application-00", status="saved")
+    for application_id in ("application-01", "application-02"):
+        _seed_application(database, application_id, submission_operations=operations)
+        _seed_operation(operations, "candidate-1", application_id, "in_progress")
+    database.close()
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "valid" else None,
+    )
+    try:
+        status, _, first = _request(runtime, query="limit=1")
+        assert status == "200 OK" and first["next_after"] is not None
+        database, operations = _seed_schema(path)
+        try:
+            database.connection.execute(
+                "UPDATE job_applications SET status = 'applied', version = version + 1, updated_at = ? WHERE application_id = ?",
+                (_TIMESTAMP, "application-00"),
+            )
+            _make_withdrawal_intent(database, operations, "application-00")
+            database.connection.commit()
+        finally:
+            database.close()
+        status, _, body = _request(runtime, query="limit=1&after=" + first["next_after"])
+        assert status == "409 Conflict"
+        assert body == {"error": "recovery_cursor_stale"}
+        refreshed_status, _, refreshed = _request(runtime, query="limit=1")
+        assert refreshed_status == "200 OK"
+        assert refreshed["items"][0]["application_id"] == "application-00"
+    finally:
+        runtime.close()
