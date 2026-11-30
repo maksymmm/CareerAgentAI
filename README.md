@@ -1041,3 +1041,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate HTTP handling of UNKNOWN message evidence
+
+The authenticated message-reconciliation endpoint treats inconclusive provider evidence
+as a sanitized conflict for both candidate claims (delivered=true and delivered=false).
+The pending action, durable state version, message direction and provider ledger remain
+unchanged; no delivery retry is triggered. After a fresh owner-scoped status read and
+authoritative evidence, the same pending action can be resolved without a second effect.
+The regression exercises the production candidate WSGI composition with a temporary
+SQLite database and a no-network sandbox provider only.
