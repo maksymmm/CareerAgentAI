@@ -927,6 +927,10 @@ python -m pytest
 
 CI also runs pytest with coverage enforcement at the project's 90% minimum.
 
+## Provider Evidence Consistency
+
+The sandbox application provider's evidence lookup is exercised against an uncommitted effect held by a separate OS process. A writer pauses after inserting the ledger row but before commit; a second process enters `verify_submission()` and must remain blocked on `BEGIN IMMEDIATE` until the writer commits. The verifier then returns exact `PRESENT` evidence for the job, application, provider submission, artifact digest and candidate snapshot. It cannot report `ABSENT_CONFIRMED` while the effect is in-flight. This proves local file-backed SQLite serialization only, not network-provider consistency or multi-host distributed locking.
+
 ---
 
 # Current Project Status
@@ -1041,13 +1045,3 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
-
-
-The sandbox application provider's evidence lookup is now exercised against an
-uncommitted effect held by a separate OS process. A writer pauses after inserting the
-ledger row but before commit; a second process enters `verify_submission()` and must
-remain blocked on `BEGIN IMMEDIATE` until the writer commits. The verifier then returns
-exact `PRESENT` evidence for the job, application, provider submission, artifact digest
-and candidate snapshot. It cannot report `ABSENT_CONFIRMED` while the effect is
-in-flight. This proves local file-backed SQLite serialization only, not network-provider
-consistency or multi-host distributed locking.
