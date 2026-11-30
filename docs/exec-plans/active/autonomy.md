@@ -1649,7 +1649,11 @@ owner/event/source-version pending intent, reconciles independent PRESENT eviden
 with explicit candidate attestation, and returns the durable winner for an exact
 retry. The acceptance requires one provider attempt, one decline effect, zero
 replays, one succeeded operation, and the exact version-plus-one declined event.
-Both WSGI instances run in one process with independent request-local SQLite
-connections; no separate-process or power-loss claim is made. ADR 0073 records the
-boundary. Next: extend the same candidate decline flow with a fresh-browser restart
-acceptance that proves stale attestation is discarded before evidence reconciliation.
+A companion acceptance now runs the two candidate WSGI instances in separate spawned
+Python processes, each with independent provider objects and SQLite connections. The
+second process must observe the first process's durable IN_PROGRESS claim before the
+provider is released; after TIMEOUT_AFTER_EFFECT it restores pending state, reconciles
+PRESENT evidence, and replays the exact approval without a second provider call. ADR
+0073 and ADR 0101 record the same-process and separate-process boundaries. This proves
+process isolation for the tested timeout path, not host/power-loss durability. Next:
+exercise terminal-ledger-write failure and pointerless recovery across a fresh process.

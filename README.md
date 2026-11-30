@@ -1065,5 +1065,7 @@ provider plan. After one committed sandbox decline returns an ambiguous timeout,
 the second instance restores the owner-scoped pending intent, reconciles independent
 provider evidence with explicit candidate attestation, and returns the same durable
 winner for an exact approval retry. The regression requires one attempt, one effect,
-zero replays, and the exact version-plus-one declined event. It does not claim
-separate-process or power-loss durability.
+zero replays, and the exact version-plus-one declined event. A companion ADR 0101
+acceptance runs the two WSGI instances in separate spawned Python processes and proves
+the same timeout/reconciliation path with independent provider objects; it does not
+claim host or power-loss durability.
