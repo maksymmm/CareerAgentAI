@@ -331,10 +331,31 @@ class CandidateEmployerApplicationWithdrawalService:
     def _require_confirmed_evidence(
         self, operation_id: str, application_id: str, provider_submission_id: str
     ) -> None:
-        present, _ = self._evidence(operation_id, application_id, provider_submission_id)
-        if not present:
+        operation = self._operations.get(operation_id)
+        expected_payload = {
+            "application_id": application_id,
+            "provider_submission_id": provider_submission_id,
+        }
+        if (
+            operation is None
+            or operation.action_type != "application.withdraw"
+            or operation.status is not ExternalActionStatus.SUCCEEDED
+            or dict(operation.payload) != expected_payload
+            or not isinstance(operation.result, Mapping)
+        ):
+            raise ApplicationConflictError(
+                "The durable withdrawal operation does not match the approved intent."
+            )
+        present, evidence = self._evidence(
+            operation_id, application_id, provider_submission_id
+        )
+        if not present or evidence is None:
             raise ApplicationConflictError(
                 "The durable withdrawal operation has no matching provider effect."
+            )
+        if dict(operation.result) != evidence:
+            raise ApplicationConflictError(
+                "The durable withdrawal result does not match provider evidence."
             )
 
     @staticmethod
