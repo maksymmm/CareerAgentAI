@@ -38,7 +38,10 @@ def _seed_schema(path):
     return database, operations
 
 
-def _seed_application(database, application_id, owner="candidate-1", status="applied"):
+def _seed_application(
+    database, application_id, owner="candidate-1", status="applied", *,
+    submission_operations=None,
+):
     database.connection.execute(
         """
         INSERT INTO job_applications (
@@ -52,6 +55,28 @@ def _seed_application(database, application_id, owner="candidate-1", status="app
         ),
     )
     database.connection.commit()
+    if submission_operations is not None:
+        submission_operation_id = "submission:" + application_id
+        provider_submission_id = "provider-submission:" + application_id
+        submission_operations.create(ExternalActionOperation(
+            operation_id=submission_operation_id,
+            action_type="application.submit",
+            payload={"application_id": application_id},
+        ))
+        submission_operations.transition(
+            submission_operation_id, ExternalActionStatus.PREPARED,
+            ExternalActionStatus.IN_PROGRESS,
+        )
+        submission_operations.transition(
+            submission_operation_id, ExternalActionStatus.IN_PROGRESS,
+            ExternalActionStatus.SUCCEEDED,
+            result={"provider_submission_id": provider_submission_id},
+        )
+        database.connection.execute(
+            "INSERT INTO application_external_actions (application_id, operation_id) VALUES (?, ?)",
+            (application_id, submission_operation_id),
+        )
+        database.connection.commit()
 
 
 def _seed_operation(operations, owner, application_id, status="in_progress", *,
@@ -137,7 +162,7 @@ def _projection(path):
 def test_recovery_projection_is_owner_first_read_only_and_validates_private_intent(tmp_path):
     path = tmp_path / "withdrawal-recoveries.sqlite"
     database, operations = _seed_schema(path)
-    _seed_application(database, "owned-app")
+    _seed_application(database, "owned-app", submission_operations=operations)
     _seed_operation(operations, "candidate-1", "owned-app", "reconciliation_required")
     _seed_application(database, "foreign-app", owner="candidate-2")
     foreign_id = candidate_employer_withdrawal_operation_id("candidate-2", "foreign-app")
@@ -172,7 +197,7 @@ def test_recovery_projection_is_owner_first_read_only_and_validates_private_inte
 def test_recovery_projection_surfaces_all_retry_or_reconciliation_states(tmp_path, status):
     path = tmp_path / (status + ".sqlite")
     database, operations = _seed_schema(path)
-    _seed_application(database, "application-1")
+    _seed_application(database, "application-1", submission_operations=operations)
     _seed_operation(operations, "candidate-1", "application-1", status)
     database.close()
 
@@ -187,7 +212,10 @@ def test_recovery_projection_uses_bounded_owner_status_keyset_and_sparse_cursor(
     database, operations = _seed_schema(path)
     for index in range(SQLiteCandidateWithdrawalRecoveryProjection.SCAN_LIMIT + 1):
         application_id = f"application-{index:03d}"
-        _seed_application(database, application_id)
+        _seed_application(
+            database, application_id,
+            submission_operations=operations if index == SQLiteCandidateWithdrawalRecoveryProjection.SCAN_LIMIT else None,
+        )
     _seed_operation(
         operations, "candidate-1",
         f"application-{SQLiteCandidateWithdrawalRecoveryProjection.SCAN_LIMIT:03d}",
@@ -215,7 +243,7 @@ def test_recovery_projection_paginates_pending_operations_in_application_order(t
     statuses = ["prepared", "in_progress", "failed", "reconciliation_required", "succeeded"]
     for index in range(12):
         application_id = f"application-{index:02d}"
-        _seed_application(database, application_id)
+        _seed_application(database, application_id, submission_operations=operations)
         _seed_operation(operations, "candidate-1", application_id, statuses[index % len(statuses)])
     database.close()
 
@@ -263,7 +291,7 @@ def test_recovery_projection_rejects_noncanonical_cursors(tmp_path, cursor):
 def test_recovery_projection_fails_closed_for_malformed_owned_operation(tmp_path):
     path = tmp_path / "malformed-owned.sqlite"
     database, _ = _seed_schema(path)
-    _seed_application(database, "owned-app")
+    _seed_application(database, "owned-app", submission_operations=operations)
     operation_id = candidate_employer_withdrawal_operation_id("candidate-1", "owned-app")
     _insert_raw_operation(database, operation_id, "{malformed owned payload")
     database.close()
@@ -275,7 +303,7 @@ def test_recovery_projection_fails_closed_for_malformed_owned_operation(tmp_path
 def test_recovery_projection_rejects_mismatched_success_result(tmp_path):
     path = tmp_path / "mismatched-result.sqlite"
     database, operations = _seed_schema(path)
-    _seed_application(database, "owned-app")
+    _seed_application(database, "owned-app", submission_operations=operations)
     _seed_operation(
         operations, "candidate-1", "owned-app", "succeeded",
         result_override={
@@ -312,7 +340,7 @@ def test_recovery_query_uses_owner_status_application_keyset_index(tmp_path):
 def test_candidate_withdrawal_recovery_http_is_read_only_authenticated_and_documented(tmp_path):
     path = tmp_path / "recovery-http.sqlite"
     database, operations = _seed_schema(path)
-    _seed_application(database, "owned-app")
+    _seed_application(database, "owned-app", submission_operations=operations)
     _seed_operation(operations, "candidate-1", "owned-app", "succeeded")
     database.close()
     provider_calls = []
@@ -354,3 +382,21 @@ def test_candidate_withdrawal_recovery_http_is_read_only_authenticated_and_docum
         assert set(schema["properties"]["items"]["items"]["required"]) == set(body["items"][0])
     finally:
         runtime.close()
+
+
+
+def test_recovery_projection_rejects_withdrawal_rebound_to_another_submission(tmp_path):
+    path = tmp_path / "rebound-submission.sqlite"
+    database, operations = _seed_schema(path)
+    _seed_application(database, "owned-app", submission_operations=operations)
+    _seed_operation(
+        operations, "candidate-1", "owned-app", "in_progress",
+        payload_override={
+            "application_id": "owned-app",
+            "provider_submission_id": "different-provider-submission",
+        },
+    )
+    database.close()
+
+    with pytest.raises(ValueError, match="Persisted candidate withdrawal submission binding"):
+        _projection(path).list_page(user_id="candidate-1")
