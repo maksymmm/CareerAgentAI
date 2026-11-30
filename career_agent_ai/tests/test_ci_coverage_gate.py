@@ -16,6 +16,7 @@ def test_ci_runs_independent_coverage_cli_after_pytest_even_on_failure():
     assert workflow.count(pytest_step) == 1
     assert workflow.count(coverage_step) == 1
     assert workflow.index(coverage_step) > workflow.index(pytest_step)
-    assert "python -m pytest --cov=career_agent_ai" in workflow
+    assert "python -m pytest \\" in workflow
+    assert "--cov=career_agent_ai" in workflow
     assert "--cov-fail-under=90" in workflow
     assert "python -m coverage report --precision=2 --fail-under=90" in workflow
