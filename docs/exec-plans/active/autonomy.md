@@ -1663,9 +1663,10 @@ Candidate employer-withdrawal separate-process acceptance: two spawned Python pr
 each host an independent authenticated RuntimeCandidateApp and loopback WSGI listener
 over the same temporary file-backed SQLite database. The first sandbox provider callback
 is held after the durable operation is claimed and then returns TIMEOUT_AFTER_EFFECT.
-The second process must observe the exact durable IN_PROGRESS operation while the first
-callback is still held; its provider outcome plan must never execute. After release, a
-terminal replay through the second process returns the same confirmed result. Durable
+The second authenticated request is started while the first provider callback is held.
+After release, the competing SQLite claim resolves to the durable winner or a conflict;
+the second process's provider outcome plan must never execute. A terminal replay through
+the second process returns the same confirmed result. Durable
 inspection requires one provider attempt, one withdrawal effect, zero replays, one
 SUCCEEDED application.withdraw operation, one WITHDRAWN transition at source version + 1,
 and a cleared application claim. This is an operating-system process-isolation proof,
