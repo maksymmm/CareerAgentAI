@@ -1590,3 +1590,17 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate interview process-crash recovery: a spawned OS process terminates with
+`os._exit` immediately after the SQLite sandbox calendar provider commits an accepted
+event, before the external-action terminal write or loop snapshot update. After the
+abandoned execution lease expires, a fresh candidate runtime resumes through the
+published HTTP `/continue` route. The durable `in_progress` operation becomes
+`reconciliation_required` without another provider attempt; a contradictory no-effect
+claim is rejected, and matching `PRESENT` evidence completes the same operation. The
+regression asserts one provider attempt, one durable effect, zero replays, an accepted
+event with its claim cleared, and a completed run with its lease released. This covers
+the local file-backed SQLite sandbox only, not multi-host locking or remote provider
+consistency. Exact-head full CI and independent review are required before merge.
+Next: add bounded operator-facing visibility for expired candidate execution leases and
+reconciliation-required provider operations without exposing private candidate/provider IDs.
