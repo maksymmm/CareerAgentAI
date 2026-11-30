@@ -476,6 +476,13 @@ class SQLiteSchedulingRepository:
                WHERE active_action_operation_id IS NOT NULL"""
         )
         connection.execute(
+            """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_pointerless_accept
+               ON scheduling_events(candidate_id, event_id, version)
+               WHERE active_action_operation_id IS NULL
+                 AND status = 'accepted'
+                 AND version > 1"""
+        )
+        connection.execute(
             """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_status
                ON scheduling_events(candidate_id, status)"""
         )

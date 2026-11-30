@@ -613,6 +613,429 @@ def _seed_timeout_simple_action(
     return operation_id
 
 
+def _seed_pointerless_accept(
+    path, *, owner: str = "candidate-1", event_id: str = "event-pointerless-accept"
+):
+    """Commit one sandbox accept effect while its terminal operation write fails."""
+    database = SQLiteDatabase(str(path))
+    scheduling = SQLiteSchedulingRepository(database)
+    operations = SQLiteExternalActionOperationRepository(database)
+    provider = SQLiteSandboxCalendarProvider(database)
+    service = SchedulingService(
+        scheduling,
+        provider,
+        ExternalActionService(
+            operations,
+            SchedulingService.action_adapter(provider, scheduling),
+        ),
+        require_provider_evidence=True,
+    )
+    event = ScheduleEvent(
+        event_id=event_id,
+        candidate_id=owner,
+        employer_name="Sandbox Logistics",
+        event_type=ScheduleEventType.INTERVIEW,
+        location="Karlsruhe",
+        start_at=_NOW + timedelta(days=2),
+        end_at=_NOW + timedelta(days=2, hours=1),
+        timezone_name="Europe/Berlin",
+        status=ScheduleStatus.PROPOSED,
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+    scheduling.create(event)
+    operation_id = f"sandbox-accept-{event_id}"
+    database.connection.execute(
+        """
+        CREATE TRIGGER fail_pointerless_accept_success
+        BEFORE UPDATE OF status ON external_action_operations
+        WHEN NEW.action_type = 'calendar.accept'
+          AND NEW.status = 'succeeded'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated terminal success write failure');
+        END
+        """
+    )
+    database.connection.commit()
+
+    assert service.accept(operation_id, event_id, human_approved=True) is None
+    operation = operations.get(operation_id)
+    accepted = scheduling.get(event_id)
+    assert operation is not None
+    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert accepted is not None
+    assert accepted.status == ScheduleStatus.ACCEPTED
+    assert accepted.version == 2
+    assert accepted.provider_event_id is not None
+    assert scheduling.get_active_action_operation_id(event_id, owner) is None
+    assert provider.effect_count(operation_id) == 1
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    assert attempts == 1
+
+    database.connection.execute("DROP TRIGGER fail_pointerless_accept_success")
+    database.connection.commit()
+    database.close()
+    return operation_id
+
+
+def _seed_pointerless_accept(
+    path, *, owner: str = "candidate-1", event_id: str = "event-pointerless-accept"
+):
+    """Commit one sandbox accept effect while its terminal operation write fails."""
+    database = SQLiteDatabase(str(path))
+    scheduling = SQLiteSchedulingRepository(database)
+    operations = SQLiteExternalActionOperationRepository(database)
+    provider = SQLiteSandboxCalendarProvider(database)
+    service = SchedulingService(
+        scheduling,
+        provider,
+        ExternalActionService(
+            operations,
+            SchedulingService.action_adapter(provider, scheduling),
+        ),
+        require_provider_evidence=True,
+    )
+    event = ScheduleEvent(
+        event_id=event_id,
+        candidate_id=owner,
+        employer_name="Sandbox Logistics",
+        event_type=ScheduleEventType.INTERVIEW,
+        location="Karlsruhe",
+        start_at=_NOW + timedelta(days=2),
+        end_at=_NOW + timedelta(days=2, hours=1),
+        timezone_name="Europe/Berlin",
+        status=ScheduleStatus.PROPOSED,
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+    scheduling.create(event)
+    operation_id = f"sandbox-accept-{event_id}"
+    database.connection.execute(
+        """
+        CREATE TRIGGER fail_pointerless_accept_success
+        BEFORE UPDATE OF status ON external_action_operations
+        WHEN NEW.action_type = 'calendar.accept'
+          AND NEW.status = 'succeeded'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated terminal success write failure');
+        END
+        """
+    )
+    database.connection.commit()
+
+    assert service.accept(operation_id, event_id, human_approved=True) is None
+    operation = operations.get(operation_id)
+    accepted = scheduling.get(event_id)
+    assert operation is not None
+    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert accepted is not None
+    assert accepted.status == ScheduleStatus.ACCEPTED
+    assert accepted.version == 2
+    assert accepted.provider_event_id is not None
+    assert scheduling.get_active_action_operation_id(event_id, owner) is None
+    assert provider.effect_count(operation_id) == 1
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    assert attempts == 1
+
+    database.connection.execute("DROP TRIGGER fail_pointerless_accept_success")
+    database.connection.commit()
+    database.close()
+    return operation_id
+
+
+def test_pointerless_accept_recovery_is_owner_bound_and_does_not_replay(tmp_path):
+    path = tmp_path / "pointerless-accept-recovery.sqlite"
+    operation_id = _seed_pointerless_accept(path)
+    baseline = path.read_bytes()
+
+    page = SQLiteCandidateScheduleActions(str(path)).list_page(user_id="candidate-1")
+    assert len(page["items"]) == 1
+    item = page["items"][0]
+    assert item["action_kind"] == "accept"
+    assert item["operation_status"] == "reconciliation_required"
+    assert item["source_state_version"] == 1
+    assert item["event"]["state_version"] == 1
+    assert item["event"]["status"] == "proposed"
+    assert item["target"] == {
+        "start_at": item["event"]["start_at"],
+        "end_at": item["event"]["end_at"],
+        "timezone_name": item["event"]["timezone_name"],
+    }
+    serialized = json.dumps(page)
+    assert "operation_id" not in serialized
+    assert "sandbox-accept-" not in serialized
+    assert "provider_event_id" not in serialized
+    assert path.read_bytes() == baseline
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    try:
+        assert runtime.list_schedule_actions(user_id="another-candidate")["items"] == []
+        with pytest.raises(KeyError):
+            runtime.resolve_schedule_action_reconciliation(
+                item["event"]["event_id"],
+                user_id="another-candidate",
+                action_kind="accept",
+                source_state_version=item["source_state_version"],
+                action_fingerprint=item["action_fingerprint"],
+            )
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                item["event"]["event_id"],
+                user_id="candidate-1",
+                action_kind="accept",
+                source_state_version=item["source_state_version"] + 1,
+                action_fingerprint=item["action_fingerprint"],
+            )
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                item["event"]["event_id"],
+                user_id="candidate-1",
+                action_kind="accept",
+                source_state_version=item["source_state_version"],
+                action_fingerprint="0" * 64,
+            )
+        result = runtime.resolve_schedule_action_reconciliation(
+            item["event"]["event_id"],
+            user_id="candidate-1",
+            action_kind="accept",
+            source_state_version=item["source_state_version"],
+            action_fingerprint=item["action_fingerprint"],
+        )
+        assert result["schema_version"] == 1
+        assert result["action_kind"] == "accept"
+        assert result["operation_status"] == "succeeded"
+        assert result["event"]["status"] == "accepted"
+        assert result["event"]["state_version"] == 2
+        assert "operation_id" not in result
+        assert runtime.list_schedule_actions(user_id="candidate-1")["items"] == []
+    finally:
+        runtime.close()
+
+    database = SQLiteDatabase(str(path))
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    event = SQLiteSchedulingRepository(database).get(item["event"]["event_id"])
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    effect = database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    active = database.connection.execute(
+        "SELECT active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+        (item["event"]["event_id"],),
+    ).fetchone()[0]
+    assert operation.status == ExternalActionStatus.SUCCEEDED
+    assert event.status == ScheduleStatus.ACCEPTED
+    assert event.version == 2
+    assert attempts == 1
+    assert effect == (0,)
+    assert active is None
+    database.close()
+
+
+def test_pointerless_accept_discovery_fails_closed_for_duplicate_operations(tmp_path):
+    path = tmp_path / "pointerless-accept-duplicate.sqlite"
+    operation_id = _seed_pointerless_accept(path)
+    database = SQLiteDatabase(str(path))
+    operations = SQLiteExternalActionOperationRepository(database)
+    original = operations.get(operation_id)
+    assert original is not None
+    duplicate_id = "sandbox-accept-duplicate-event"
+    operations.create(
+        ExternalActionOperation(
+            operation_id=duplicate_id,
+            action_type="calendar.accept",
+            payload=original.payload,
+        )
+    )
+    operations.transition(
+        duplicate_id,
+        ExternalActionStatus.PREPARED,
+        ExternalActionStatus.IN_PROGRESS,
+    )
+    operations.transition(
+        duplicate_id,
+        ExternalActionStatus.IN_PROGRESS,
+        ExternalActionStatus.RECONCILIATION_REQUIRED,
+        error="synthetic ambiguous duplicate",
+    )
+    database.close()
+
+    with pytest.raises(ValueError, match="not uniquely bound"):
+        SQLiteCandidateScheduleActions(str(path)).list_page(user_id="candidate-1")
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    try:
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                "event-pointerless-accept",
+                user_id="candidate-1",
+                action_kind="accept",
+                source_state_version=1,
+                action_fingerprint=calendar_action_fingerprint(
+                    duplicate_id, "calendar.accept", original.payload
+                ),
+            )
+    finally:
+        runtime.close()
+
+
+def test_pointerless_accept_does_not_recover_in_progress_operation(tmp_path):
+    path = tmp_path / "pointerless-accept-in-progress.sqlite"
+    operation_id = _seed_pointerless_accept(path)
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE external_action_operations SET status = 'in_progress' WHERE operation_id = ?",
+        (operation_id,),
+    )
+    database.connection.commit()
+    database.close()
+
+    assert SQLiteCandidateScheduleActions(str(path)).list_page(
+        user_id="candidate-1"
+    )["items"] == []
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    try:
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                "event-pointerless-accept",
+                user_id="candidate-1",
+                action_kind="accept",
+                source_state_version=1,
+                action_fingerprint="0" * 64,
+            )
+    finally:
+        runtime.close()
+
+
+def test_pointerless_accept_rechecks_event_version_before_provider_evidence(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "pointerless-accept-version-race.sqlite"
+    operation_id = _seed_pointerless_accept(path)
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    item = runtime.list_schedule_actions(user_id="candidate-1")["items"][0]
+    original_get_event = SchedulingService.get_event
+    calls = 0
+
+    def advance_before_reconciliation_read(service, event_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute(
+                    "UPDATE scheduling_events SET version = version + 1, updated_at = ? "
+                    "WHERE event_id = ?",
+                    (datetime.now(timezone.utc).isoformat(), event_id),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+        return original_get_event(service, event_id)
+
+    monkeypatch.setattr(
+        SchedulingService, "get_event", advance_before_reconciliation_read
+    )
+    try:
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                item["event"]["event_id"],
+                user_id="candidate-1",
+                action_kind="accept",
+                source_state_version=item["source_state_version"],
+                action_fingerprint=item["action_fingerprint"],
+            )
+    finally:
+        runtime.close()
+
+    database = SQLiteDatabase(str(path))
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    event = SQLiteSchedulingRepository(database).get(item["event"]["event_id"])
+    assert calls == 2
+    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert attempts == 1
+    assert event.version == 3
+    assert event.status == ScheduleStatus.ACCEPTED
+    database.close()
+
+
+def test_pointerless_accept_lookup_uses_partial_json_expression_indexes(tmp_path):
+    path = tmp_path / "pointerless-accept-index.sqlite"
+    database = SQLiteDatabase(str(path))
+    SQLiteSchedulingRepository(database)
+    repository = SQLiteExternalActionOperationRepository(database)
+    operation_plan = database.connection.execute(
+        """
+        EXPLAIN QUERY PLAN
+        SELECT operation_id
+        FROM external_action_operations
+        WHERE action_type = 'calendar.accept'
+          AND status = 'reconciliation_required'
+          AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.event_id') = ?
+          AND json_extract(payload_json, '$.event_version') = ?
+        LIMIT 2
+        """,
+        ("event-index", 1),
+    ).fetchall()
+    assert any(
+        "idx_external_actions_accept_reconciliation_event_version" in row[3]
+        for row in operation_plan
+    )
+    event_plan = database.connection.execute(
+        """
+        EXPLAIN QUERY PLAN
+        SELECT event_id
+        FROM scheduling_events INDEXED BY idx_scheduling_candidate_pointerless_accept
+        WHERE candidate_id = ?
+          AND event_id > ?
+          AND active_action_operation_id IS NULL
+          AND status = 'accepted'
+          AND version > 1
+        ORDER BY event_id
+        LIMIT ?
+        """,
+        ("candidate-1", "", 26),
+    ).fetchall()
+    assert any(
+        "idx_scheduling_candidate_pointerless_accept" in row[3]
+        for row in event_plan
+    )
+    database.connection.execute(
+        """
+        INSERT INTO external_action_operations (
+            operation_id, action_type, payload_json, status, result_json,
+            error, created_at, updated_at
+        ) VALUES (?, 'calendar.accept', '{malformed', 'reconciliation_required',
+                  NULL, NULL, ?, ?)
+        """,
+        ("malformed-unrelated-accept", _NOW.isoformat(), _NOW.isoformat()),
+    )
+    database.connection.commit()
+    assert repository.find_reconciliation_required_for_event("event-index", 1) == ()
+    database.close()
+
+
 @pytest.mark.parametrize(
     ("action_kind", "expected_status"),
     [
@@ -1225,3 +1648,78 @@ def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence
         assert operation.status == ExternalActionStatus.SUCCEEDED
         assert event.status == expected_status
     database.close()
+
+
+def test_candidate_dashboard_recovers_pointerless_accept_after_terminal_write_failure(
+    tmp_path,
+):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    database_path = tmp_path / "pointerless-accept-dashboard.sqlite"
+    operation_id = _seed_pointerless_accept(
+        database_path, event_id="event-pointerless-dashboard"
+    )
+    runtime = RuntimeCandidateApp(
+        database_path=str(database_path),
+        jobs=(),
+        resolve_bearer=lambda token: (
+            "candidate-1" if token == "candidate-token" else None
+        ),
+    )
+    server = make_server(
+        "127.0.0.1", 0, runtime, handler_class=_QuietReconciliationUIHandler
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("candidate-token")
+            page.locator("#list-schedule-actions").click()
+            page.locator("#owned-schedule-actions li").first.wait_for()
+            page.locator("#owned-schedule-actions button").first.click()
+            detail = page.locator("#schedule-action-detail")
+            detail.filter(has_text='"action_kind": "accept"').wait_for()
+            text = detail.text_content() or ""
+            assert '"state_version": 1' in text
+            assert '"status": "proposed"' in text
+            assert "operation_id" not in text
+            assert "sandbox-accept-" not in text
+            page.locator("#schedule-action-reconciliation-panel").wait_for(
+                state="visible"
+            )
+            page.locator("#schedule-action-reconcile-confirm").check()
+            page.locator("#confirm-reschedule-completed").click()
+            page.locator("#schedule-actions-state").filter(
+                has_text="Accept reconciled"
+            ).wait_for()
+            assert page.locator("#owned-schedule-actions li").count() == 0
+            assert not page_errors, "; ".join(page_errors)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        runtime.close()
+
+    database = SQLiteDatabase(str(database_path))
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    event = SQLiteSchedulingRepository(database).get("event-pointerless-dashboard")
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    effect = database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    assert operation.status == ExternalActionStatus.SUCCEEDED
+    assert event.status == ScheduleStatus.ACCEPTED
+    assert event.version == 2
+    assert attempts == 1
+    assert effect == (0,)
+    database.close()
+
