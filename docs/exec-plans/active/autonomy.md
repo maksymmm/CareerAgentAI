@@ -1600,3 +1600,11 @@ durable ledger contains one provider attempt, one effect and exactly one replay.
 test uses only the no-network sandbox provider and synthetic application data. Next:
 prove that provider evidence verification serializes with an in-flight submission from
 another process and cannot report absence while the writer owns the SQLite transaction.
+
+
+CI coverage-gate integrity: the direct integration-branch workflow now runs the
+independent two-decimal coverage CLI after pytest even when pytest fails, and a
+repository regression checks the pytest threshold, step identity, execution condition
+and independent threshold command. Next: prove provider evidence verification serializes
+with an in-flight submission from another process and cannot report absence while the
+writer owns the SQLite transaction.

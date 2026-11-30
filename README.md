@@ -1049,3 +1049,9 @@ durable idempotency key and exact intent after a shared barrier; both receive th
 provider result while the ledger retains one attempt, one effect and exactly one
 idempotent replay. The test uses only the no-network provider and synthetic application
 data; it proves local SQLite process concurrency, not multi-host distributed locking.
+
+
+The CI workflow now enforces both the pytest-cov 90% threshold and an independent
+two-decimal `coverage report --fail-under=90` check. The independent step runs after
+pytest even when the test step fails, and a repository regression test protects the
+workflow contract from accidental removal.
