@@ -167,6 +167,24 @@ def test_recovery_projection_is_owner_first_read_only_and_validates_private_inte
     _seed_application(database, "foreign-app", owner="candidate-2")
     foreign_id = candidate_employer_withdrawal_operation_id("candidate-2", "foreign-app")
     _insert_raw_operation(database, foreign_id, "{malformed foreign private payload")
+    foreign_submission_id = "foreign-submission:foreign-app"
+    database.connection.execute(
+        """
+        INSERT INTO external_action_operations (
+            operation_id, action_type, payload_json, status, result_json,
+            error, created_at, updated_at
+        ) VALUES (?, 'application.submit', ?, 'succeeded', ?, NULL, ?, ?)
+        """,
+        (
+            foreign_submission_id, "{malformed foreign submission payload",
+            "{malformed foreign submission result", _TIMESTAMP, _TIMESTAMP,
+        ),
+    )
+    database.connection.execute(
+        "INSERT INTO application_external_actions (application_id, operation_id) VALUES (?, ?)",
+        ("foreign-app", foreign_submission_id),
+    )
+    database.connection.commit()
     database.close()
     baseline = path.read_bytes()
 
