@@ -22,8 +22,8 @@ and authenticated loopback WSGI listeners over one temporary file-backed SQLite 
 
 - Hold the first process inside its sandbox withdrawal outcome plan after the durable
   operation has reached IN_PROGRESS.
-- Require the second process to read that exact IN_PROGRESS operation while the first
-  provider callback remains held.
+- Start the second authenticated approval while the first provider callback remains
+  held, then release the first provider so SQLite can serialize the competing claim.
 - Return TIMEOUT_AFTER_EFFECT from the first process and forbid the second process's
   provider outcome plan from running.
 - Permit the duplicate approval to return the existing conflict or the durable terminal
