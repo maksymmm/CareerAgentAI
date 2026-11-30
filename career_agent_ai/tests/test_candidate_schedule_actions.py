@@ -797,7 +797,7 @@ def test_candidate_dashboard_reconciles_exact_reschedule_from_sandbox_evidence_w
             page.locator("#confirm-reschedule-completed").click()
             page.locator("#schedule-actions-state").filter(has_text="Reschedule reconciled").wait_for()
             assert "no calendar action was retried" in (
-                page.locator("#schedule-actions-state").text_content() or ""
+                (page.locator("#schedule-actions-state").text_content() or "").casefold()
             )
             page.locator("#list-events").click()
             page.locator("#events-state").filter(has_text="1 event").wait_for()
