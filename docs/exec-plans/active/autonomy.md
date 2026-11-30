@@ -1659,3 +1659,18 @@ Next: add the candidate dashboard's separate employer-withdrawal confirmation an
 status presentation, preserving the existing tracker-only withdrawal as a distinct
 action. Then verify browser restart/reload behavior against the same durable
 operation and provider evidence.
+
+Delivered the candidate dashboard's separate employer-withdrawal confirmation
+and status presentation. The panel is available only from a freshly loaded,
+owner-scoped application detail in an eligible applied/interview/offer state. Every
+attempt requires a new checkbox decision and sends the exact displayed state version;
+provider submission and operation IDs remain server-owned. The browser accepts only
+the exact confirmed response contract, updates the detail snapshot, invalidates old
+history, and never retries automatically. A conflict or uncertain result clears the
+selection so the candidate must reload detail and explicitly confirm again. Chromium
+acceptance covers successful provider-backed withdrawal and a NO_EFFECT followed by
+a fresh detail read and a second explicit decision. The UI clearly identifies the
+SQLite sandbox boundary and states that no real employer was contacted. See ADR 0016.
+Next: consider a dedicated read-only provider-evidence projection only if the UI needs
+to distinguish provider-confirmed withdrawal from tracker status after reload; never infer
+provider success from the tracker state alone.
