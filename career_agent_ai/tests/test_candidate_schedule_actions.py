@@ -46,7 +46,12 @@ from career_agent_ai.application.storage.sqlite_external_action_repository impor
 from career_agent_ai.application.storage.sqlite_scheduling_repository import (
     SQLiteSchedulingRepository,
 )
-from career_agent_ai_test_support.pointerless_accept import (\n    pointerless_accept_reconcile_process as _pointerless_accept_reconcile_process,\n    pointerless_accept_writer_process as _pointerless_accept_writer_process,\n    seed_pointerless_accept as _seed_pointerless_accept,\n)\nfrom career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
+from career_agent_ai_test_support.pointerless_accept import (
+    pointerless_accept_reconcile_process as _pointerless_accept_reconcile_process,
+    pointerless_accept_writer_process as _pointerless_accept_writer_process,
+    seed_pointerless_accept as _seed_pointerless_accept,
+)
+from career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
     SQLiteSandboxCalendarProvider,
     SandboxCalendarOutcome,
 )
