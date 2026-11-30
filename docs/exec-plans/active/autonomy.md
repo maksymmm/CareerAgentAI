@@ -16,6 +16,9 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Cross-process sandbox submission evidence serialization (ADR 0106): a writer process pauses after inserting the provider ledger effect but before committing its SQLite transaction. A second process starts `verify_submission()`; a SQLite trace assertion proves it reaches `BEGIN IMMEDIATE`, and the test requires that it cannot return while the writer still holds the lock. After commit, the verifier must return exact PRESENT evidence for the same job, application, provider ID, artifact digest and candidate snapshot. The ledger must retain one attempt, one effect and zero replays. Next: define the same fail-closed evidence contract for any future non-SQLite provider, where eventual consistency must map to UNKNOWN rather than confirmed absence.
+
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import multiprocessing
 import sqlite3
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -12,6 +13,10 @@ from threading import Barrier, Thread
 import pytest
 
 from career_agent_ai.application.api import candidate_approval_openapi_document
+from career_agent_ai_test_support.submission_evidence import (
+    submit_with_uncommitted_effect_process as _submit_with_uncommitted_effect_process,
+    verify_submission_process as _verify_submission_process,
+)
 from career_agent_ai.application.career import ApplicationSubmissionService
 from career_agent_ai.application.career.application_submission import PreSubmissionError
 from career_agent_ai.application.external_actions import (
@@ -580,3 +585,121 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
     assert methods == {"post"}
     assert "409" in paths[route]["post"]["responses"]
     assert not [p for p in paths if "ledger" in p or "provider" in p or "sandbox-" in p]
+
+
+def test_cross_process_verification_waits_for_uncommitted_submission_effect(path):
+    initialized = Stack(path)
+    initialized.close()
+
+    context = multiprocessing.get_context("spawn")
+    writer_ready = context.Event()
+    verifier_ready = context.Event()
+    start_writer = context.Event()
+    start_verifier = context.Event()
+    effect_inserted = context.Event()
+    release_writer = context.Event()
+    verifier_begin_attempted = context.Event()
+    writer_receiver, writer_sender = context.Pipe(duplex=False)
+    verifier_receiver, verifier_sender = context.Pipe(duplex=False)
+
+    writer = context.Process(
+        target=_submit_with_uncommitted_effect_process,
+        args=(
+            str(path),
+            writer_ready,
+            start_writer,
+            effect_inserted,
+            release_writer,
+            writer_sender,
+            OP,
+            "job-1",
+            "application-1",
+            CONTENT,
+            DIGEST,
+            SNAPSHOT,
+        ),
+    )
+    verifier = context.Process(
+        target=_verify_submission_process,
+        args=(
+            str(path),
+            verifier_ready,
+            start_verifier,
+            verifier_begin_attempted,
+            verifier_sender,
+            OP,
+        ),
+    )
+    processes = (writer, verifier)
+
+    try:
+        writer.start()
+        writer_sender.close()
+        verifier.start()
+        verifier_sender.close()
+
+        assert writer_ready.wait(timeout=20), "submission worker did not initialize"
+        assert verifier_ready.wait(timeout=20), "evidence worker did not initialize"
+
+        start_writer.set()
+        assert effect_inserted.wait(timeout=20), "writer did not insert its uncommitted effect"
+
+        start_verifier.set()
+        assert verifier_begin_attempted.wait(timeout=10), (
+            "evidence verification did not attempt BEGIN IMMEDIATE"
+        )
+        assert not verifier_receiver.poll(0.25), (
+            "verification must wait for the in-flight writer instead of reporting absence"
+        )
+        assert writer.is_alive(), "writer must still hold its transaction before release"
+
+        release_writer.set()
+        assert writer_receiver.poll(30), "submission worker did not report its result"
+        writer_result = writer_receiver.recv()
+        assert verifier_receiver.poll(30), "evidence worker did not report its result"
+        verifier_result = verifier_receiver.recv()
+
+        for process in processes:
+            process.join(timeout=15)
+            assert not process.is_alive(), "worker process did not exit"
+            assert process.exitcode == 0
+    finally:
+        release_writer.set()
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        writer_receiver.close()
+        verifier_receiver.close()
+
+    assert "error" not in writer_result, writer_result
+    assert "error" not in verifier_result, verifier_result
+    assert writer_result["pid"] != verifier_result["pid"]
+    assert writer_result["is_dry_run"] is True
+    assert writer_result["result"]["provider_submission_id"] == "fake:application-1"
+    assert verifier_result == {
+        "pid": verifier_result["pid"],
+        "state": "present",
+        "job_id": "job-1",
+        "application_id": "application-1",
+        "provider_submission_id": "fake:application-1",
+        "artifact_sha256": DIGEST,
+        "candidate_snapshot_sha256": SNAPSHOT,
+    }
+
+    restarted = Stack(path)
+    try:
+        entries = restarted.provider.ledger_entries()
+        assert len(entries) == 1
+        assert entries[0].idempotency_key == OP
+        assert entries[0].replays == 0
+        assert restarted.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+        evidence = restarted.provider.verify_submission(OP)
+        assert evidence.state.value == "present"
+        assert evidence.job_id == "job-1"
+        assert evidence.application_id == "application-1"
+        assert evidence.provider_submission_id == "fake:application-1"
+        assert evidence.artifact_sha256 == DIGEST
+        assert evidence.candidate_snapshot_sha256 == SNAPSHOT
+    finally:
+        restarted.close()
