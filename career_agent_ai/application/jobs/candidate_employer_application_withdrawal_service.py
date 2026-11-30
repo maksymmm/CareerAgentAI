@@ -151,7 +151,26 @@ class CandidateEmployerApplicationWithdrawalService:
             raise ApplicationConflictError(
                 "A provider withdrawal requires an already submitted application."
             )
+        if (
+            operation is not None
+            and (
+                operation.action_type != "application.withdraw"
+                or dict(operation.payload) != payload
+            )
+        ):
+            raise ApplicationConflictError(
+                "Withdrawal operation is already bound to a different application submission."
+            )
 
+        # The repository claim closes the race between the initial version read and
+        # the provider call. It also survives restart while an outcome is ambiguous.
+        application = self._applications.claim_withdrawal(
+            application_id,
+            operation_id,
+            user_id=user_id,
+            expected_version=expected_state_version,
+            claim_owner_id=user_id,
+        )
         if operation is None:
             try:
                 operation = self._external_actions.prepare(
@@ -159,15 +178,18 @@ class CandidateEmployerApplicationWithdrawalService:
                 )
             except OperationConflictError as exc:
                 raise ApplicationConflictError("Withdrawal operation conflicts with existing state.") from exc
-        elif operation.action_type != "application.withdraw" or dict(operation.payload) != payload:
-            raise ApplicationConflictError(
-                "Withdrawal operation is already bound to a different application submission."
-            )
 
         operation = self._execute_or_reconcile(
             operation, application_id, provider_submission_id
         )
         if operation.status is not ExternalActionStatus.SUCCEEDED:
+            if operation.status is ExternalActionStatus.FAILED:
+                self._applications.release_withdrawal(
+                    application_id,
+                    operation_id,
+                    user_id=user_id,
+                    claim_owner_id=user_id,
+                )
             raise ApplicationConflictError(
                 "Provider withdrawal is not yet confirmed; refresh and retry only after reconciliation."
             )
@@ -192,7 +214,12 @@ class CandidateEmployerApplicationWithdrawalService:
                 "provider_withdrawal_confirmed": True,
             },
         )
-        self._applications.update(updated, expected_version=expected_state_version)
+        self._applications.complete_withdrawal(
+            updated,
+            operation_id,
+            expected_version=expected_state_version,
+            claim_owner_id=user_id,
+        )
         return self._result(updated)
 
     def _confirmed_submission(self, application: JobApplication) -> tuple[str, str]:
