@@ -91,13 +91,18 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
                     raise ValueError("Persisted candidate withdrawal operations are duplicated.")
 
             items: list[dict[str, Any]] = []
+            submission_ids: dict[str, str] = {}
             for application_row, operation_id in zip(scanned, operation_ids):
                 operation_row = operation_rows.get(operation_id)
                 if operation_row is None:
                     continue
-                items.append(self._item(
+                item, provider_submission_id = self._item(
                     application_row, operation_row, expected_operation_id=operation_id
-                ))
+                )
+                items.append(item)
+                submission_ids[item["application_id"]] = provider_submission_id
+            if submission_ids:
+                self._validate_submission_bindings(connection, owner, submission_ids)
 
             has_more_items = len(items) > limit
             selected = items[:limit]
@@ -119,7 +124,7 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
         operation_row: tuple[Any, ...],
         *,
         expected_operation_id: str,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], str]:
         try:
             application_id = cls._identifier(application_row[0], "application_id", 200)
             application_status = JobApplicationStatus(application_row[1])
@@ -164,16 +169,55 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
                 raise ValueError("Non-succeeded withdrawal unexpectedly contains a result.")
 
             updated = cls._timestamp(updated_at, "operation updated_at")
-            return {
+            return ({
                 "application_id": application_id,
                 "state_version": version,
                 "application_status": application_status.value,
                 "operation_status": operation_status.value,
                 "action_kind": "employer_withdrawal",
                 "updated_at": updated.isoformat(),
-            }
+            }, provider_submission_id)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError("Persisted candidate withdrawal recovery operation is malformed.") from exc
+
+    @classmethod
+    def _validate_submission_bindings(
+        cls, connection, owner: str, expected: dict[str, str]
+    ) -> None:
+        """Match every withdrawal intent to the one successful linked application submission."""
+        application_ids = list(expected)
+        placeholders = ",".join("?" for _ in application_ids)
+        rows = connection.execute(
+            """
+            SELECT x.application_id, COUNT(*), MIN(o.payload_json), MIN(o.result_json)
+            FROM job_applications AS a
+            JOIN application_external_actions AS x ON x.application_id = a.application_id
+            JOIN external_action_operations AS o ON o.operation_id = x.operation_id
+            WHERE a.user_id = ? AND x.application_id IN (""" + placeholders + """)
+              AND o.action_type = 'application.submit' AND o.status = 'succeeded'
+            GROUP BY x.application_id
+            """,
+            (owner, *application_ids),
+        ).fetchall()
+        found: dict[str, str] = {}
+        try:
+            for application_id, count, payload_json, result_json in rows:
+                if type(count) is not int or count != 1:
+                    raise ValueError("Application does not have one confirmed submission.")
+                payload = cls._strict_object(payload_json, "submission payload_json")
+                result = cls._strict_object(result_json, "submission result_json")
+                if payload.get("application_id") != application_id:
+                    raise ValueError("Submission payload is bound to another application.")
+                provider_submission_id = cls._identifier(
+                    result.get("provider_submission_id"), "provider_submission_id", 1000
+                )
+                found[application_id] = provider_submission_id
+            if set(found) != set(expected) or any(
+                found[application_id] != expected[application_id] for application_id in expected
+            ):
+                raise ValueError("Withdrawal intent is rebound from the confirmed submission.")
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("Persisted candidate withdrawal submission binding is malformed.") from exc
 
     @staticmethod
     def _strict_object(raw: Any, field: str) -> dict[str, Any]:
