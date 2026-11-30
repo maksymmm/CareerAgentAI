@@ -261,7 +261,7 @@ class RuntimeCandidateApp:
         database = SQLiteDatabase(self._database_path)
         try:
             operation = _build_candidate_loop(
-                database, self._jobs, self._outcome_plan
+                database, self._jobs, self._sandbox_outcome_plan
             ).resolve_candidate_schedule_action_reconciliation(
                 event_id,
                 user_id=user_id,
