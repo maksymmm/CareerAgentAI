@@ -1052,3 +1052,13 @@ the durable operation against the exact event version/source slot, and returns o
 candidate-safe event and target-slot details. Operation IDs, provider event IDs, and
 application IDs remain private. The endpoint performs no provider I/O, writes, or
 calendar changes; version-bound reconciliation remains a separate explicit workflow.
+
+
+## Candidate calendar concurrency safety
+
+The shared external-action service preserves live `in_progress` provider calls for a
+bounded 300-second grace period and uses compare-and-swap to ensure only one prepared
+claimant invokes the adapter. A losing caller may observe the durable winner only when
+operation ID, action type and payload still match. Calendar integration coverage uses
+two independent SQLite connections and the no-network sandbox provider to prove one
+accepted event, one provider attempt and zero replays.
