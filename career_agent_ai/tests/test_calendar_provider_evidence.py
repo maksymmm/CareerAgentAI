@@ -234,7 +234,7 @@ def test_malformed_calendar_effect_evidence_fails_closed(tmp_path, corruption):
     if corruption == "duplicate_member":
         encoded = encoded.replace(
             '"status":"accepted"',
-            '"status":"declined","sta\u0074us":"accepted"',
+            '"status":"declined","sta\\u0074us":"accepted"',
             1,
         )
     elif corruption == "unknown_member":
@@ -317,4 +317,60 @@ def test_calendar_effect_evidence_must_match_its_durable_intent_and_action(
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
     assert service.get_event(source.event_id).status == ScheduleStatus.PROPOSED
     assert provider.effect_count("accept:evidence") == 1
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    ["missing_intent", "mismatched_fingerprint", "action_mismatch", "status_mismatch"],
+)
+def test_calendar_provider_replay_does_not_repair_or_replay_rebound_effect(
+    tmp_path, corruption
+):
+    database = SQLiteDatabase(str(tmp_path / "calendar.db"))
+    provider = SQLiteSandboxCalendarProvider(database)
+    source = _event()
+    provider.accept("accept:evidence", source)
+
+    if corruption == "missing_intent":
+        database.connection.execute(
+            "DELETE FROM sandbox_calendar_intents WHERE operation_id = ?",
+            ("accept:evidence",),
+        )
+    elif corruption == "mismatched_fingerprint":
+        database.connection.execute(
+            "UPDATE sandbox_calendar_intents SET fingerprint = ? WHERE operation_id = ?",
+            ("0" * 64, "accept:evidence"),
+        )
+    elif corruption == "action_mismatch":
+        database.connection.execute(
+            "UPDATE sandbox_calendar_effects SET action = ? WHERE operation_id = ?",
+            ("decline", "accept:evidence"),
+        )
+    elif corruption == "status_mismatch":
+        row = database.connection.execute(
+            "SELECT event_json FROM sandbox_calendar_effects WHERE operation_id = ?",
+            ("accept:evidence",),
+        ).fetchone()
+        value = json.loads(row[0])
+        value["status"] = "declined"
+        database.connection.execute(
+            "UPDATE sandbox_calendar_effects SET event_json = ? WHERE operation_id = ?",
+            (json.dumps(value, separators=(",", ":"), sort_keys=True), "accept:evidence"),
+        )
+    database.connection.commit()
+
+    with pytest.raises(ValueError, match="durable effect"):
+        provider.accept("accept:evidence", source)
+
+    assert provider.effect_count("accept:evidence") == 1
+    assert provider.calls == [("accept", "accept:evidence")]
+    assert database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        ("accept:evidence",),
+    ).fetchone() == (0,)
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        ("accept:evidence",),
+    ).fetchone() == (1,)
     database.close()
