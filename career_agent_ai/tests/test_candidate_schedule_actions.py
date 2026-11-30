@@ -47,6 +47,7 @@ from career_agent_ai.application.storage.sqlite_scheduling_repository import (
     SQLiteSchedulingRepository,
 )
 from career_agent_ai_test_support.pointerless_accept import (
+    pointerless_accept_advance_event_process as _pointerless_accept_advance_event_process,
     pointerless_accept_reconcile_process as _pointerless_accept_reconcile_process,
     pointerless_accept_writer_process as _pointerless_accept_writer_process,
     seed_pointerless_accept as _seed_pointerless_accept,
@@ -1649,3 +1650,111 @@ def test_pointerless_accept_recovery_crosses_independent_os_process_restart(tmp_
     assert reader["effects"] == 1
     assert reader["replays"] == 0
     assert reader["result_status"] == "succeeded"
+
+
+
+def test_pointerless_accept_stale_snapshot_after_cross_process_mutation_returns_sanitized_conflict(
+    tmp_path,
+):
+    database_path = tmp_path / "pointerless-accept-stale-process-race.sqlite"
+    event_id = "event-pointerless-cross-process-stale"
+    operation_id = _seed_pointerless_accept(database_path, event_id=event_id)
+    runtime = RuntimeCandidateApp(
+        database_path=str(database_path),
+        jobs=(),
+        resolve_bearer=lambda token: (
+            "candidate-1" if token == "candidate-token" else None
+        ),
+    )
+    try:
+        status, _, page = _request(
+            runtime,
+            method="GET",
+            path="/v1/candidate/schedule-actions",
+            token="candidate-token",
+        )
+        assert status == "200 OK"
+        assert len(page["items"]) == 1
+        item = page["items"][0]
+        assert item["event"]["event_id"] == event_id
+        assert item["source_state_version"] == 1
+
+        context = multiprocessing.get_context("spawn")
+        mutation = _run_pointerless_accept_process(
+            context, _pointerless_accept_advance_event_process, database_path
+        )
+        assert mutation["pid"] != os.getpid()
+        assert mutation["operation_status"] == (
+            ExternalActionStatus.RECONCILIATION_REQUIRED.value
+        )
+        assert mutation["event_status"] == ScheduleStatus.ACCEPTED.value
+        assert mutation["event_version"] == 3
+        assert mutation["event_location"] == "Concurrent schedule update"
+        assert mutation["active_pointer"] is None
+        assert mutation["attempts"] == 1
+        assert mutation["effects"] == 1
+        assert mutation["replays"] == 0
+
+        status, _, conflict = _request(
+            runtime,
+            method="POST",
+            path="/v1/candidate/schedule-actions/reconcile",
+            token="candidate-token",
+            body={
+                "event_id": item["event"]["event_id"],
+                "action_kind": item["action_kind"],
+                "source_state_version": item["source_state_version"],
+                "action_fingerprint": item["action_fingerprint"],
+            },
+        )
+        assert status == "409 Conflict"
+        assert conflict == {"error": "schedule_action_conflict"}
+
+        status, _, refreshed_actions = _request(
+            runtime,
+            method="GET",
+            path="/v1/candidate/schedule-actions",
+            token="candidate-token",
+        )
+        assert status == "200 OK"
+        assert refreshed_actions["items"] == []
+
+        status, _, refreshed_event = _request(
+            runtime,
+            method="GET",
+            path="/v1/candidate/schedule-event",
+            query=f"event_id={event_id}",
+            token="candidate-token",
+        )
+        assert status == "200 OK"
+        assert refreshed_event["event"]["state_version"] == 3
+        assert refreshed_event["event"]["status"] == ScheduleStatus.ACCEPTED.value
+        assert refreshed_event["event"]["location"] == "Concurrent schedule update"
+    finally:
+        runtime.close()
+
+    database = SQLiteDatabase(str(database_path))
+    try:
+        operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+        event = SQLiteSchedulingRepository(database).get(event_id)
+        attempts = database.connection.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+        effect = database.connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(replays), 0) "
+            "FROM sandbox_calendar_effects WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        active_pointer = SQLiteSchedulingRepository(
+            database
+        ).get_active_action_operation_id(event_id, "candidate-1")
+        assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+        assert event.status == ScheduleStatus.ACCEPTED
+        assert event.version == 3
+        assert event.location == "Concurrent schedule update"
+        assert active_pointer is None
+        assert attempts == 1
+        assert effect == (1, 0)
+    finally:
+        database.close()
