@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
-from threading import Barrier
+from threading import Barrier, Event, Thread
 import sqlite3
 import json
 
@@ -19,6 +19,7 @@ from career_agent_ai.application.jobs.candidate_employer_application_withdrawal_
 )
 from career_agent_ai.application.jobs.job_application import JobApplication
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
+from career_agent_ai.application.jobs.job_application_repository import ApplicationConflictError
 from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_external_action_repository import (
@@ -519,3 +520,61 @@ def test_withdrawal_replay_fails_closed_when_durable_result_differs_from_provide
     assert persisted_operation.result == corrupted_result
     assert application.status is JobApplicationStatus.WITHDRAWN
     app.close()
+
+
+def test_withdrawal_claim_blocks_concurrent_application_version_advance(tmp_path):
+    path = tmp_path / "candidate-withdrawal-version-fence.sqlite"
+    _seed_application(path)
+    provider_entered = Event()
+    release_provider = Event()
+    responses = []
+
+    def blocking_plan(_key, _attempt):
+        provider_entered.set()
+        if not release_provider.wait(timeout=10):
+            raise TimeoutError("Test did not release the sandbox withdrawal provider.")
+        return SandboxApplicationWithdrawalOutcome.SUCCESS
+
+    app = _app(path, blocking_plan)
+    worker = Thread(target=lambda: responses.append(_request(app, _body())))
+    worker.start()
+    try:
+        assert provider_entered.wait(timeout=5)
+        database = SQLiteDatabase(str(path))
+        try:
+            applications = SQLiteJobApplicationRepository(database)
+            current = applications.get_owned(APPLICATION_ID, user_id=USER_ID)
+            assert current is not None
+            concurrent = current.transition(
+                JobApplicationStatus.INTERVIEW,
+                occurred_at=datetime.now(timezone.utc),
+                note="Concurrent application update must be fenced.",
+            )
+            with pytest.raises(ApplicationConflictError, match="in-flight external action"):
+                applications.update(concurrent, expected_version=current.version)
+        finally:
+            database.close()
+    finally:
+        release_provider.set()
+        worker.join(timeout=10)
+        app.close()
+
+    assert not worker.is_alive()
+    assert len(responses) == 1
+    assert responses[0][0] == "200 OK"
+    operation_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
+        USER_ID, APPLICATION_ID
+    )
+    attempts, effects, operation, application = _inspect(path, operation_id)
+    assert attempts == (SandboxApplicationWithdrawalOutcome.SUCCESS,)
+    assert len(effects) == 1 and effects[0].replays == 0
+    assert operation.status is ExternalActionStatus.SUCCEEDED
+    assert application.status is JobApplicationStatus.WITHDRAWN
+
+    with sqlite3.connect(path) as connection:
+        claim = connection.execute(
+            "SELECT submission_claim_operation_id, submission_claim_owner_id "
+            "FROM job_applications WHERE application_id = ?",
+            (APPLICATION_ID,),
+        ).fetchone()
+    assert claim == (None, None)
