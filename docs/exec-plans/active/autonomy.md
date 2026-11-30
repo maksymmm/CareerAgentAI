@@ -1590,3 +1590,13 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate calendar decline version binding (ADR 0100): SchedulingService.decline
+now accepts the candidate-approved source version. A concurrent scheduling writer
+that advances the event between the candidate's snapshot and service execution causes
+a conflict before durable intent creation or provider invocation. Existing operation
+replays must retain the original approved source version. Tests cover concurrent
+version advance, invalid versions, successful same-version replay, and rejection of
+rebound approvals. Candidate-facing decline routes must pass the version from the
+approved snapshot. Next: carry this contract through the candidate decline HTTP path
+and its restart/reconciliation workflow.
