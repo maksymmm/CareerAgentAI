@@ -336,7 +336,7 @@ def test_recovery_projection_rejects_mismatched_success_result(tmp_path):
         _projection(path).list_page(user_id="candidate-1")
 
 
-def test_recovery_query_uses_owner_status_application_keyset_index(tmp_path):
+def test_recovery_query_uses_global_withdrawable_owner_keyset_index(tmp_path):
     path = tmp_path / "recovery-query-plan.sqlite"
     database, _ = _seed_schema(path)
     try:
@@ -345,14 +345,69 @@ def test_recovery_query_uses_owner_status_application_keyset_index(tmp_path):
             EXPLAIN QUERY PLAN
             SELECT application_id, status, version, updated_at
             FROM job_applications
-            WHERE user_id = ? AND status = ? AND application_id > ?
+            WHERE user_id = ?
+              AND status IN ('applied', 'interview', 'offer')
+              AND application_id > ?
             ORDER BY application_id LIMIT ?
             """,
-            ("candidate-1", "applied", "", 251),
+            ("candidate-1", "", 251),
         ).fetchall()
-        assert any("idx_applications_user_status_id" in row[3] for row in plan)
+        details = [row[3] for row in plan]
+        assert any("idx_applications_withdrawable_owner_id" in detail for detail in details)
+        assert not any("USE TEMP B-TREE" in detail for detail in details)
     finally:
         database.close()
+
+
+def test_recovery_projection_uses_one_global_250_row_scan_across_statuses(tmp_path, monkeypatch):
+    path = tmp_path / "globally-bounded-recovery-scan.sqlite"
+    database, _ = _seed_schema(path)
+    statuses = ("applied", "interview", "offer", "withdrawn", "rejected", "saved")
+    eligible_ids = []
+    rows = []
+    for index in range(600):
+        application_id = f"application-{index:04d}"
+        status = statuses[index % len(statuses)]
+        if status in {"applied", "interview", "offer"}:
+            eligible_ids.append(application_id)
+        rows.append((
+            application_id, "candidate-1", "job-" + application_id, "company-1",
+            status, _TIMESTAMP, _TIMESTAMP, 2, 1, "Platform Engineer", "[]",
+        ))
+    database.connection.executemany(
+        """
+        INSERT INTO job_applications (
+            application_id, user_id, job_id, company_id, status, created_at,
+            updated_at, version, serialization_version, job_title, job_skills_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        rows,
+    )
+    database.connection.commit()
+    database.close()
+
+    statements = []
+    original_open_read_only = SQLiteDatabase.open_read_only
+
+    def traced_open_read_only(database_path):
+        opened = original_open_read_only(database_path)
+        opened.connection.set_trace_callback(statements.append)
+        return opened
+
+    monkeypatch.setattr(SQLiteDatabase, "open_read_only", traced_open_read_only)
+    page = _projection(path).list_page(user_id="candidate-1", limit=25)
+
+    candidate_queries = [
+        statement for statement in statements
+        if "SELECT application_id, status, version, updated_at" in statement
+        and "FROM job_applications" in statement
+    ]
+    assert len(candidate_queries) == 1
+    assert "LIMIT 251" in candidate_queries[0]
+    assert page["items"] == []
+    assert page["next_after"] == eligible_ids[
+        SQLiteCandidateWithdrawalRecoveryProjection.SCAN_LIMIT - 1
+    ]
 
 
 def test_candidate_withdrawal_recovery_http_is_read_only_authenticated_and_documented(tmp_path):

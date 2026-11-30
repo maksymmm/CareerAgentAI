@@ -50,21 +50,21 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
             connection = database.connection
             # One snapshot pins application versions and operation state together.
             connection.execute("BEGIN")
-            candidates: list[tuple[Any, ...]] = []
-            for status in self._APPLICATION_STATUSES:
-                candidates.extend(
-                    connection.execute(
-                        """
-                        SELECT application_id, status, version, updated_at
-                        FROM job_applications
-                        WHERE user_id = ? AND status = ? AND application_id > ?
-                        ORDER BY application_id
-                        LIMIT ?
-                        """,
-                        (owner, status.value, cursor, self.SCAN_LIMIT + 1),
-                    ).fetchall()
-                )
-            candidates.sort(key=lambda row: row[0])
+            # A partial owner/application index contains only withdrawable states.
+            # One globally ordered LIMIT therefore bounds the candidate scan across
+            # all eligible statuses, rather than applying the cap once per status.
+            candidates = connection.execute(
+                """
+                SELECT application_id, status, version, updated_at
+                FROM job_applications
+                WHERE user_id = ?
+                  AND status IN ('applied', 'interview', 'offer')
+                  AND application_id > ?
+                ORDER BY application_id
+                LIMIT ?
+                """,
+                (owner, cursor, self.SCAN_LIMIT + 1),
+            ).fetchall()
             if len({row[0] for row in candidates}) != len(candidates):
                 raise ValueError("Persisted candidate withdrawal application scan is malformed.")
             has_more_candidates = len(candidates) > self.SCAN_LIMIT
