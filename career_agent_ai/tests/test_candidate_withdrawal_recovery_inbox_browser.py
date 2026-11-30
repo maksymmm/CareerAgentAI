@@ -68,8 +68,8 @@ def test_withdrawal_recovery_inbox_reloads_owned_application_and_requires_fresh_
             _load_application(page, url, expect)
             page.locator("#confirm-employer-withdrawal").check()
             page.locator("#withdraw-employer").click()
-            expect(page.locator("#applications-state")).to_contain_text(
-                "Withdrawal was not confirmed."
+            expect(page.locator("#application-detail-state")).to_contain_text(
+                "Employer-side withdrawal was not confirmed."
             )
         finally:
             browser.close()
