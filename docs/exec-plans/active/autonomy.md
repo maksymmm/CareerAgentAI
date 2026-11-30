@@ -1696,3 +1696,14 @@ operation without invoking the provider again. The regression checks distinct pr
 IDs, one attempt, one effect, zero replays, unchanged accepted event version, and cleared
 pointer. This does not claim power-loss durability. Next: extend the same process-boundary
 proof to ambiguous accept reconciliation racing a competing event mutation.
+
+
+Cross-process stale pointerless accept snapshot rejection (ADR 0104): after the
+candidate reads an owner-scoped recovery item, a second OS process advances the accepted
+event version and changes its location under an exact source-version predicate.
+Submitting the old fingerprint/version through the authenticated reconciliation route
+returns only sanitized HTTP 409 `schedule_action_conflict`. A fresh owner-scoped read
+removes the stale recovery item and returns the newer event snapshot. The durable
+operation remains reconciliation_required; the sandbox ledger still has exactly one
+attempt, one effect and zero replays. Next: audit how stale pointerless operations are
+surfaced for safe operator intervention without reopening provider execution.

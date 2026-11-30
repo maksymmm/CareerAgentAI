@@ -1154,3 +1154,11 @@ reconciliation after the terminal write fails; the second opens the same SQLite 
 discovers the owner-bound item, verifies PRESENT evidence, and finalizes without replay.
 The regression requires one attempt, one effect and zero replays. This is a process-restart
 acceptance, not a power-loss durability claim.
+
+
+A separate-process race regression now reads a pointerless accept recovery snapshot,
+advances the accepted event from another OS process, and submits the stale snapshot
+through the authenticated reconciliation route. The route returns only the sanitized
+409 `schedule_action_conflict`; a fresh owner-scoped read hides the stale recovery item
+and returns the newer event version. The ambiguous operation remains unreplayed with
+one sandbox attempt, one effect and zero replays.

@@ -209,3 +209,73 @@ def pointerless_accept_reconcile_process(database_path, result_connection):
         raise
     finally:
         result_connection.close()
+
+
+def pointerless_accept_advance_event_process(database_path, result_connection):
+    """Advance the accepted event in a separate process after a stale snapshot was read."""
+    try:
+        database = SQLiteDatabase(database_path)
+        try:
+            cursor = database.connection.execute(
+                """
+                UPDATE scheduling_events
+                SET version = version + 1,
+                    location = ?,
+                    updated_at = ?
+                WHERE event_id = ?
+                  AND candidate_id = ?
+                  AND status = 'accepted'
+                  AND version = 2
+                  AND active_action_operation_id IS NULL
+                """,
+                (
+                    "Concurrent schedule update",
+                    datetime.now(timezone.utc).isoformat(),
+                    "event-pointerless-cross-process-stale",
+                    "candidate-1",
+                ),
+            )
+            database.connection.commit()
+            if cursor.rowcount != 1:
+                raise AssertionError(
+                    "expected one source-version-bound concurrent event mutation"
+                )
+            event_id = "event-pointerless-cross-process-stale"
+            event = SQLiteSchedulingRepository(database).get(event_id)
+            operation_id = f"sandbox-accept-{event_id}"
+            operation = SQLiteExternalActionOperationRepository(database).get(
+                operation_id
+            )
+            if event is None or operation is None:
+                raise AssertionError("concurrent mutation lost durable scheduling state")
+            attempts = database.connection.execute(
+                "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()[0]
+            effect = database.connection.execute(
+                "SELECT COUNT(*), COALESCE(MAX(replays), 0) "
+                "FROM sandbox_calendar_effects WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            result_connection.send(
+                {
+                    "pid": os.getpid(),
+                    "operation_status": operation.status.value,
+                    "event_status": event.status.value,
+                    "event_version": event.version,
+                    "event_location": event.location,
+                    "active_pointer": SQLiteSchedulingRepository(
+                        database
+                    ).get_active_action_operation_id(event_id, "candidate-1"),
+                    "attempts": attempts,
+                    "effects": effect[0],
+                    "replays": effect[1],
+                }
+            )
+        finally:
+            database.close()
+    except BaseException as exc:
+        result_connection.send({"error": f"{type(exc).__name__}: {exc}"})
+        raise
+    finally:
+        result_connection.close()
