@@ -1590,3 +1590,13 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Cross-process sandbox application-submission idempotency (ADR 0105): two independently
+spawned OS processes initialize separate SQLite connections, synchronize at a barrier,
+and submit the same operation key and complete intent concurrently through
+`SQLiteSandboxSubmissionProvider`. Both receive the same provider result, while the
+durable ledger contains one provider attempt, one effect and exactly one replay. The
+test uses only the no-network sandbox provider and synthetic application data. Next:
+prove that provider evidence verification serializes with an in-flight submission from
+another process and cannot report absence while the writer owns the SQLite transaction.
