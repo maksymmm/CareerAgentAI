@@ -1685,3 +1685,28 @@ records the acceptance boundary. This remains a no-network same-process sandbox 
 not a separate-process or power-loss claim.
 Next: prove the same explicit no-effect retry-after-restart boundary for candidate
 mailbox delivery, including a fresh browser attestation and exactly one final delivery.
+
+## Candidate employer-withdrawal recovery inbox
+
+Added authenticated read-only `GET /v1/candidate/withdrawal-recoveries` and a
+candidate dashboard panel for employer-withdrawal operations whose owned application
+is still in an eligible source state. The projection reads one SQLite snapshot,
+filters the application owner and status in indexed SQL before deriving stable
+owner/application operation IDs, and loads only those exact operation rows. It
+validates action type, immutable application/submission intent, operation status,
+successful result binding, and timezone-aware timestamps. Provider IDs, operation
+IDs, errors and private payloads are never returned. Each request scans at most 250
+owned eligible applications; sparse pages may advance the cursor past rows with no
+withdrawal intent, keeping the scan bounded without hiding later pending operations.
+
+Selecting an item only reloads the owned application detail and clears any prior
+approval attestation. The candidate must inspect the current application version and
+explicitly approve again. The existing withdrawal service independently revalidates
+the provider ledger before changing the application; inbox discovery itself performs
+no provider call, retry, or mutation. Chromium acceptance covers a succeeded provider
+operation with a failed tracker write, browser/runtime restart, read-only discovery,
+fresh approval, exactly one sandbox effect, and removal from the inbox after the
+tracker reaches withdrawn.
+
+Next: prove inbox reads during a live separate-process withdrawal claim and verify
+that listing never blocks or changes the provider attempt/effect ledger.
