@@ -121,11 +121,15 @@ def test_calendar_provider_replays_and_rejects_changed_intent(tmp_path):
     source = _event()
     delivered = provider.accept("accept:evidence", source)
     assert provider.accept("accept:evidence", source) == delivered
-    with pytest.raises(PreCalendarActionError, match="different calendar intent"):
+    with pytest.raises(ValueError, match="durable effect"):
         provider.accept(
             "accept:evidence", replace(source, location="Changed location")
         )
     assert provider.effect_count("accept:evidence") == 1
+    assert database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        ("accept:evidence",),
+    ).fetchone() == (1,)
 
 
 def test_calendar_provider_confirms_absence_and_rejects_nested_lookup(tmp_path):
