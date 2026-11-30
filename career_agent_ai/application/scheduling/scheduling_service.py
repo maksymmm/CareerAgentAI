@@ -408,11 +408,16 @@ class SchedulingService:
         source_state_version: int,
         action_fingerprint: str,
     ) -> ExternalActionOperation:
-        """Resolve only an owner-bound reschedule whose exact provider effect is present."""
+        """Resolve an owned calendar action only when its exact sandbox effect is present."""
         event_id = validate_schedule_identifier(event_id, "event_id")
         candidate_id = validate_schedule_identifier(candidate_id, "candidate_id")
-        if action_kind != "reschedule":
-            raise ValueError("Only reschedule actions support candidate reconciliation.")
+        action_types = {
+            "accept": "calendar.accept",
+            "decline": "calendar.decline",
+            "reschedule": "calendar.reschedule",
+        }
+        if not isinstance(action_kind, str) or action_kind not in action_types:
+            raise ValueError("Unsupported candidate calendar action kind.")
         if (
             type(source_state_version) is not int
             or not 1 <= source_state_version <= (1 << 63) - 1
@@ -435,27 +440,31 @@ class SchedulingService:
         operation = self._external_actions.get(operation_id)
         if operation is None:
             raise SchedulingOperationConflict("Active calendar operation is missing.")
+        expected_action_type = action_types[action_kind]
         if (
-            operation.action_type != "calendar.reschedule"
+            operation.action_type != expected_action_type
             or operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED
         ):
             raise SchedulingOperationConflict(
-                "Candidate reschedule is not awaiting reconciliation."
+                f"Candidate {action_kind} is not awaiting reconciliation."
             )
-        expected_payload_fields = {
+
+        source_fields = {
             "event_id",
             "event_version",
             "event_start_at",
             "event_end_at",
             "event_timezone_name",
             "event_status",
-            "start_at",
-            "end_at",
-            "timezone_name",
         }
+        target_fields = (
+            {"start_at", "end_at", "timezone_name"}
+            if action_kind == "reschedule"
+            else set()
+        )
         try:
-            if set(operation.payload) != expected_payload_fields:
-                raise ValueError("Prepared reschedule payload has unexpected fields.")
+            if set(operation.payload) != source_fields | target_fields:
+                raise ValueError("Prepared calendar payload has unexpected fields.")
             prepared_version = _CalendarActionAdapter._prepared_version(operation.payload)
             _CalendarActionAdapter._validate_prepared_source(event, operation.payload)
             expected_fingerprint = calendar_action_fingerprint(
@@ -465,7 +474,7 @@ class SchedulingService:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise SchedulingOperationConflict(
-                "Candidate reschedule snapshot is no longer valid."
+                f"Candidate {action_kind} source snapshot is no longer valid."
             ) from exc
         if (
             event.version != source_state_version
@@ -473,7 +482,7 @@ class SchedulingService:
             or not hmac.compare_digest(action_fingerprint, expected_fingerprint)
         ):
             raise SchedulingOperationConflict(
-                "Candidate reschedule snapshot changed; reload the recovery inbox."
+                "Candidate calendar action changed; reload the recovery inbox."
             )
         try:
             return self.resolve_reconciliation(
@@ -485,7 +494,7 @@ class SchedulingService:
             raise
         except (KeyError, TypeError, ValueError) as exc:
             raise SchedulingOperationConflict(
-                "Candidate reschedule could not be reconciled against the current event."
+                f"Candidate {action_kind} could not be reconciled against the current event."
             ) from exc
 
     def resolve_reconciliation(

@@ -728,7 +728,7 @@ class CandidateApprovalWSGIApp:
     def _schedule_action_reconciliation(
         payload: Mapping[str, Any],
     ) -> tuple[str, str, int, str]:
-        """Validate one positive, version-bound reschedule evidence attestation."""
+        """Validate one positive, version-bound calendar-action evidence attestation."""
         allowed = {
             "schema_version", "event_id", "action_kind", "source_state_version",
             "action_fingerprint", "confirm_completed",
@@ -745,8 +745,8 @@ class CandidateApprovalWSGIApp:
         if event_id != raw_event_id:
             raise ValueError("event_id must be canonical.")
         action_kind = payload["action_kind"]
-        if action_kind != "reschedule":
-            raise ValueError("Only reschedule actions support candidate reconciliation.")
+        if not isinstance(action_kind, str) or action_kind not in {"accept", "decline", "reschedule"}:
+            raise ValueError("Unsupported candidate calendar action kind.")
         source_state_version = CandidateApprovalWSGIApp._reconciliation_state_version(
             payload["source_state_version"]
         )
@@ -1598,7 +1598,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
     }}
     document["paths"]["/v1/candidate/schedule-actions/reconcile"] = {
         "post": {
-            "operationId": "reconcileCandidateReschedule",
+            "operationId": "reconcileCandidateScheduleAction",
             "security": [{"bearerAuth": []}],
             "requestBody": {
                 "required": True,
@@ -1612,7 +1612,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "properties": {
                         "schema_version": {"const": 1},
                         "event_id": event_properties["event_id"],
-                        "action_kind": {"const": "reschedule"},
+                        "action_kind": {"type": "string", "enum": ["accept", "decline", "reschedule"]},
                         "source_state_version": {
                             "type": "integer",
                             "minimum": 1,
@@ -1639,8 +1639,8 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                 },
                 "200": {
                     "description": (
-                        "Candidate-confirmed reschedule reconciled only when the no-network "
-                        "provider proves the exact target effect. No provider action is retried."
+                        "Candidate-confirmed calendar action reconciled only when the no-network 
+                        "provider proves the exact action effect. No provider action is retried."
                     ),
                     "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
                     "content": content({
@@ -1651,7 +1651,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                         ],
                         "properties": {
                             "schema_version": {"const": 1},
-                            "action_kind": {"const": "reschedule"},
+                            "action_kind": {"type": "string", "enum": ["accept", "decline", "reschedule"]},
                             "operation_status": {"const": "succeeded"},
                             "event": action_event_schema,
                         },

@@ -1122,3 +1122,18 @@ version/status/target, clears selected recovery state when the bearer token chan
 and reloads the inbox after reconciliation. Chromium regressions verify one sandbox
 effect, one provider attempt, zero replays, owner isolation, private-ID redaction, and
 restart-safe status restoration. Normal schedule browsing remains read-only.
+
+
+## Candidate calendar action reconciliation
+
+The candidate recovery inbox supports positive, version-bound reconciliation for
+ambiguous calendar **accept**, **decline**, and **reschedule** actions. The candidate
+must explicitly confirm the exact action shown in the inbox; the server rechecks the
+owner, active-action pointer, source event version, immutable source snapshot, and
+SHA-256 action fingerprint before consulting the no-network SQLite sandbox provider.
+Only matching PRESENT evidence can complete the local event transition. ABSENT or
+UNKNOWN evidence remains pending. This endpoint never executes or retries a calendar
+action and never accepts a client-supplied provider event ID.
+
+This unit covers active-pointer recovery. Pointerless terminal-write recovery remains
+a separate recovery path and is not inferred from a missing active-action pointer.
