@@ -159,6 +159,28 @@ def _request(app, *, path="/v1/candidate/withdrawal-recoveries", method="GET",
 def _projection(path):
     return SQLiteCandidateWithdrawalRecoveryProjection(str(path))
 
+ 
+def test_revision_trigger_installer_reserves_writer_before_catalog_read(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "revision-schema-lock.sqlite"))
+    statements = []
+    database.connection.set_trace_callback(statements.append)
+    try:
+        SQLiteJobApplicationRepository(database)
+        normalized = [statement.strip().upper() for statement in statements]
+        catalog_reads = [
+            index for index, statement in enumerate(normalized)
+            if "SELECT NAME FROM SQLITE_MASTER" in statement
+        ]
+        writer_reservations = [
+            index for index, statement in enumerate(normalized)
+            if statement == "BEGIN IMMEDIATE"
+        ]
+        assert catalog_reads
+        assert writer_reservations
+        assert writer_reservations[0] < catalog_reads[0]
+    finally:
+        database.close()
+
 
 def _cursor_application_id(cursor):
     parts = cursor.split(".", 3)

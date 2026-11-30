@@ -1748,3 +1748,16 @@ withdrawal-operation status changes, foreign-owner isolation, HTTP 409 behavior,
 and Chromium recovery-inbox reload.
 Next: extend this snapshot-cursor contract to other candidate collections only
 where their mutation semantics require it.
+
+
+## Concurrent candidate schema initialization
+
+The per-owner recovery-revision trigger installer now acquires SQLite's writer
+reservation before reading the schema catalog or backfilling owner revisions.
+This prevents concurrent request-local repository constructors from holding
+competing read locks and then deadlocking while upgrading to trigger-installation
+writes. A SQL-trace regression requires `BEGIN IMMEDIATE` before the catalog
+read; the existing duplicate candidate-withdrawal HTTP race also asserts one
+successful approval, one sanitized conflict, and exactly one provider effect.
+Next: exact-head CI and independent code/security review for the revision-bound
+recovery cursor change.

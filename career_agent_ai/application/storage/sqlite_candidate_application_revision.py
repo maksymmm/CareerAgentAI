@@ -4,6 +4,10 @@ from __future__ import annotations
 
 def install_candidate_application_collection_revision_triggers(connection) -> None:
     """Advance owner revisions transactionally for every recovery-visible mutation."""
+    # Reserve the writer before catalog reads/backfill. Concurrent request-local
+    # initializers must not hold competing read locks while upgrading to trigger DDL.
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS candidate_application_collection_revisions (
