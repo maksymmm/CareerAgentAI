@@ -70,6 +70,61 @@ def _seed(path, *events):
         repository.create(event)
     database.close()
 
+def _seed_foreign_ambiguous_declines(path, count, *, malformed_first=False):
+    from career_agent_ai.application.storage.sqlite_external_action_repository import (
+        SQLiteExternalActionOperationRepository,
+    )
+
+    database = SQLiteDatabase(str(path))
+    try:
+        SQLiteExternalActionOperationRepository(database)
+        timestamp = datetime(2026, 11, 30, tzinfo=timezone.utc).isoformat()
+        rows = []
+        for index in range(count):
+            candidate_id = f"foreign-candidate-{index}"
+            event_id = f"foreign-event-{index}"
+            operation_id = CandidateScheduleDeclineWSGIApp._operation_id(
+                candidate_id, event_id, 1
+            )
+            payload = {
+                "candidate_id": candidate_id,
+                "event_id": event_id,
+                "event_version": 1,
+                "event_start_at": "2026-12-08T09:00:00+00:00",
+                "event_end_at": "2026-12-08T10:00:00+00:00",
+                "event_timezone_name": "Europe/Berlin",
+                "event_status": "proposed",
+            }
+            payload_json = (
+                "{malformed"
+                if malformed_first and index == 0
+                else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            )
+            rows.append(
+                (
+                    operation_id,
+                    "calendar.decline",
+                    payload_json,
+                    "reconciliation_required",
+                    None,
+                    "synthetic foreign ambiguous operation",
+                    timestamp,
+                    timestamp,
+                )
+            )
+        database.connection.executemany(
+            """
+            INSERT INTO external_action_operations (
+                operation_id, action_type, payload_json, status, result_json,
+                error, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        database.connection.commit()
+    finally:
+        database.close()
+
 
 def _body(**overrides):
     return {
@@ -715,7 +770,7 @@ def test_pending_decline_rejects_ambiguous_row_without_active_pointer(tmp_path):
     assert _effect_count(path) == 0
 
 
-def test_pending_decline_scan_uses_composite_index_without_temporary_sort(tmp_path):
+def test_pending_decline_lookup_uses_operation_id_primary_key(tmp_path):
     path = tmp_path / "decline-pending-query-plan.sqlite"
     _seed(path, _event())
     candidate = Candidate(
@@ -724,28 +779,32 @@ def test_pending_decline_scan_uses_composite_index_without_temporary_sort(tmp_pa
     )
     assert candidate.decline()[0] == "202 Accepted"
 
+    operation_id = CandidateScheduleDeclineWSGIApp._operation_id(
+        OWNER, EVENT_ID, 1
+    )
     connection = sqlite3.connect(path)
     try:
         plan = connection.execute(
             """
             EXPLAIN QUERY PLAN
-            SELECT operation_id, payload_json
+            SELECT action_type, payload_json, status
             FROM external_action_operations
-            WHERE action_type = ?
-              AND status IN (?, ?)
-            LIMIT 1001
+            WHERE operation_id = ?
             """,
-            (
-                "calendar.decline",
-                "in_progress",
-                "reconciliation_required",
-            ),
+            (operation_id,),
         ).fetchall()
     finally:
         connection.close()
 
     details = tuple(str(row[3]) for row in plan)
-    assert any("idx_external_actions_type_status" in detail for detail in details)
+    assert any(
+        "SEARCH" in detail.upper() and "OPERATION_ID=?" in detail.upper()
+        for detail in details
+    )
+    assert not any(
+        "SCAN EXTERNAL_ACTION_OPERATIONS" in detail.upper()
+        for detail in details
+    )
     assert not any("TEMP B-TREE" in detail.upper() for detail in details)
 
 @pytest.mark.parametrize(
@@ -897,6 +956,7 @@ def test_pending_recovers_provider_applied_decline_after_pointer_clear(
 
     path = tmp_path / "decline-provider-applied-pointerless.sqlite"
     _seed(path, _event())
+    _seed_foreign_ambiguous_declines(path, 1001)
     original_transition = SQLiteExternalActionOperationRepository.transition
 
     def fail_terminal_success(
@@ -995,6 +1055,29 @@ def test_pending_recovers_provider_applied_decline_after_pointer_clear(
         connection.close()
     assert operation_status == ExternalActionStatus.SUCCEEDED.value
     assert replays == 0
+    assert _effect_count(path) == 1
+
+
+def test_pending_lookup_ignores_malformed_foreign_ambiguous_payload(tmp_path):
+    path = tmp_path / "decline-pending-foreign-malformed.sqlite"
+    _seed(path, _event())
+    _seed_foreign_ambiguous_declines(path, 1, malformed_first=True)
+
+    candidate = Candidate(
+        path,
+        lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT,
+    )
+    assert candidate.decline()[0] == "202 Accepted"
+    restarted = Candidate(path)
+    assert restarted.pending() == (
+        "200 OK",
+        {
+            "schema_version": 1,
+            "outcome": "pending",
+            "event_id": EVENT_ID,
+            "state_version": 1,
+        },
+    )
     assert _effect_count(path) == 1
 
 

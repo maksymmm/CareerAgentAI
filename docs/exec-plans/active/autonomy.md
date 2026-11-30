@@ -1626,3 +1626,14 @@ no-effect claim is rejected when the sandbox ledger proves an effect. HTTP/SQLit
 regressions cover the persistence-failure window, browser-safe pending response,
 false no-effect rejection, and stale target rejection. Next: exact-head full CI and
 independent code/security review before integration.
+
+
+Candidate decline pending discovery now avoids scanning a global ambiguous-operation
+ledger. It performs at most three operation-ID primary-key lookups: the event's validated
+active pointer, the authenticated owner/event/current-version key, and the immediately
+preceding source-version key needed for pointerless applied recovery. This removes
+cross-candidate row-count coupling while preserving strict payload identity checks.
+Regression coverage seeds more than 1,000 unrelated ambiguous rows, includes malformed
+foreign payload data, verifies pointerless restart recovery, and checks the SQLite
+primary-key query plan. Next: exact-head full CI/coverage and independent code/security
+review, then continue candidate workflow hardening.

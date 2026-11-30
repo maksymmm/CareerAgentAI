@@ -1046,3 +1046,11 @@ candidate/event/source-version identity, complete source snapshot, and exact
 source-version-plus-one declined target still match. Reconciliation still requires
 independent provider evidence; a false no-effect attestation cannot roll back a
 committed decline. The regression uses only the local SQLite sandbox calendar.
+
+
+Candidate interview-decline recovery is bounded by deterministic operation identity rather
+than a global scan of the ambiguous-action ledger. Pending discovery performs primary-key
+lookups only for the event's active pointer and the authenticated candidate/event's current
+and immediately preceding source versions. Unrelated or malformed foreign-candidate rows
+cannot consume a global scan budget or block another candidate's recovery; matching rows
+still require strict payload, owner, event, version, pointer and provider-evidence checks.
