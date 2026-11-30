@@ -17,6 +17,8 @@ from career_agent_ai.application.storage.sqlite_candidate_schedule import (
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 
+_MAX_PERSISTED_SNAPSHOT_BYTES = 1_048_576
+
 _EVENT_COLUMNS = (
     "event_id, candidate_id, employer_name, event_type, location, "
     "start_at, start_epoch_us, end_at, end_epoch_us, timezone_name, "
@@ -60,7 +62,10 @@ class SQLiteCandidateInterviewIntents:
             connection.execute("BEGIN")
             rows = connection.execute(
                 """
-                SELECT run_id, owner_user_id, payload_json, version
+                SELECT run_id, owner_user_id,
+                       CASE WHEN length(CAST(payload_json AS BLOB)) <= ?
+                            THEN payload_json ELSE NULL END,
+                       length(CAST(payload_json AS BLOB)), version
                 FROM autonomous_career_loops
                 WHERE owner_user_id = ? AND phase = ? AND run_id > ?
                 ORDER BY run_id
@@ -70,6 +75,7 @@ class SQLiteCandidateInterviewIntents:
                     owner,
                     CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
                     cursor,
+                    _MAX_PERSISTED_SNAPSHOT_BYTES,
                     limit + 1,
                 ),
             ).fetchall()
@@ -95,10 +101,16 @@ class SQLiteCandidateInterviewIntents:
         owner: str,
         connection: Any,
     ) -> dict[str, Any]:
-        run_id, row_owner, encoded_state, storage_version = row
+        run_id, row_owner, encoded_state, encoded_state_bytes, storage_version = row
         if row_owner != owner:
             raise ValueError("Persisted candidate interview intent is malformed.")
         try:
+            if (
+                type(encoded_state_bytes) is not int
+                or not 0 <= encoded_state_bytes <= _MAX_PERSISTED_SNAPSHOT_BYTES
+                or encoded_state is None
+            ):
+                raise ValueError("persisted run snapshot exceeds the discovery bound")
             run_id = validate_loop_identifier(run_id, "run_id")
             state = cls._json_object(encoded_state)
             request = state["request"]
