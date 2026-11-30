@@ -257,7 +257,7 @@ Consequential provider calls are coordinated through a provider-neutral external
 
 Operations move through `prepared`, `in_progress`, `succeeded`, `failed`, and `reconciliation_required` states. Intent is committed before an adapter is invoked and the terminal outcome is committed afterward. Reusing an operation ID with a different intent is rejected, while repeating a completed invocation returns its existing result without another provider call.
 
-An `in_progress` operation found after restart is treated as ambiguous. It moves to `reconciliation_required` and is **not** blindly executed again; a future provider-specific reconciliation workflow must determine the real external outcome. Adapters must also pass the operation ID to providers as their idempotency key.
+A recent `in_progress` operation remains live for a bounded five-minute grace period. A concurrent duplicate observes that state and does not steal the execution or invoke the adapter again. Only an operation whose `updated_at` is older than the grace period moves to `reconciliation_required`; the adapter is **not** blindly executed again. Candidate-run execution leases outlive this grace period, so a restarted candidate reconciles a stale operation only after its abandoned run lease can be reclaimed. Adapters must also pass the operation ID to providers as their idempotency key.
 
 The current capability is infrastructure only: no production communication or application provider is configured, and no real external action is sent.
 
