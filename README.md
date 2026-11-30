@@ -515,9 +515,10 @@ per request, derives each expected operation ID from the authenticated owner and
 application ID, and loads only those exact operation rows. Pages may be sparse: the
 exclusive application cursor can advance beyond the last visible item when the scan
 contains applications without a withdrawal operation. The projection validates the
-durable intent/result binding but does not inspect provider evidence or execute a
-provider call. Selecting an item reloads the owned application and resets the
-confirmation checkbox; the existing withdrawal service rechecks provider evidence
+durable intent/result binding and requires the withdrawal submission ID to match
+the application's one successful linked submission, but does not inspect provider
+evidence or execute a provider call. Selecting an item reloads the owned application
+and resets the confirmation checkbox; the existing withdrawal service rechecks provider evidence
 and requires a fresh explicit candidate approval before changing the tracker.
 
 The application tracker persists an immutable aggregate for each candidate/job pair.
