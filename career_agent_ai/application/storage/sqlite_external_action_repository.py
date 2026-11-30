@@ -239,7 +239,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                ON external_action_operations(action_type, status)"""
         )
         install_candidate_application_collection_revision_triggers(connection)
-        connection.commit()        connection.commit()
+        connection.commit()
 
     @staticmethod
     def _dump(value: Mapping[str, Any]) -> str:

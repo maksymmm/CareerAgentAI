@@ -1739,7 +1739,10 @@ withdraw external-action records. A later page rejects a stale revision with a
 sanitized 409 instead of silently skipping a newly eligible older application or
 mixing pages from different collection states. Other owners' mutations do not
 invalidate the current candidate's cursor. The dashboard discards a stale cursor
-and requires a first-page reload; it never retries a provider action. Regression
+and requires a first-page reload; it never retries a provider action. Valid
+foreign-owner mutations remain isolated; malformed or unbound submit/withdraw rows
+conservatively invalidate all existing owner cursors because their owner cannot be
+proven. Regression
 coverage includes an older saved application becoming eligible after page one,
 withdrawal-operation status changes, foreign-owner isolation, HTTP 409 behavior,
 and Chromium recovery-inbox reload.

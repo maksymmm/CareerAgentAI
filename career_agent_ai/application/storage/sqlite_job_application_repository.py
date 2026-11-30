@@ -573,7 +573,7 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
                ON application_timeline(application_id, sequence)"""
         )
         install_candidate_application_collection_revision_triggers(connection)
-        connection.commit()        connection.commit()
+        connection.commit()
 
     @classmethod
     def _application_values(cls, application: JobApplication) -> tuple[Any, ...]:

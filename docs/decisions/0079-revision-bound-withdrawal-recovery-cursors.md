@@ -29,7 +29,9 @@ database query remains owner-first, globally bounded, and read-only.
 ## Consequences
 
 - A newly eligible row below the old keyset cursor cannot be silently skipped.
-- A collection mutation for another owner does not invalidate this owner's cursor.
+- A valid, owner-bound mutation for another owner does not invalidate this owner's cursor.
+- A malformed or unbound submit/withdraw operation invalidates all existing owner
+  revisions conservatively because its owning candidate cannot be established safely.
 - Changes to withdrawal/submission operation state also invalidate the snapshot.
 - Cursor values are opaque to callers; the server validates version, owner binding,
   canonical revision and application identity.

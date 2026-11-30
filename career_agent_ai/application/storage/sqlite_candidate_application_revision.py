@@ -18,6 +18,14 @@ def install_candidate_application_collection_revision_triggers(connection) -> No
         ).fetchall()
     }
     if "job_applications" in tables:
+        # Backfill existing owners before installing triggers so malformed or
+        # unbound historical operation rows can conservatively invalidate cursors.
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO candidate_application_collection_revisions (user_id, revision)
+            SELECT DISTINCT user_id, 1 FROM job_applications
+            """
+        )
         connection.execute(
             """
             CREATE TRIGGER IF NOT EXISTS candidate_application_revision_insert

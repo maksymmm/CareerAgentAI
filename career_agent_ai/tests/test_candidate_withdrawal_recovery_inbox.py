@@ -457,7 +457,13 @@ def test_candidate_withdrawal_recovery_http_is_read_only_authenticated_and_docum
             "/v1/candidate/withdrawal-recoveries"
         ]["get"]
         assert operation["security"] == [{"bearerAuth": []}]
+        after_schema = next(
+            parameter["schema"] for parameter in operation["parameters"]
+            if parameter["name"] == "after"
+        )
+        assert after_schema["maxLength"] == 256
         schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert schema["properties"]["next_after"]["maxLength"] == 256
         assert schema["additionalProperties"] is False
         assert set(schema["properties"]["items"]["items"]["required"]) == set(body["items"][0])
     finally:

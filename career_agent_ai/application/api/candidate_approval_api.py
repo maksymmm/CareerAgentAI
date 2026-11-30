@@ -1101,7 +1101,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "security": [{"bearerAuth": []}],
                     "parameters": [
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
-                        {"name": "after", "in": "query", "description": "Exclusive application-ID scan cursor; on sparse pages it may advance beyond the last visible item", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                        {"name": "after", "in": "query", "description": "Opaque owner-bound collection-revision cursor; reload the first page after a recovery_cursor_stale response", "schema": {"type": "string", "minLength": 1, "maxLength": 256}},
                     ],
                     "responses": {
                         "200": {
@@ -1113,7 +1113,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                 "required": ["schema_version", "items", "next_after"],
                                 "properties": {
                                     "schema_version": {"const": 1},
-                                    "next_after": {"type": ["string", "null"]},
+                                    "next_after": {"type": ["string", "null"], "maxLength": 256},
                                     "items": {
                                         "type": "array",
                                         "maxItems": 100,
