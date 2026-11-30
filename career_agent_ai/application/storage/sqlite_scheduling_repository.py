@@ -71,6 +71,24 @@ class SQLiteSchedulingRepository:
             return None
         return self._event_from_row(row)
 
+    def get_active_action_operation_id(
+        self, event_id: str, candidate_id: str
+    ) -> str | None:
+        """Read one owner-bound active action pointer without loading operation payloads."""
+        normalized_event = validate_schedule_identifier(event_id, "event_id")
+        normalized_candidate = validate_schedule_identifier(candidate_id, "candidate_id")
+        row = self._database.connection.execute(
+            """
+            SELECT active_action_operation_id
+            FROM scheduling_events
+            WHERE event_id = ? AND candidate_id = ?
+            """,
+            (normalized_event, normalized_candidate),
+        ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return validate_schedule_identifier(row[0], "operation_id")
+
     def list_candidate(self, candidate_id: str) -> tuple[ScheduleEvent, ...]:
         """Return a candidate's events in exact chronological order."""
         normalized = validate_schedule_identifier(candidate_id, "candidate_id")

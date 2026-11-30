@@ -9,6 +9,9 @@ from typing import Any
 from career_agent_ai.application.external_actions.external_action_operation import (
     ExternalActionStatus,
 )
+from career_agent_ai.application.scheduling.calendar_action_fingerprint import (
+    calendar_action_fingerprint,
+)
 from career_agent_ai.application.scheduling.models import (
     ScheduleStatus,
     normalize_aware_datetime,
@@ -153,6 +156,9 @@ class SQLiteCandidateScheduleActions:
                 "action_kind": action_type.removeprefix("calendar."),
                 "operation_status": operation_status,
                 "source_state_version": event["state_version"],
+                "action_fingerprint": calendar_action_fingerprint(
+                    operation_id, action_type, payload
+                ),
                 "event": event,
                 "target": target,
             }

@@ -47,7 +47,10 @@ from career_agent_ai.application.communication import (
     CommunicationService,
     MessageDirection,
 )
-from career_agent_ai.application.external_actions import ExternalActionStatus
+from career_agent_ai.application.external_actions import (
+    ExternalActionOperation,
+    ExternalActionStatus,
+)
 from career_agent_ai.application.jobs.job_application import JobApplication
 from career_agent_ai.application.jobs.job_application_repository import (
     ApplicationConflictError,
@@ -540,6 +543,24 @@ class AutonomousCareerLoop:
             except CareerLoopConflictError:
                 pass
         return self._continue(state)
+
+    def resolve_candidate_schedule_action_reconciliation(
+        self,
+        event_id: str,
+        *,
+        user_id: str,
+        action_kind: str,
+        source_state_version: int,
+        action_fingerprint: str,
+    ) -> ExternalActionOperation:
+        """Resolve an owned reschedule only after exact sandbox evidence is verified."""
+        return self._scheduling.resolve_candidate_action_reconciliation(
+            event_id,
+            user_id,
+            action_kind=action_kind,
+            source_state_version=source_state_version,
+            action_fingerprint=action_fingerprint,
+        )
 
     @staticmethod
     def _validate_reconciliation_version(

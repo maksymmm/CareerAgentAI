@@ -26,6 +26,8 @@ from career_agent_ai.application.career.autonomous_loop_models import (
 )
 from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
+from career_agent_ai.application.scheduling.calendar_adapter import CalendarReconciliationEvidenceError
+from career_agent_ai.application.scheduling.scheduling_repository import SchedulingOperationConflict
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 
 
@@ -59,6 +61,10 @@ class CandidateApprovalLoop(Protocol):
                              status: ScheduleStatus | None = None) -> dict[str, Any]: ...
     def list_schedule_actions(self, *, user_id: str, limit: int = 25,
                               after: str | None = None) -> dict[str, Any]: ...
+    def resolve_schedule_action_reconciliation(
+        self, event_id: str, *, user_id: str, action_kind: str,
+        source_state_version: int, action_fingerprint: str,
+    ) -> dict[str, Any]: ...
     def resume_candidate_submission(self, *, user_id: str, submission): ...
     def continue_run(self, run_id: str, *, user_id: str): ...
     def resolve_application_reconciliation(
@@ -149,6 +155,9 @@ class CandidateApprovalWSGIApp:
         is_schedule = parts == ["v1", "candidate", "schedule-event"]
         is_schedule_list = parts == ["v1", "candidate", "schedule-events"]
         is_schedule_actions = parts == ["v1", "candidate", "schedule-actions"]
+        is_schedule_action_reconciliation = parts == [
+            "v1", "candidate", "schedule-actions", "reconcile"
+        ]
         is_list = (
             parts == ["v1", "candidate", "run-statuses"]
             or is_applications
@@ -161,7 +170,11 @@ class CandidateApprovalWSGIApp:
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
                              "message-reconciliation", "interview-reconciliation"}
         )
-        if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule:
+        if (
+            not is_start and not is_existing_run and not is_list
+            and not is_application and not is_schedule
+            and not is_schedule_action_reconciliation
+        ):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
         authorization = str(environ.get("HTTP_AUTHORIZATION", ""))
         scheme, separator, credentials = authorization.partition(" ")
@@ -276,6 +289,48 @@ class CandidateApprovalWSGIApp:
                 elif not is_schedule_list and not is_schedule_actions and phase is not None:
                     arguments["phase"] = phase
                 return self._respond(start_response, "200 OK", collection(**arguments))
+            if is_schedule_action_reconciliation:
+                if method != "POST":
+                    return self._respond(
+                        start_response, "405 Method Not Allowed",
+                        {"error": "method_not_allowed"}, [("Allow", "POST")],
+                    )
+                media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
+                if media_type.strip().casefold() != "application/json":
+                    return self._respond(
+                        start_response, "415 Unsupported Media Type",
+                        {"error": "unsupported_media_type"},
+                    )
+                try:
+                    payload = self._read_json(environ)
+                    (
+                        event_id, action_kind, source_state_version,
+                        action_fingerprint,
+                    ) = self._schedule_action_reconciliation(payload)
+                except (TypeError, ValueError, InvalidOperation) as exc:
+                    return self._respond(
+                        start_response, "400 Bad Request",
+                        {"error": "invalid_request", "message": str(exc)[:500]},
+                    )
+                try:
+                    result = self._loop.resolve_schedule_action_reconciliation(
+                        event_id,
+                        user_id=user_id,
+                        action_kind=action_kind,
+                        source_state_version=source_state_version,
+                        action_fingerprint=action_fingerprint,
+                    )
+                except CalendarReconciliationEvidenceError:
+                    return self._respond(
+                        start_response, "409 Conflict",
+                        {"error": "reconciliation_evidence_unavailable"},
+                    )
+                except SchedulingOperationConflict:
+                    return self._respond(
+                        start_response, "409 Conflict",
+                        {"error": "schedule_action_conflict"},
+                    )
+                return self._respond(start_response, "200 OK", result)
             if is_start:
                 if method != "POST":
                     return self._respond(
@@ -477,6 +532,16 @@ class CandidateApprovalWSGIApp:
             )
         except (KeyError, PermissionError):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
+        except CalendarReconciliationEvidenceError:
+            return self._respond(
+                start_response, "409 Conflict",
+                {"error": "reconciliation_evidence_unavailable"},
+            )
+        except SchedulingOperationConflict:
+            return self._respond(
+                start_response, "409 Conflict",
+                {"error": "schedule_action_conflict"},
+            )
         except (CandidateApprovalConflictError, CareerLoopConflictError):
             return self._respond(
                 start_response,
@@ -658,6 +723,44 @@ class CandidateApprovalWSGIApp:
         else:
             provider_event_id = None
         return completed, provider_event_id, normalized_state_version
+
+    @staticmethod
+    def _schedule_action_reconciliation(
+        payload: Mapping[str, Any],
+    ) -> tuple[str, str, int, str]:
+        """Validate one positive, version-bound reschedule evidence attestation."""
+        allowed = {
+            "schema_version", "event_id", "action_kind", "source_state_version",
+            "action_fingerprint", "confirm_completed",
+        }
+        if set(payload) != allowed:
+            raise ValueError("schedule action reconciliation body has unknown or missing fields.")
+        if (
+            type(payload["schema_version"]) not in {int, float, Decimal}
+            or payload["schema_version"] != 1
+        ):
+            raise ValueError("schema_version must equal 1.")
+        raw_event_id = payload["event_id"]
+        event_id = validate_schedule_identifier(raw_event_id, "event_id")
+        if event_id != raw_event_id:
+            raise ValueError("event_id must be canonical.")
+        action_kind = payload["action_kind"]
+        if action_kind != "reschedule":
+            raise ValueError("Only reschedule actions support candidate reconciliation.")
+        source_state_version = CandidateApprovalWSGIApp._reconciliation_state_version(
+            payload["source_state_version"]
+        )
+        if source_state_version < 1:
+            raise ValueError("source_state_version must be positive.")
+        action_fingerprint = payload["action_fingerprint"]
+        if (
+            not isinstance(action_fingerprint, str)
+            or re.fullmatch(r"[0-9a-f]{64}", action_fingerprint) is None
+        ):
+            raise ValueError("action_fingerprint must be a lowercase SHA-256 digest.")
+        if payload["confirm_completed"] is not True:
+            raise ValueError("confirm_completed must be true.")
+        return event_id, action_kind, source_state_version, action_fingerprint
 
     @staticmethod
     def _owner_scoped_run_id(user_id: str, client_run_id: str) -> str:
@@ -1414,7 +1517,8 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
         "type": "object",
         "additionalProperties": False,
         "required": [
-            "action_kind", "operation_status", "source_state_version", "event", "target"
+            "action_kind", "operation_status", "source_state_version",
+            "action_fingerprint", "event", "target"
         ],
         "properties": {
             "action_kind": {
@@ -1429,6 +1533,10 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_SQLITE_STATE_VERSION,
+            },
+            "action_fingerprint": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
             },
             "event": action_event_schema,
             "target": {
@@ -1488,4 +1596,68 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
             },
         },
     }}
+    document["paths"]["/v1/candidate/schedule-actions/reconcile"] = {
+        "post": {
+            "operationId": "reconcileCandidateReschedule",
+            "security": [{"bearerAuth": []}],
+            "requestBody": {
+                "required": True,
+                "content": content({
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [
+                        "schema_version", "event_id", "action_kind",
+                        "source_state_version", "action_fingerprint", "confirm_completed",
+                    ],
+                    "properties": {
+                        "schema_version": {"const": 1},
+                        "event_id": event_properties["event_id"],
+                        "action_kind": {"const": "reschedule"},
+                        "source_state_version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_SQLITE_STATE_VERSION,
+                        },
+                        "action_fingerprint": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$",
+                        },
+                        "confirm_completed": {"const": True},
+                    },
+                }),
+            },
+            "responses": {
+                **common_responses,
+                "405": {
+                    "description": "Only POST is allowed",
+                    "headers": {"Allow": {"schema": {"const": "POST"}}},
+                    "content": content(error_schema),
+                },
+                "409": {
+                    "description": "The exact reschedule is stale or provider evidence is unavailable",
+                    "content": content(error_schema),
+                },
+                "200": {
+                    "description": (
+                        "Candidate-confirmed reschedule reconciled only when the no-network "
+                        "provider proves the exact target effect. No provider action is retried."
+                    ),
+                    "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                    "content": content({
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": [
+                            "schema_version", "action_kind", "operation_status", "event"
+                        ],
+                        "properties": {
+                            "schema_version": {"const": 1},
+                            "action_kind": {"const": "reschedule"},
+                            "operation_status": {"const": "succeeded"},
+                            "event": action_event_schema,
+                        },
+                    }),
+                },
+            },
+        },
+    }
     return document

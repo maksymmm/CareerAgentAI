@@ -246,6 +246,41 @@ class RuntimeCandidateApp:
         return SQLiteCandidateScheduleActions(self._database_path).list_page(
             user_id=user_id, limit=limit, after=after)
 
+    def resolve_schedule_action_reconciliation(
+        self,
+        event_id: str,
+        *,
+        user_id: str,
+        action_kind: str,
+        source_state_version: int,
+        action_fingerprint: str,
+    ) -> dict[str, Any]:
+        """Resolve one candidate-owned reschedule using request-local sandbox evidence."""
+        if self._closed:
+            raise RuntimeError("Candidate sandbox runtime is closed.")
+        database = SQLiteDatabase(self._database_path)
+        try:
+            operation = _build_candidate_loop(
+                database, self._jobs, self._sandbox_outcome_plan
+            ).resolve_candidate_schedule_action_reconciliation(
+                event_id,
+                user_id=user_id,
+                action_kind=action_kind,
+                source_state_version=source_state_version,
+                action_fingerprint=action_fingerprint,
+            )
+        finally:
+            database.close()
+        event = SQLiteCandidateSchedule(self._database_path).get_snapshot(
+            event_id, user_id=user_id
+        )["event"]
+        return {
+            "schema_version": 1,
+            "action_kind": action_kind,
+            "operation_status": operation.status.value,
+            "event": event,
+        }
+
     def __enter__(self) -> "RuntimeCandidateApp":
         """Return this open candidate sandbox runtime."""
         if self._closed:
@@ -286,6 +321,39 @@ class _RequestCandidateLoop:
         """Read active candidate calendar actions through request-local read-only storage."""
         return SQLiteCandidateScheduleActions(self._database_path).list_page(
             user_id=user_id, limit=limit, after=after)
+
+    def resolve_schedule_action_reconciliation(
+        self,
+        event_id: str,
+        *,
+        user_id: str,
+        action_kind: str,
+        source_state_version: int,
+        action_fingerprint: str,
+    ) -> dict[str, Any]:
+        """Resolve one authenticated reschedule against the sandbox provider ledger."""
+        database = SQLiteDatabase(self._database_path)
+        try:
+            operation = _build_candidate_loop(
+                database, self._jobs, self._outcome_plan
+            ).resolve_candidate_schedule_action_reconciliation(
+                event_id,
+                user_id=user_id,
+                action_kind=action_kind,
+                source_state_version=source_state_version,
+                action_fingerprint=action_fingerprint,
+            )
+        finally:
+            database.close()
+        event = SQLiteCandidateSchedule(self._database_path).get_snapshot(
+            event_id, user_id=user_id
+        )["event"]
+        return {
+            "schema_version": 1,
+            "action_kind": action_kind,
+            "operation_status": operation.status.value,
+            "event": event,
+        }
 
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]:
         """Read authenticated owner's history through request-local read-only storage."""

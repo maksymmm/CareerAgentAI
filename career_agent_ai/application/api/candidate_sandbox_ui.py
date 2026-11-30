@@ -189,6 +189,25 @@ _HTML = r"""<!doctype html>
       <h3 id="schedule-action-detail-title">Selected action</h3>
       <p id="schedule-action-detail-state" role="status">Select an action to inspect its exact event and target slot.</p>
       <pre id="schedule-action-detail" role="region" aria-labelledby="schedule-action-detail-title" aria-busy="false"></pre>
+      <fieldset id="schedule-action-reconciliation-panel" hidden aria-busy="false">
+        <legend>Verify a pending reschedule</legend>
+        <p id="schedule-action-reconciliation-state" role="status">
+          Select a reschedule awaiting reconciliation to inspect the exact target.
+        </p>
+        <label class="attestation">
+          <input id="schedule-action-reconcile-confirm" type="checkbox" disabled>
+          I reviewed the exact target slot and confirm that this reschedule completed.
+          The server must independently verify the sandbox provider evidence.
+        </label>
+        <button id="confirm-reschedule-completed" type="button" disabled>
+          Confirm reschedule completed
+        </button>
+        <p class="muted">
+          This records a positive, version-bound reconciliation only. It never retries or
+          sends a calendar action. Missing, absent, or inconclusive provider evidence leaves
+          the operation pending.
+        </p>
+      </fieldset>
     </fieldset>
   </section>
   <section aria-labelledby="communications-title">
@@ -476,11 +495,19 @@ _HTML = r"""<!doctype html>
     let scheduleActionsGeneration = 0;
     let nextScheduleActionCursor = null;
     let selectedScheduleAction = null;
+    let scheduleActionReconciliationInFlight = false;
     function clearScheduleActionDetail() {
       selectedScheduleAction = null;
       byId('schedule-action-detail').textContent = '';
       byId('schedule-action-detail-state').textContent =
         'Select an action to inspect its exact event and target slot.';
+      byId('schedule-action-reconciliation-panel').hidden = true;
+      byId('schedule-action-reconciliation-panel').setAttribute('aria-busy', 'false');
+      byId('schedule-action-reconcile-confirm').checked = false;
+      byId('schedule-action-reconcile-confirm').disabled = true;
+      byId('confirm-reschedule-completed').disabled = true;
+      byId('schedule-action-reconciliation-state').textContent =
+        'Select a reschedule awaiting reconciliation to inspect the exact target.';
     }
     function clearScheduleActions() {
       scheduleActionsGeneration += 1;
@@ -497,8 +524,13 @@ _HTML = r"""<!doctype html>
       const exactKeys = (value, keys) => value && typeof value === 'object' &&
         !Array.isArray(value) && Object.keys(value).length === keys.length &&
         keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
-      const itemKeys = ['action_kind', 'operation_status', 'source_state_version', 'event', 'target'];
+      const itemKeys = [
+        'action_kind', 'operation_status', 'source_state_version',
+        'action_fingerprint', 'event', 'target',
+      ];
       if (!exactKeys(item, itemKeys) ||
+          typeof item.action_fingerprint !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(item.action_fingerprint) ||
           !['accept', 'decline', 'reschedule'].includes(item.action_kind) ||
           !['in_progress', 'reconciliation_required'].includes(item.operation_status) ||
           !Number.isSafeInteger(item.source_state_version) || item.source_state_version < 1 ||
@@ -532,6 +564,7 @@ _HTML = r"""<!doctype html>
         action_kind: item.action_kind,
         operation_status: item.operation_status,
         source_state_version: item.source_state_version,
+        action_fingerprint: item.action_fingerprint,
         event,
         target: {
           start_at: item.target.start_at,
@@ -539,6 +572,127 @@ _HTML = r"""<!doctype html>
           timezone_name: item.target.timezone_name,
         },
       };
+    }
+    function renderScheduleActionReconciliation(item) {
+      const panel = byId('schedule-action-reconciliation-panel');
+      const confirmation = byId('schedule-action-reconcile-confirm');
+      const button = byId('confirm-reschedule-completed');
+      confirmation.checked = false;
+      confirmation.disabled = true;
+      button.disabled = true;
+      if (item.action_kind === 'reschedule' &&
+          item.operation_status === 'reconciliation_required') {
+        panel.hidden = false;
+        confirmation.disabled = scheduleActionReconciliationInFlight;
+        byId('schedule-action-reconciliation-state').textContent =
+          'Review the exact target slot above. The server will accept completion only when ' +
+          'the sandbox provider independently proves this operation and target.';
+      } else {
+        panel.hidden = true;
+        byId('schedule-action-reconciliation-state').textContent =
+          item.operation_status === 'in_progress'
+            ? 'A provider call is still live. Wait and refresh; do not reconcile or retry it.'
+            : 'Candidate reconciliation is currently supported only for ambiguous reschedule actions.';
+      }
+    }
+    async function reconcileScheduleAction() {
+      const item = selectedScheduleAction;
+      if (scheduleActionReconciliationInFlight) {
+        throw new Error('Wait for the current schedule reconciliation to finish.');
+      }
+      if (!item || item.action_kind !== 'reschedule' ||
+          item.operation_status !== 'reconciliation_required' ||
+          !byId('schedule-action-reconcile-confirm').checked) {
+        throw new Error('Select the exact pending reschedule and explicitly confirm its outcome.');
+      }
+      const generation = scheduleActionsGeneration;
+      scheduleActionReconciliationInFlight = true;
+      const panel = byId('schedule-action-reconciliation-panel');
+      const confirmation = byId('schedule-action-reconcile-confirm');
+      const button = byId('confirm-reschedule-completed');
+      panel.setAttribute('aria-busy', 'true');
+      confirmation.disabled = true;
+      button.disabled = true;
+      byId('schedule-action-reconciliation-state').textContent =
+        'Checking the exact reschedule against durable sandbox provider evidence…';
+      try {
+        const result = await call(
+          '/v1/candidate/schedule-actions/reconcile',
+          {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              schema_version: 1,
+              event_id: item.event.event_id,
+              action_kind: item.action_kind,
+              source_state_version: item.source_state_version,
+              action_fingerprint: item.action_fingerprint,
+              confirm_completed: true,
+            }),
+          },
+          'Reconciliation outcome is uncertain. Reload the recovery inbox before deciding again.',
+          true,
+        );
+        if (generation !== scheduleActionsGeneration) return;
+        const exactKeys = (value, keys) => value && typeof value === 'object' &&
+          !Array.isArray(value) && Object.keys(value).length === keys.length &&
+          keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+        if (!exactKeys(result, ['schema_version', 'action_kind', 'operation_status', 'event']) ||
+            result.schema_version !== 1 || result.action_kind !== 'reschedule' ||
+            result.operation_status !== 'succeeded') {
+          throw new Error('Invalid candidate reschedule reconciliation response.');
+        }
+        const event = eventSnapshot(result.event);
+        if (event.event_id !== item.event.event_id ||
+            event.state_version !== item.source_state_version + 1 ||
+            event.status !== 'reschedule_requested' ||
+            event.start_at !== item.target.start_at ||
+            event.end_at !== item.target.end_at ||
+            event.timezone_name !== item.target.timezone_name) {
+          throw new Error('Reconciled event does not match the exact approved target.');
+        }
+        byId('schedule-action-detail').textContent = JSON.stringify({
+          action_kind: 'reschedule',
+          operation_status: 'succeeded',
+          source_state_version: item.source_state_version,
+          event,
+          target: item.target,
+          recovery_boundary: 'provider_evidence_confirmed_no_retry',
+        }, null, 2);
+        byId('schedule-action-detail-state').textContent =
+          'The sandbox provider proved the exact reschedule. No provider action was replayed.';
+        panel.hidden = true;
+        await loadScheduleActions();
+        byId('schedule-actions-state').textContent =
+          'Reschedule reconciled from exact sandbox provider evidence. No calendar action was retried.';
+      } catch (error) {
+        if (generation === scheduleActionsGeneration) {
+          confirmation.checked = false;
+          confirmation.disabled = false;
+          button.disabled = true;
+          byId('schedule-action-reconciliation-state').textContent =
+            error.code === 'reconciliation_evidence_unavailable'
+              ? 'Provider evidence did not prove this exact reschedule. No state was changed; refresh after evidence is available.'
+              : error.code === 'schedule_action_conflict'
+                ? 'The action or source version changed. Reload the recovery inbox before deciding again.'
+                : 'The outcome could not be confirmed. Reload the recovery inbox before any further action.';
+          if (error.code === 'schedule_action_conflict') {
+            clearScheduleActions();
+            byId('schedule-actions-state').textContent =
+              'The selected action changed. Reload pending calendar actions.';
+          }
+        }
+        throw error;
+      } finally {
+        scheduleActionReconciliationInFlight = false;
+        panel.setAttribute('aria-busy', 'false');
+        if (generation === scheduleActionsGeneration) {
+          confirmation.disabled = !selectedScheduleAction ||
+            selectedScheduleAction.action_kind !== 'reschedule' ||
+            selectedScheduleAction.operation_status !== 'reconciliation_required';
+          button.disabled = true;
+        }
+      }
     }
     async function loadScheduleActions(after = null) {
       clearScheduleActions();
@@ -584,12 +738,14 @@ _HTML = r"""<!doctype html>
               action_kind: item.action_kind,
               operation_status: item.operation_status,
               source_state_version: item.source_state_version,
+              action_fingerprint: item.action_fingerprint,
               event: item.event,
               target: item.target,
-              recovery_boundary: 'read_only_discovery_only',
+              recovery_boundary: 'provider_evidence_reconciliation_only',
             }, null, 2);
             byId('schedule-action-detail-state').textContent =
-              'Validated read-only recovery snapshot. No provider action was executed.';
+              'Validated owner-scoped recovery snapshot. No provider action was executed.';
+            renderScheduleActionReconciliation(item);
           });
           row.append(button);
           byId('owned-schedule-actions').append(row);
@@ -621,6 +777,16 @@ _HTML = r"""<!doctype html>
       if (nextScheduleActionCursor !== null) return loadScheduleActions(nextScheduleActionCursor);
     }, true));
     byId('token').addEventListener('input', clearScheduleActions);
+    byId('schedule-action-reconcile-confirm').addEventListener('change', () => {
+      const item = selectedScheduleAction;
+      byId('confirm-reschedule-completed').disabled =
+        scheduleActionReconciliationInFlight || !item ||
+        item.action_kind !== 'reschedule' ||
+        item.operation_status !== 'reconciliation_required' ||
+        !byId('schedule-action-reconcile-confirm').checked;
+    });
+    byId('confirm-reschedule-completed').addEventListener('click', () =>
+      guarded(() => reconcileScheduleAction(), true));
     const clearOverview = () => { byId('run-overview').textContent = 'Refresh status to load a snapshot.'; };
     const show = (value, preserveOverview = false) => {
       if (!preserveOverview) clearOverview();
