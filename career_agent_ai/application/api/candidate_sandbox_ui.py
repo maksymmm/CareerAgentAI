@@ -1127,6 +1127,8 @@ _HTML = r"""<!doctype html>
         } else {
           invalidateInterviewReconciliation();
         }
+        if (statusContextGeneration !== inputContextGeneration ||
+            runId !== byId('run-id').value) return;
         if (approvalPrompt && (snapshot.state_version !== approvalPrompt.state_version ||
             approvalPhases[approvalPrompt.action_kind] !== snapshot.phase ||
             !snapshot.waiting_for_human)) {

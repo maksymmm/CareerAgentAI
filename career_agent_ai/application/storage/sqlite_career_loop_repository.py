@@ -878,6 +878,35 @@ class SQLiteCandidateRunStatusProjection:
         ):
             raise ValueError("Pending interview recovery event identity is malformed.")
 
+        try:
+            operation_row = self._database.connection.execute(
+                """
+                SELECT action_type, status, payload_json
+                FROM external_action_operations
+                WHERE operation_id = ?
+                """,
+                (operation_id,),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            raise ValueError("Interview recovery ledger is unavailable.") from exc
+        if (
+            operation_row is None
+            or operation_row[0] != "calendar.accept"
+            or operation_row[1] not in {"reconciliation_required", "succeeded"}
+        ):
+            raise ValueError("Interview recovery does not match a recoverable calendar operation.")
+        try:
+            operation_payload = json.loads(
+                operation_row[2],
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError(f"Invalid JSON constant: {token}.")
+                ),
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("Interview recovery ledger payload is malformed.") from exc
+        if not isinstance(operation_payload, dict) or operation_payload.get("event_id") != event_id:
+            raise ValueError("Interview recovery ledger event does not match the approved snapshot.")
+
         required_text_limits = {
             "employer": 500,
             "event_type": 50,

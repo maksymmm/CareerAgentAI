@@ -298,15 +298,22 @@ def test_runtime_candidate_app_reads_interview_recovery_without_mutating_sqlite(
         CareerLoopPhase, CareerLoopRequest, CareerLoopState,
         HumanActionEvent, HumanActionKind,
     )
+    from career_agent_ai.application.external_actions.external_action_operation import (
+        ExternalActionOperation, ExternalActionStatus,
+    )
     from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
     from career_agent_ai.application.storage.sqlite_career_loop_repository import (
         SQLiteCareerLoopRepository,
     )
     from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+    from career_agent_ai.application.storage.sqlite_external_action_repository import (
+        SQLiteExternalActionOperationRepository,
+    )
 
     path = tmp_path / "candidate-interview-recovery.sqlite"
     database = SQLiteDatabase(str(path))
     repository = SQLiteCareerLoopRepository(database)
+    external_actions = SQLiteExternalActionOperationRepository(database)
     event = {
         "event_id": "event-1", "employer": "Sandbox GmbH",
         "event_type": "interview", "location": "Berlin",
@@ -338,6 +345,23 @@ def test_runtime_candidate_app_reads_interview_recovery_without_mutating_sqlite(
             title="Approve interview/trial-day calendar response",
             details=event,
         ),
+    )
+    operation = ExternalActionOperation(
+        operation_id="run-1:interview-accept",
+        action_type="calendar.accept",
+        payload={"event_id": "event-1"},
+    )
+    external_actions.create(operation)
+    external_actions.transition(
+        operation.operation_id,
+        ExternalActionStatus.PREPARED,
+        ExternalActionStatus.IN_PROGRESS,
+    )
+    external_actions.transition(
+        operation.operation_id,
+        ExternalActionStatus.IN_PROGRESS,
+        ExternalActionStatus.RECONCILIATION_REQUIRED,
+        error="synthetic ambiguous provider outcome",
     )
     repository.save(state)
     database.close()

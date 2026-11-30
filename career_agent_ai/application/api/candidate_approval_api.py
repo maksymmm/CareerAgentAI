@@ -154,7 +154,7 @@ class CandidateApprovalWSGIApp:
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
-                             "message-reconciliation", "interview-reconciliation"}
+                             "message-reconciliation", "interview-reconciliation", "interview-recovery"}
         )
         if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule:
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
