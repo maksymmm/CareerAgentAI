@@ -50,6 +50,17 @@ class JobApplicationRepository(ABC):
     ) -> JobApplication | None:
         """Return an application by identifier."""
 
+    def get_owned(self, application_id: str, *, user_id: str) -> JobApplication | None:
+        """Return an application only when it belongs to the supplied owner.
+
+        Storage adapters should override this method to apply the owner predicate
+        before decoding private aggregate children.
+        """
+        application = self.get(application_id)
+        if application is None or application.user_id != user_id:
+            return None
+        return application
+
     @abstractmethod
     def list(
         self,
@@ -100,6 +111,40 @@ class JobApplicationRepository(ABC):
     ) -> None:
         """Persist an applied transition only for the matching operation owner."""
         raise NotImplementedError("Repository does not support submission coordination.")
+
+    def claim_withdrawal(
+        self,
+        application_id: str,
+        operation_id: str,
+        *,
+        user_id: str,
+        expected_version: int,
+        claim_owner_id: str | None = None,
+    ) -> JobApplication:
+        """Fence one candidate-owned application version before provider withdrawal."""
+        raise NotImplementedError("Repository does not support withdrawal coordination.")
+
+    def release_withdrawal(
+        self,
+        application_id: str,
+        operation_id: str,
+        *,
+        user_id: str,
+        claim_owner_id: str | None = None,
+    ) -> None:
+        """Release a withdrawal claim only after a definite no-effect outcome."""
+        raise NotImplementedError("Repository does not support withdrawal coordination.")
+
+    def complete_withdrawal(
+        self,
+        application: JobApplication,
+        operation_id: str,
+        *,
+        expected_version: int,
+        claim_owner_id: str,
+    ) -> None:
+        """Persist the provider-confirmed withdrawn transition and clear its claim."""
+        raise NotImplementedError("Repository does not support withdrawal coordination.")
 
     @abstractmethod
     def clear(self) -> None:
