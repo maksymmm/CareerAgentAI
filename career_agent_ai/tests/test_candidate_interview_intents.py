@@ -33,6 +33,7 @@ from career_agent_ai.application.scheduling.models import (
     ScheduleStatus,
 )
 from career_agent_ai.application.storage.sqlite_candidate_interview_intents import (
+    _MAX_PERSISTED_SNAPSHOT_BYTES,
     SQLiteCandidateInterviewIntents,
 )
 from career_agent_ai.application.storage.sqlite_career_loop_repository import (
@@ -459,5 +460,25 @@ def test_projection_rejects_run_request_bound_to_a_different_event(tmp_path):
     database.connection.commit()
     database.close()
 
+    with pytest.raises(ValueError, match="Persisted candidate interview intent is malformed"):
+        SQLiteCandidateInterviewIntents(str(path)).list_page(user_id="candidate-1")
+
+
+def test_projection_rejects_oversized_snapshot_before_json_decoding(tmp_path, monkeypatch):
+    path = tmp_path / "oversized-interview-intent.sqlite"
+    _seed_interview_intent(path)
+    database = SQLiteDatabase(str(path))
+    oversized = json.dumps({"padding": "x" * _MAX_PERSISTED_SNAPSHOT_BYTES})
+    database.connection.execute(
+        "UPDATE autonomous_career_loops SET payload_json = ? WHERE run_id = ?",
+        (oversized, "run-1"),
+    )
+    database.connection.commit()
+    database.close()
+
+    def reject_json_decode(_encoded):
+        raise AssertionError("oversized snapshot reached JSON decoding")
+
+    monkeypatch.setattr(SQLiteCandidateInterviewIntents, "_json_object", staticmethod(reject_json_decode))
     with pytest.raises(ValueError, match="Persisted candidate interview intent is malformed"):
         SQLiteCandidateInterviewIntents(str(path)).list_page(user_id="candidate-1")
