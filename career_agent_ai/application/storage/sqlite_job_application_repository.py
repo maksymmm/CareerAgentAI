@@ -64,6 +64,20 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
         ).fetchone()
         return None if row is None else self._load(row)
 
+    def get_owned(self, application_id: str, *, user_id: str) -> JobApplication | None:
+        """Load an application only after the authenticated owner predicate matches."""
+        normalized_id = self._required_filter(application_id, "application_id")
+        normalized_owner = self._required_filter(user_id, "user_id")
+        row = self._database.connection.execute(
+            """SELECT application_id, user_id, job_id, company_id, status,
+                      created_at, updated_at, version, serialization_version,
+                      job_title, job_skills_json
+               FROM job_applications
+               WHERE application_id = ? AND user_id = ?""",
+            (normalized_id, normalized_owner),
+        ).fetchone()
+        return None if row is None else self._load(row)
+
     def list(self, user_id: str) -> tuple[JobApplication, ...]:
         """Return one user's applications in stable chronological order."""
         return self.find(ApplicationQuery(user_id=user_id))
@@ -77,21 +91,22 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
             connection.execute("BEGIN")
             current = connection.execute(
                 """SELECT user_id, job_id, created_at, version,
-                          submission_claim_operation_id, job_title, job_skills_json
+                          submission_claim_operation_id, submission_claim_owner_id,
+                          job_title, job_skills_json
                    FROM job_applications WHERE application_id = ?""",
                 (application.application_id,),
             ).fetchone()
             if current is None or current[3] != expected_version:
                 raise ApplicationConflictError("Application is missing or has changed.")
-            if current[4] is not None:
+            if current[4] is not None or current[5] is not None:
                 raise ApplicationConflictError(
-                    "Application is reserved for an in-flight submission."
+                    "Application is reserved for an in-flight external action."
                 )
             if (
                 application.user_id != current[0]
                 or application.job_id != current[1]
-                or application.job_title != current[5]
-                or application.job_skills != self._load_skills(current[6])
+                or application.job_title != current[6]
+                or application.job_skills != self._load_skills(current[7])
             ):
                 raise ApplicationConflictError("Application identity cannot be changed.")
             try:
@@ -349,6 +364,215 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
                 raise ApplicationConflictError(
                     "Application changed while completing submission."
                 )
+            connection.execute(
+                "DELETE FROM application_external_actions WHERE application_id = ?",
+                (application.application_id,),
+            )
+            connection.execute(
+                "DELETE FROM application_timeline WHERE application_id = ?",
+                (application.application_id,),
+            )
+            self._insert_children(application)
+            connection.commit()
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+
+    def claim_withdrawal(
+        self,
+        application_id: str,
+        operation_id: str,
+        *,
+        user_id: str,
+        expected_version: int,
+        claim_owner_id: str | None = None,
+    ) -> JobApplication:
+        """Atomically fence an owned applied application before provider withdrawal."""
+        application_id = self._required_filter(application_id, "application_id")
+        operation_id = self._required_filter(operation_id, "operation_id")
+        user_id = self._required_filter(user_id, "user_id")
+        owner_id = self._required_filter(claim_owner_id or user_id, "claim_owner_id")
+        if (
+            not isinstance(expected_version, int)
+            or isinstance(expected_version, bool)
+            or expected_version < 1
+        ):
+            raise ApplicationConflictError("expected_version must be a positive integer.")
+        allowed = {
+            JobApplicationStatus.APPLIED.value,
+            JobApplicationStatus.INTERVIEW.value,
+            JobApplicationStatus.OFFER.value,
+        }
+        connection = self._database.connection
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT user_id, status, version, submission_claim_operation_id,
+                          submission_claim_owner_id
+                   FROM job_applications WHERE application_id = ?""",
+                (application_id,),
+            ).fetchone()
+            if (
+                row is None
+                or row[0] != user_id
+                or row[1] not in allowed
+                or row[2] != expected_version
+                or (
+                    row[3] is not None
+                    and (row[3] != operation_id or row[4] != owner_id)
+                )
+            ):
+                raise ApplicationConflictError(
+                    "Application is missing, changed, or already claimed."
+                )
+            application = self.get_owned(application_id, user_id=user_id)
+            if application is None:
+                raise ApplicationConflictError("Application disappeared before withdrawal claim.")
+            cursor = connection.execute(
+                """UPDATE job_applications
+                   SET submission_claim_operation_id = ?,
+                       submission_claim_owner_id = ?
+                   WHERE application_id = ? AND user_id = ? AND status IN (?, ?, ?)
+                     AND version = ?
+                     AND (
+                         (submission_claim_operation_id IS NULL
+                          AND submission_claim_owner_id IS NULL)
+                         OR (
+                            submission_claim_operation_id = ?
+                            AND submission_claim_owner_id = ?
+                         )
+                     )""",
+                (
+                    operation_id,
+                    owner_id,
+                    application_id,
+                    user_id,
+                    JobApplicationStatus.APPLIED.value,
+                    JobApplicationStatus.INTERVIEW.value,
+                    JobApplicationStatus.OFFER.value,
+                    expected_version,
+                    operation_id,
+                    owner_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ApplicationConflictError("Application lost its withdrawal claim race.")
+            connection.commit()
+            return application
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+
+    def release_withdrawal(
+        self,
+        application_id: str,
+        operation_id: str,
+        *,
+        user_id: str,
+        claim_owner_id: str | None = None,
+    ) -> None:
+        """Release only this owner's matching claim after a definite no-effect result."""
+        application_id = self._required_filter(application_id, "application_id")
+        operation_id = self._required_filter(operation_id, "operation_id")
+        user_id = self._required_filter(user_id, "user_id")
+        owner_id = self._required_filter(claim_owner_id or user_id, "claim_owner_id")
+        connection = self._database.connection
+        cursor = connection.execute(
+            """UPDATE job_applications
+               SET submission_claim_operation_id = NULL,
+                   submission_claim_owner_id = NULL
+               WHERE application_id = ? AND user_id = ?
+                 AND submission_claim_operation_id = ?
+                 AND submission_claim_owner_id = ?""",
+            (application_id, user_id, operation_id, owner_id),
+        )
+        connection.commit()
+        if cursor.rowcount != 1:
+            raise ApplicationConflictError("Withdrawal claim is no longer releasable.")
+
+    def complete_withdrawal(
+        self,
+        application: JobApplication,
+        operation_id: str,
+        *,
+        expected_version: int,
+        claim_owner_id: str,
+    ) -> None:
+        """Atomically persist the provider-confirmed transition and clear its claim."""
+        operation_id = self._required_filter(operation_id, "operation_id")
+        owner_id = self._required_filter(claim_owner_id, "claim_owner_id")
+        if (
+            not isinstance(expected_version, int)
+            or isinstance(expected_version, bool)
+            or expected_version < 1
+            or application.version != expected_version + 1
+            or application.status is not JobApplicationStatus.WITHDRAWN
+            or operation_id not in application.external_action_operation_ids
+            or application.user_id != owner_id
+        ):
+            raise ApplicationConflictError("Completed withdrawal does not match its approved claim.")
+        connection = self._database.connection
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            current = connection.execute(
+                """SELECT user_id, job_id, created_at, status, version,
+                          submission_claim_operation_id, submission_claim_owner_id,
+                          job_title, job_skills_json
+                   FROM job_applications WHERE application_id = ?""",
+                (application.application_id,),
+            ).fetchone()
+            allowed = {
+                JobApplicationStatus.APPLIED.value,
+                JobApplicationStatus.INTERVIEW.value,
+                JobApplicationStatus.OFFER.value,
+            }
+            if (
+                current is None
+                or current[0] != owner_id
+                or current[1] != application.job_id
+                or current[3] not in allowed
+                or current[4] != expected_version
+                or current[5] != operation_id
+                or current[6] != owner_id
+            ):
+                raise ApplicationConflictError(
+                    "Application changed or lost its withdrawal claim."
+                )
+            if (
+                application.job_title != current[7]
+                or application.job_skills != self._load_skills(current[8])
+            ):
+                raise ApplicationConflictError("Application identity cannot be changed.")
+            try:
+                persisted_created_at = datetime.fromisoformat(current[2])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Persisted job application is malformed.") from exc
+            if application.created_at != persisted_created_at:
+                raise ApplicationConflictError("Application created_at cannot be changed.")
+            cursor = connection.execute(
+                """UPDATE job_applications
+                   SET company_id = ?, status = ?, updated_at = ?, version = ?,
+                       submission_claim_operation_id = NULL,
+                       submission_claim_owner_id = NULL
+                   WHERE application_id = ? AND user_id = ? AND version = ?
+                     AND submission_claim_operation_id = ?
+                     AND submission_claim_owner_id = ?""",
+                (
+                    application.company_id,
+                    application.status.value,
+                    self._timestamp(application.updated_at),
+                    application.version,
+                    application.application_id,
+                    owner_id,
+                    expected_version,
+                    operation_id,
+                    owner_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ApplicationConflictError("Application changed while completing withdrawal.")
             connection.execute(
                 "DELETE FROM application_external_actions WHERE application_id = ?",
                 (application.application_id,),
