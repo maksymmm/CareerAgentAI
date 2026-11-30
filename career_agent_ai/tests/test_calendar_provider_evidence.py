@@ -208,6 +208,7 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
         "unknown_member",
         "missing_nullable_member",
         "boolean_version",
+        "out_of_range_version",
         "non_finite_version",
         "nested_value",
         "oversized_snapshot",
@@ -245,6 +246,9 @@ def test_malformed_calendar_effect_evidence_fails_closed(tmp_path, corruption):
         encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
     elif corruption == "boolean_version":
         value["version"] = True
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    elif corruption == "out_of_range_version":
+        value["version"] = 1 << 63
         encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
     elif corruption == "non_finite_version":
         encoded = encoded.replace(
