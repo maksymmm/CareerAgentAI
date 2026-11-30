@@ -28,8 +28,10 @@ using the owner/status/application-ID keyset index. For each bounded application
 candidate it derives the same stable owner/application operation ID used by the
 withdrawal service and fetches only those exact primary-key rows. It validates the
 operation type, immutable application/provider-submission intent, status, successful
-result binding and timezone-aware timestamps. Foreign operation payloads are never
-loaded by this projection.
+result binding and timezone-aware timestamps. For every discovered withdrawal it
+also requires exactly one successful linked `application.submit` operation and
+checks that the withdrawal's provider submission ID matches that durable result.
+Foreign operation payloads are never loaded by this projection.
 
 Each request scans at most 250 eligible owned applications. If a scan contains fewer
 than the requested number of recovery items but more eligible applications remain,
