@@ -72,10 +72,10 @@ class SQLiteCandidateInterviewIntents:
                 LIMIT ?
                 """,
                 (
+                    _MAX_PERSISTED_SNAPSHOT_BYTES,
                     owner,
                     CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
                     cursor,
-                    _MAX_PERSISTED_SNAPSHOT_BYTES,
                     limit + 1,
                 ),
             ).fetchall()
