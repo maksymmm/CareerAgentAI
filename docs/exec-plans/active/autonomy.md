@@ -1761,3 +1761,12 @@ read; the existing duplicate candidate-withdrawal HTTP race also asserts one
 successful approval, one sanitized conflict, and exactly one provider effect.
 Next: exact-head CI and independent code/security review for the revision-bound
 recovery cursor change.
+
+
+## Employer-withdrawal recovery revision mutation matrix
+
+The owner-bound recovery cursor now has regression coverage for every source-table mutation family that can change the candidate projection: application owner transfer and deletion; submission-link deletion and rebinding; successful submission-operation mutation; withdrawal-operation deletion; and malformed/unbound withdrawal-operation insertion. Owner transfers invalidate both the old and new owner cursors. Attributable mutations remain owner-scoped; an unbound operation conservatively invalidates all existing cursors because its owner cannot be established. The tests also preserve the existing foreign-owner non-invalidation and stale-cursor first-page reload contracts.
+
+ADR 0081 records the mutation matrix. Discovery remains read-only and provider-free; no provider retry or application mutation is added.
+
+Next: exact-head full CI and independent code/security review for the mutation-matrix follow-up, then extend the same approach only to other candidate collections whose projection spans multiple mutable tables.
