@@ -1578,9 +1578,7 @@ def test_candidate_sandbox_discovers_pending_reschedules_across_multiple_pages(t
             )
 
             page.locator("#next-pending-reschedules").click()
-            page.wait_for_function(
-                "document.querySelectorAll('#pending-reschedule-items button').length === 26"
-            )
+            page.locator("#pending-reschedule-items button").nth(25).wait_for()
             assert page.locator("#next-pending-reschedules").is_disabled()
             all_ids = page.locator("#pending-reschedule-items button").evaluate_all(
                 "nodes => nodes.map(node => node.getAttribute('aria-label'))"
@@ -1630,11 +1628,6 @@ def test_candidate_sandbox_rejects_stale_reschedule_discovery_after_event_advanc
             connection.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0],
             connection.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0],
         )
-        connection.execute(
-            "UPDATE scheduling_events SET version = version + 1 WHERE event_id = ?",
-            (EVENT_ID,),
-        )
-        connection.commit()
 
     restarted = Candidate(path)
 
@@ -1656,10 +1649,14 @@ def test_candidate_sandbox_rejects_stale_reschedule_discovery_after_event_advanc
                 "button", name=f"Review pending reschedule for event {EVENT_ID}"
             )
             review.wait_for()
+            with sqlite3.connect(path) as connection:
+                connection.execute(
+                    "UPDATE scheduling_events SET version = version + 1 WHERE event_id = ?",
+                    (EVENT_ID,),
+                )
+                connection.commit()
             review.click()
-            page.wait_for_function(
-                "document.querySelector('#event-detail-state').textContent.includes('Select the event again to retry.')"
-            )
+            page.get_by_text("Select the event again to retry.", exact=True).wait_for()
             assert page.locator("#reschedule-reconciliation-panel").is_disabled()
             assert page.locator("#reschedule-reconciliation-verified").is_disabled()
             assert not page.locator("#reschedule-reconciliation-verified").is_checked()
