@@ -1711,3 +1711,20 @@ tracker reaches withdrawn.
 
 Next: prove inbox reads during a live separate-process withdrawal claim and verify
 that listing never blocks or changes the provider attempt/effect ledger.
+
+
+## Live candidate employer-withdrawal recovery read
+
+Added a separate-process acceptance for the owner-scoped withdrawal recovery inbox
+while another authenticated candidate runtime is inside the sandbox provider's live
+SQLite write transaction. The writer first commits the durable `IN_PROGRESS` claim,
+then blocks inside the no-network provider. A second process performs the read-only
+recovery GET and must return the owned application with coarse `in_progress` status
+within a bounded deadline. The test snapshots the committed application version,
+operation status, provider attempt count and effect count before and after the read;
+all must remain unchanged, and the reader's provider plan must never execute. After
+the read, the writer completes its timeout-after-effect path with one attempt, one
+effect, zero replays and one tracker transition. ADR 0077 records the boundary.
+
+Next: exact-head CI and Codex review, then harden bounded owner-scoped recovery
+pagination under concurrent application updates without leaking foreign rows.
