@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import os
 
 from career_agent_ai.application.external_actions import ExternalActionService
+from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.external_actions.external_action_operation import (
     ExternalActionOperation,
     ExternalActionStatus,
