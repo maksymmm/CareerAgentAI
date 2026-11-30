@@ -633,6 +633,30 @@ def test_candidate_accept_and_decline_reconcile_exact_sandbox_evidence_without_r
         item = runtime.list_schedule_actions(user_id="candidate-1")["items"][0]
         assert item["action_kind"] == action_kind
         assert item["operation_status"] == "reconciliation_required"
+        with pytest.raises(KeyError):
+            runtime.resolve_schedule_action_reconciliation(
+                event_id,
+                user_id="another-candidate",
+                action_kind=action_kind,
+                source_state_version=item["source_state_version"],
+                action_fingerprint=item["action_fingerprint"],
+            )
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                event_id,
+                user_id="candidate-1",
+                action_kind=action_kind,
+                source_state_version=item["source_state_version"] + 1,
+                action_fingerprint=item["action_fingerprint"],
+            )
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                event_id,
+                user_id="candidate-1",
+                action_kind=action_kind,
+                source_state_version=item["source_state_version"],
+                action_fingerprint="0" * 64,
+            )
         result = runtime.resolve_schedule_action_reconciliation(
             event_id,
             user_id="candidate-1",
@@ -1122,7 +1146,9 @@ def test_calendar_action_fingerprint_rejects_noncanonical_inputs(
         calendar_action_fingerprint(operation_id, action_type, payload)
 
 
-def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence_without_replay(tmp_path):
+def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence_without_replay(
+    tmp_path,
+):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     database_path = tmp_path / "candidate-accept-decline-reconcile-ui.sqlite"
     accept_operation = _seed_timeout_simple_action(
@@ -1152,14 +1178,16 @@ def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence
             page.locator("#list-schedule-actions").click()
             page.locator("#owned-schedule-actions li").nth(1).wait_for()
 
-            for action_kind, expected_status, label in (
-                ("accept", "accepted", "Accept"),
-                ("decline", "declined", "Decline"),
-            ):
+            for action_kind, label in (("accept", "Accept"), ("decline", "Decline")):
                 page.locator("#owned-schedule-actions button").first.click()
                 page.locator("#schedule-action-detail").filter(
                     has_text=f'"action_kind": "{action_kind}"'
                 ).wait_for()
+                selected_detail = page.locator("#schedule-action-detail").text_content() or ""
+                assert f'"action_kind": "{action_kind}"' in selected_detail
+                assert "private-provider" not in selected_detail
+                assert "private-application" not in selected_detail
+                assert "operation_id" not in selected_detail
                 page.locator("#schedule-action-reconciliation-panel").wait_for(state="visible")
                 assert page.locator("#confirm-reschedule-completed").is_disabled()
                 page.locator("#schedule-action-reconcile-confirm").check()
@@ -1168,12 +1196,7 @@ def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence
                 page.locator("#schedule-actions-state").filter(
                     has_text=f"{label} reconciled"
                 ).wait_for()
-                detail = page.locator("#schedule-action-detail").text_content() or ""
-                assert f'"action_kind": "{action_kind}"' in detail
-                assert f'"status": "{expected_status}"' in detail
-                assert "private-provider" not in detail
-                assert "private-application" not in detail
-                assert "operation_id" not in detail
+            assert page.locator("#owned-schedule-actions li").count() == 0
             assert not page_errors, "; ".join(page_errors)
             browser.close()
     finally:
@@ -1183,7 +1206,10 @@ def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence
         runtime.close()
 
     database = SQLiteDatabase(str(database_path))
-    for operation_id in (accept_operation, decline_operation):
+    for operation_id, event_id, expected_status in (
+        (accept_operation, "a-accept", ScheduleStatus.ACCEPTED),
+        (decline_operation, "b-decline", ScheduleStatus.DECLINED),
+    ):
         effect = database.connection.execute(
             "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
             (operation_id,),
@@ -1193,7 +1219,9 @@ def test_candidate_dashboard_reconciles_accept_and_decline_from_sandbox_evidence
             (operation_id,),
         ).fetchone()[0]
         operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+        event = SQLiteSchedulingRepository(database).get(event_id)
         assert effect == (0,)
         assert attempts == 1
         assert operation.status == ExternalActionStatus.SUCCEEDED
+        assert event.status == expected_status
     database.close()

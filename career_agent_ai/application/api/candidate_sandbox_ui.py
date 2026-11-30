@@ -507,7 +507,7 @@ _HTML = r"""<!doctype html>
       byId('schedule-action-reconcile-confirm').disabled = true;
       byId('confirm-reschedule-completed').disabled = true;
       byId('schedule-action-reconciliation-state').textContent =
-        'Select a reschedule awaiting reconciliation to inspect the exact target.';
+        'Select an action awaiting reconciliation to inspect its exact event and target.';
     }
     function clearScheduleActions() {
       scheduleActionsGeneration += 1;
