@@ -1124,6 +1124,15 @@ effect, one provider attempt, zero replays, owner isolation, private-ID redactio
 restart-safe status restoration. Normal schedule browsing remains read-only.
 
 
+The recovery projection also surfaces a narrowly bounded pointerless acceptance only
+when exactly one calendar.accept operation is already reconciliation_required, the
+owned event is accepted at exactly source version + 1 with the unchanged approved slot,
+and the durable payload/fingerprint matches that source snapshot. This covers a provider
+effect and event transition that committed before the terminal operation-status write
+failed and cleared the active pointer. Reconciliation still requires independent PRESENT
+sandbox evidence; it never replays the provider or mutates the already-accepted event.
+Pointerless in-progress, ambiguous, stale, malformed, or foreign operations remain
+hidden/fail-closed.
 ## Candidate calendar action reconciliation
 
 The candidate recovery inbox supports positive, version-bound reconciliation for

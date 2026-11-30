@@ -21,6 +21,12 @@ class ExternalActionOperationRepository(ABC):
     def get(self, operation_id: str) -> ExternalActionOperation | None:
         """Return an operation by its stable identifier."""
 
+    def find_reconciliation_required_for_event(
+        self, event_id: str, source_state_version: int
+    ) -> tuple[ExternalActionOperation, ...]:
+        """Find at most two ambiguous accept operations for one event source version."""
+        return ()
+
     @abstractmethod
     def transition(
         self,

@@ -1669,3 +1669,18 @@ Next: extend candidate reconciliation to decline and accept only after strict pr
 
 
 Candidate schedule recovery dashboard (ADR 0094): the browser now renders the owner-scoped active calendar-action projection with exact source version and target slot. The UI is intentionally discovery-only: it has no accept/decline/reschedule execution control and no provider I/O. It validates the closed action/status vocabulary, timestamps, target interval and event binding before rendering; pagination is bounded and token changes clear the entire recovery view. Chromium coverage checks owner isolation, private-ID redaction and byte-for-byte read-only behavior. Next: implement evidence-backed, version-bound candidate reconciliation only after the provider observation contract is explicit.
+
+Pointerless candidate accept recovery delivered (ADR 0102): the schedule-action inbox
+now discovers a single owner/event/source-version-bound calendar.accept operation
+left reconciliation_required after the sandbox provider and event transition committed
+but the terminal operation write failed and cleared the active pointer. Partial JSON
+expression indexes bound the exact event/version and owner/event candidate scans;
+duplicate matches fail closed. The candidate projection reconstructs only the original
+source snapshot and keeps operation/provider IDs private. Reconciliation rechecks the
+accepted target version, requires exact positive PRESENT sandbox evidence, and marks
+only the durable operation succeeded without replaying the provider or changing the
+already-accepted event. Pointerless in-progress, stale-version, malformed, duplicate,
+and foreign cases remain rejected. HTTP/runtime/SQLite and Chromium regressions verify
+the restart path, read-only discovery, no-replay effect counts, index plans, and a
+concurrent event-version advance. Next: exact-head full CI, both coverage gates, and
+independent code/security review.

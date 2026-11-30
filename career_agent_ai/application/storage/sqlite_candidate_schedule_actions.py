@@ -77,23 +77,81 @@ class SQLiteCandidateScheduleActions:
             connection.execute("BEGIN")
             rows = connection.execute(
                 """
-                SELECT event_id, candidate_id, employer_name, event_type, location,
-                       start_at, start_epoch_us, end_at, end_epoch_us, timezone_name,
-                       status, NULL, NULL, version, created_at, updated_at,
-                       active_action_operation_id
-                FROM scheduling_events
-                WHERE candidate_id = ?
-                  AND event_id > ?
-                  AND active_action_operation_id IS NOT NULL
+                SELECT *
+                FROM (
+                    SELECT event_id, candidate_id, employer_name, event_type, location,
+                           start_at, start_epoch_us, end_at, end_epoch_us, timezone_name,
+                           status, NULL, NULL, version, created_at, updated_at,
+                           active_action_operation_id AS operation_id,
+                           0 AS pointerless,
+                           1 AS operation_match_count
+                    FROM scheduling_events
+                    WHERE candidate_id = ?
+                      AND event_id > ?
+                      AND active_action_operation_id IS NOT NULL
+                    UNION ALL
+                    SELECT e.event_id, e.candidate_id, e.employer_name, e.event_type,
+                           e.location, e.start_at, e.start_epoch_us, e.end_at,
+                           e.end_epoch_us, e.timezone_name, e.status, NULL, NULL,
+                           e.version, e.created_at, e.updated_at,
+                           (
+                               SELECT operation_id
+                               FROM external_action_operations
+                               WHERE action_type = 'calendar.accept'
+                                 AND status = 'reconciliation_required'
+                                 AND json_valid(payload_json)
+                                 AND json_extract(payload_json, '$.event_id') = e.event_id
+                                 AND json_extract(payload_json, '$.event_version') = e.version - 1
+                               LIMIT 1
+                           ) AS operation_id,
+                           1 AS pointerless,
+                           (
+                               SELECT COUNT(*)
+                               FROM (
+                                   SELECT 1
+                                   FROM external_action_operations
+                                   WHERE action_type = 'calendar.accept'
+                                     AND status = 'reconciliation_required'
+                                     AND json_valid(payload_json)
+                                     AND json_extract(payload_json, '$.event_id') = e.event_id
+                                     AND json_extract(payload_json, '$.event_version') = e.version - 1
+                                   LIMIT 2
+                               )
+                           ) AS operation_match_count
+                    FROM scheduling_events AS e
+                    WHERE e.candidate_id = ?
+                      AND e.event_id > ?
+                      AND e.active_action_operation_id IS NULL
+                      AND e.status = 'accepted'
+                      AND e.version > 1
+                      AND EXISTS (
+                          SELECT 1
+                          FROM external_action_operations
+                          WHERE action_type = 'calendar.accept'
+                            AND status = 'reconciliation_required'
+                            AND json_valid(payload_json)
+                            AND json_extract(payload_json, '$.event_id') = e.event_id
+                            AND json_extract(payload_json, '$.event_version') = e.version - 1
+                          LIMIT 1
+                      )
+                )
                 ORDER BY event_id
                 LIMIT ?
                 """,
-                (owner, cursor, limit + 1),
+                (owner, cursor, owner, cursor, limit + 1),
             ).fetchall()
-            items = [
-                self._action_from_row(row, connection=connection)
-                for row in rows[:limit]
-            ]
+            items = []
+            for row in rows[:limit]:
+                pointerless = row[17] == 1
+                if pointerless and row[18] != 1:
+                    raise ValueError(
+                        "Pointerless candidate acceptance is not uniquely bound."
+                    )
+                items.append(
+                    self._action_from_row(
+                        row, connection=connection, pointerless=pointerless
+                    )
+                )
             return {
                 "schema_version": 1,
                 "items": items,
@@ -107,8 +165,14 @@ class SQLiteCandidateScheduleActions:
             database.close()
 
     @classmethod
-    def _action_from_row(cls, row: tuple[Any, ...], *, connection: Any) -> dict[str, Any]:
-        """Validate one event/operation binding before returning its safe projection."""
+    def _action_from_row(
+        cls,
+        row: tuple[Any, ...],
+        *,
+        connection: Any,
+        pointerless: bool = False,
+    ) -> dict[str, Any]:
+        """Validate one active or exact pointerless acceptance before projection."""
         try:
             event = SQLiteCandidateSchedule._snapshot(row[:16])
             operation_id = cls._identifier(row[16], "operation_id")
@@ -126,6 +190,46 @@ class SQLiteCandidateScheduleActions:
             if action_type not in _ALLOWED_ACTIONS or operation_status not in _ALLOWED_STATUSES:
                 raise ValueError("active action lifecycle is not recoverable")
             payload = cls._json_object(encoded_payload)
+            if pointerless:
+                if (
+                    action_type != "calendar.accept"
+                    or operation_status != ExternalActionStatus.RECONCILIATION_REQUIRED.value
+                    or set(payload) != _SOURCE_FIELDS
+                ):
+                    raise ValueError("pointerless acceptance lifecycle is not recoverable")
+                source_version = payload["event_version"]
+                source_status = payload["event_status"]
+                if (
+                    type(source_version) is not int
+                    or not 1 <= source_version < _MAX_SQLITE_INTEGER
+                    or source_version + 1 != event["state_version"]
+                    or source_status not in _ALLOWED_ACTIONS["calendar.accept"]
+                    or event["status"] != ScheduleStatus.ACCEPTED.value
+                    or payload["event_id"] != event["event_id"]
+                    or payload["event_start_at"] != event["start_at"]
+                    or payload["event_end_at"] != event["end_at"]
+                    or payload["event_timezone_name"] != event["timezone_name"]
+                ):
+                    raise ValueError("pointerless acceptance does not match the exact target event")
+                source_event = dict(event)
+                source_event["state_version"] = source_version
+                source_event["status"] = source_status
+                target = {
+                    "start_at": event["start_at"],
+                    "end_at": event["end_at"],
+                    "timezone_name": event["timezone_name"],
+                }
+                return {
+                    "action_kind": "accept",
+                    "operation_status": operation_status,
+                    "source_state_version": source_version,
+                    "action_fingerprint": calendar_action_fingerprint(
+                        operation_id, action_type, payload
+                    ),
+                    "event": source_event,
+                    "target": target,
+                }
+
             expected_fields = _SOURCE_FIELDS | (
                 _TARGET_FIELDS if action_type == "calendar.reschedule" else set()
             )

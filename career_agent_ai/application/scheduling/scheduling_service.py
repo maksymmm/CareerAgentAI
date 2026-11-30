@@ -408,7 +408,7 @@ class SchedulingService:
         source_state_version: int,
         action_fingerprint: str,
     ) -> ExternalActionOperation:
-        """Resolve an owned calendar action only when its exact sandbox effect is present."""
+        """Resolve an owned action using exact sandbox evidence, including pointerless accept."""
         event_id = validate_schedule_identifier(event_id, "event_id")
         candidate_id = validate_schedule_identifier(candidate_id, "candidate_id")
         action_types = {
@@ -432,12 +432,29 @@ class SchedulingService:
         event = self.get_event(event_id)
         if event.candidate_id != candidate_id:
             raise KeyError("Candidate schedule action was not found.")
-        operation_id = self._repository.get_active_action_operation_id(
+        active_operation_id = self._repository.get_active_action_operation_id(
             event_id, candidate_id
         )
-        if operation_id is None:
-            raise KeyError("Candidate schedule action was not found.")
-        operation = self._external_actions.get(operation_id)
+        pointerless_accept = active_operation_id is None and action_kind == "accept"
+        if active_operation_id is None:
+            if not pointerless_accept:
+                raise KeyError("Candidate schedule action was not found.")
+            matches = self._external_actions.find_reconciliation_required_for_event(
+                event_id, source_state_version
+            )
+            if not matches:
+                raise SchedulingOperationConflict(
+                    "No exact pointerless acceptance is awaiting reconciliation."
+                )
+            if len(matches) != 1:
+                raise SchedulingOperationConflict(
+                    "Pointerless acceptance must have exactly one matching operation."
+                )
+            operation = matches[0]
+            operation_id = operation.operation_id
+        else:
+            operation_id = active_operation_id
+            operation = self._external_actions.get(operation_id)
         if operation is None:
             raise SchedulingOperationConflict("Active calendar operation is missing.")
         expected_action_type = action_types[action_kind]
@@ -468,7 +485,29 @@ class SchedulingService:
             if set(operation.payload) != source_fields | target_fields:
                 raise ValueError("Prepared calendar payload has unexpected fields.")
             prepared_version = _CalendarActionAdapter._prepared_version(operation.payload)
-            _CalendarActionAdapter._validate_prepared_source(event, operation.payload)
+            if pointerless_accept:
+                source_status = operation.payload.get("event_status")
+                if (
+                    source_status
+                    not in {
+                        ScheduleStatus.PROPOSED.value,
+                        ScheduleStatus.RESCHEDULE_REQUESTED.value,
+                    }
+                    or event.status != ScheduleStatus.ACCEPTED
+                    or event.version != source_state_version + 1
+                ):
+                    raise ValueError("Pointerless acceptance is not at its exact target state.")
+                source_start, source_end, source_timezone = (
+                    _CalendarActionAdapter._prepared_source_slot(operation.payload)
+                )
+                if (
+                    event.start_at != source_start
+                    or event.end_at != source_end
+                    or event.timezone_name != source_timezone
+                ):
+                    raise ValueError("Pointerless acceptance changed the approved event slot.")
+            else:
+                _CalendarActionAdapter._validate_prepared_source(event, operation.payload)
             expected_fingerprint = calendar_action_fingerprint(
                 operation.operation_id,
                 operation.action_type,
@@ -479,8 +518,15 @@ class SchedulingService:
                 f"Candidate {action_kind} source snapshot is no longer valid."
             ) from exc
         if (
-            event.version != source_state_version
-            or prepared_version != source_state_version
+            prepared_version != source_state_version
+            or (
+                not pointerless_accept
+                and event.version != source_state_version
+            )
+            or (
+                pointerless_accept
+                and event.version != source_state_version + 1
+            )
             or not hmac.compare_digest(action_fingerprint, expected_fingerprint)
         ):
             raise SchedulingOperationConflict(
@@ -490,7 +536,12 @@ class SchedulingService:
             return self.resolve_reconciliation(
                 operation_id,
                 completed=True,
-                expected_active_operation_id=operation_id,
+                expected_active_operation_id=(
+                    None if pointerless_accept else operation_id
+                ),
+                expected_event_version=(
+                    source_state_version + 1 if pointerless_accept else None
+                ),
             )
         except CalendarReconciliationEvidenceError:
             raise
@@ -506,6 +557,7 @@ class SchedulingService:
         completed: bool,
         provider_event_id: str | None = None,
         expected_active_operation_id: str | None = None,
+        expected_event_version: int | None = None,
     ) -> ExternalActionOperation:
         """Resolve a provider-verified ambiguous calendar outcome safely."""
         if not isinstance(completed, bool):
@@ -527,6 +579,11 @@ class SchedulingService:
             expected_active_operation_id = validate_schedule_identifier(
                 expected_active_operation_id, "expected_active_operation_id"
             )
+        if expected_event_version is not None and (
+            type(expected_event_version) is not int
+            or not 1 <= expected_event_version <= (1 << 63) - 1
+        ):
+            raise ValueError("expected_event_version must be a positive SQLite integer.")
         if completed and operation.status == ExternalActionStatus.SUCCEEDED:
             if operation.result is None:
                 raise ValueError("Resolved calendar operation has no durable result.")
@@ -575,6 +632,13 @@ class SchedulingService:
             str(operation.payload.get("event_id", "")), "event_id"
         )
         current = self.get_event(event_id)
+        if (
+            expected_event_version is not None
+            and current.version != expected_event_version
+        ):
+            raise SchedulingOperationConflict(
+                "Calendar event changed before pointerless reconciliation completed."
+            )
         active_operation_id = None
         if expected_active_operation_id is not None:
             active_operation_id = self._repository.get_active_action_operation_id(
