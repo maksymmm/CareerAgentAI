@@ -1041,3 +1041,17 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+## Candidate employer-withdrawal sandbox
+
+The candidate-approved employer-side withdrawal workflow is separate from the
+tracker-only status change. It requires the current owner-scoped application version,
+a prior successful sandbox submission, and a fresh explicit candidate confirmation.
+The provider resolves submission identity from durable server-side history and uses
+only the SQLite no-network sandbox ledger. Ambiguous outcomes are reconciled from
+matching durable evidence; no automatic retry or real employer contact is performed.
+
+A separate-process acceptance starts two independent candidate runtimes over the same
+temporary SQLite database. It proves one withdrawal attempt, one provider effect,
+zero replays, a single succeeded external-action operation, a versioned withdrawn
+tracker state, and a cleared application claim after a timeout-after-effect result.

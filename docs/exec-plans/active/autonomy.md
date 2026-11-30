@@ -1655,7 +1655,22 @@ stale versions, strict body validation, and a rebound-intent retry. This is a
 SQLite sandbox simulation only; it does not contact an employer or claim a
 real-world withdrawal.
 
-Next: add the candidate dashboard's separate employer-withdrawal confirmation and
-status presentation, preserving the existing tracker-only withdrawal as a distinct
-action. Then verify browser restart/reload behavior against the same durable
-operation and provider evidence.
+Candidate dashboard and browser/runtime restart acceptance are covered by the existing
+stacked follow-ups #417 and #424. The next backend proof is separate-process single-winner
+withdrawal, followed by owner-scoped recovery observability.
+
+Candidate employer-withdrawal separate-process acceptance: two spawned Python processes
+each host an independent authenticated RuntimeCandidateApp and loopback WSGI listener
+over the same temporary file-backed SQLite database. The first sandbox provider callback
+is held after the durable operation is claimed and then returns TIMEOUT_AFTER_EFFECT.
+The second authenticated request is started while the first provider callback is held.
+After release, the competing SQLite claim resolves to the durable winner or a conflict;
+the second process's provider outcome plan must never execute. A terminal replay through
+the second process returns the same confirmed result. Durable
+inspection requires one provider attempt, one withdrawal effect, zero replays, one
+SUCCEEDED application.withdraw operation, one WITHDRAWN transition at source version + 1,
+and a cleared application claim. This is an operating-system process-isolation proof,
+not a power-loss durability claim. No real employer, application, message, or calendar
+action is performed.
+Next: add owner-scoped, read-only recovery observability for ambiguous candidate
+external actions without exposing provider or operation identifiers.
