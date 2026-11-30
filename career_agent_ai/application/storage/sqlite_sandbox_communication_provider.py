@@ -172,25 +172,43 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
 
     def verify_delivery(self, operation_id: str) -> DeliveryEvidence:
         operation_id = validate_identifier(operation_id, "operation_id")
-        if self._database.connection.in_transaction:
+        connection = self._database.connection
+        if connection.in_transaction:
             raise PreDeliveryCommunicationError(
                 "Sandbox delivery evidence cannot be verified inside a transaction."
             )
-        self._begin()
         try:
-            row = self._database.connection.execute(
-                "SELECT message_id FROM sandbox_communication_deliveries "
-                "WHERE operation_id = ?",
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error:
+            return DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)
+
+        evidence = DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)
+        try:
+            row = connection.execute(
+                "SELECT delivery.fingerprint, delivery.message_id, delivery.action, "
+                "intent.fingerprint FROM sandbox_communication_deliveries AS delivery "
+                "LEFT JOIN sandbox_communication_intents AS intent "
+                "ON intent.operation_id = delivery.operation_id "
+                "WHERE delivery.operation_id = ?",
                 (operation_id,),
             ).fetchone()
-            message = None if row is None else self._load_message(row[0])
-        finally:
-            self._database.connection.rollback()
-        if row is None:
-            return DeliveryEvidence(DeliveryEvidenceState.ABSENT_CONFIRMED)
-        if message is None:
-            raise ValueError("Sandbox delivery evidence references a missing message.")
-        return DeliveryEvidence(DeliveryEvidenceState.PRESENT, message)
+            if row is None:
+                evidence = DeliveryEvidence(DeliveryEvidenceState.ABSENT_CONFIRMED)
+            elif row[3] is not None and row[0] == row[3] and row[2] in {"send", "reply"}:
+                try:
+                    message = self._load_message(row[1])
+                except (TypeError, ValueError, OverflowError):
+                    message = None
+                if message is not None and message.direction == MessageDirection.OUTBOUND:
+                    evidence = DeliveryEvidence(DeliveryEvidenceState.PRESENT, message)
+        except sqlite3.Error:
+            evidence = DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)
+
+        try:
+            connection.rollback()
+        except sqlite3.Error:
+            return DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)
+        return evidence
 
     def delivery_count(self, operation_id: str) -> int:
         return int(

@@ -1590,3 +1590,20 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Communication provider cross-process evidence hardening: the SQLite sandbox provider
+now returns UNKNOWN when it cannot acquire the evidence writer lock or complete a
+valid delivery lookup, rather than turning contention or corrupt/missing delivery data
+into confirmed absence. A spawned writer pauses after inserting a delivery but before
+commit. A zero-timeout verifier must fail closed as UNKNOWN; a bounded-wait verifier
+must remain blocked and return the exact outbound message only after commit. The
+regression checks dry-run mode, distinct processes, one attempt, one durable delivery
+and zero replays. Recorded in ADR 0004. Next: exact-head CI/review, then verify the
+same UNKNOWN/PRESENT contract through the candidate HTTP reconciliation route.
+
+Communication evidence integrity follow-up: PRESENT now requires the durable delivery
+fingerprint to match its operation intent, an allowed send/reply action, and a valid
+outbound message row. Missing intent rows, fingerprint substitution, non-outbound
+message rows and lookup/schema failures return UNKNOWN. Focused SQLite regressions
+protect each fail-closed case in addition to the cross-process lock race.

@@ -1041,3 +1041,19 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Cross-process communication evidence
+
+The SQLite sandbox communication provider treats lock contention, failed evidence
+lookups, and malformed or orphaned delivery rows as UNKNOWN, never as confirmed
+absence. A separate-process regression holds a delivery insert before commit: a
+zero-timeout verifier returns UNKNOWN, while a bounded-wait verifier returns the
+exact outbound message only after the writer commits. The test proves one durable
+sandbox delivery and zero replays; it does not claim network-provider or distributed
+database consistency.
+
+
+Communication evidence integrity is bound across the delivery ledger, durable intent
+fingerprint, supported action and outbound message row. Orphaned, substituted,
+non-outbound or unreadable records remain UNKNOWN and cannot authorize reconciliation.
