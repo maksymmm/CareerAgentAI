@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate application reconciliation UNKNOWN HTTP contract: a production-composition
+WSGI regression drives the candidate through application approval and a synthetic
+timeout-after-effect submission. Both submitted=true and submitted=false return only
+the sanitized 409 approval_conflict while evidence is UNKNOWN; the application gate,
+state version, submission claim, provider operation, attempt and ledger remain
+unchanged. After a fresh owner-scoped status read and authoritative PRESENT evidence,
+the same action completes with one provider effect and no second attempt. Only
+synthetic identities, temporary SQLite and a no-network provider are used.
+Next: extend the same candidate HTTP fail-closed matrix to interview reconciliation,
+including UNKNOWN, malformed evidence and evidence lookup failures.

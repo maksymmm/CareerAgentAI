@@ -1041,3 +1041,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate application reconciliation with UNKNOWN evidence
+
+The authenticated application-reconciliation endpoint returns a sanitized 409
+approval_conflict for both submitted=true and submitted=false while sandbox provider
+evidence is UNKNOWN. The pending gate, durable state version, application submission
+claim, provider operation, attempt and ledger remain unchanged. After a fresh
+owner-scoped status read and authoritative PRESENT evidence, the same pending action
+can complete without a second provider effect. The regression uses production
+candidate WSGI composition, temporary SQLite and a no-network sandbox provider only.
