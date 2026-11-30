@@ -578,3 +578,27 @@ def test_withdrawal_claim_blocks_concurrent_application_version_advance(tmp_path
             (APPLICATION_ID,),
         ).fetchone()
     assert claim == (None, None)
+
+
+def test_application_update_rejects_orphaned_withdrawal_claim_owner(tmp_path):
+    path = tmp_path / "candidate-withdrawal-orphaned-claim.sqlite"
+    _seed_application(path)
+    database = SQLiteDatabase(str(path))
+    try:
+        applications = SQLiteJobApplicationRepository(database)
+        database.connection.execute(
+            "UPDATE job_applications SET submission_claim_owner_id = ? WHERE application_id = ?",
+            (USER_ID, APPLICATION_ID),
+        )
+        database.connection.commit()
+        current = applications.get_owned(APPLICATION_ID, user_id=USER_ID)
+        assert current is not None
+        concurrent = current.transition(
+            JobApplicationStatus.INTERVIEW,
+            occurred_at=datetime.now(timezone.utc),
+            note="An orphaned claim must fail closed.",
+        )
+        with pytest.raises(ApplicationConflictError, match="in-flight external action"):
+            applications.update(concurrent, expected_version=current.version)
+    finally:
+        database.close()
