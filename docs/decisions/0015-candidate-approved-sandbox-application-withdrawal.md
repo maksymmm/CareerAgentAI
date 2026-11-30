@@ -59,7 +59,7 @@ mutations are used.
 - Provider submission identity is derived from durable server-side history.
 - One stable operation ID is bound to one owner/application pair.
 - A successful provider effect is durably reconciled before the tracker changes.
-- A durable owner/operation claim fences the approved application version during provider execution and is cleared only on confirmed completion or definite no-effect. The application version is atomically claimed before provider execution, preventing a concurrent tracker update from racing the candidate-approved snapshot; the claim survives ambiguous outcomes and is cleared only on confirmed completion or definite no-effect failure.
+- A durable owner/operation claim fences the approved application version before provider execution, survives ambiguous outcomes, and is cleared only on confirmed completion or definite no-effect.
 - The succeeded operation payload and result must exactly match the approved intent and independently verified provider ledger.
 - Restart and no-effect retries reuse the same idempotency key.
 - Owner isolation, state-version fencing, provider evidence, and durable audit
