@@ -1041,3 +1041,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Calendar provider cross-process evidence
+
+The calendar sandbox provider's evidence lookup is tested against an uncommitted effect
+held by a separate OS process. A test-only SQLite trigger pauses the writer after the
+effect row is inserted but before commit; a second process must remain blocked after
+attempting `BEGIN IMMEDIATE`. Once the writer commits, the verifier returns exact
+PRESENT evidence for the accepted event. The durable ledger retains one successful
+attempt, one effect and zero replays. This proves local file-backed SQLite process
+serialization only, not multi-host locking or network-provider consistency.
