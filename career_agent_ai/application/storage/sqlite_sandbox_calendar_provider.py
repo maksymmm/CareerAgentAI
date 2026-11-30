@@ -353,7 +353,10 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         if not isinstance(encoded, str):
             raise ValueError("Sandbox calendar evidence is malformed.")
         try:
-            if len(encoded.encode("utf-8")) > _MAX_CALENDAR_EVENT_SNAPSHOT_BYTES:
+            if (
+                len(encoded) > _MAX_CALENDAR_EVENT_SNAPSHOT_BYTES
+                or len(encoded.encode("utf-8")) > _MAX_CALENDAR_EVENT_SNAPSHOT_BYTES
+            ):
                 raise ValueError("Sandbox calendar evidence is oversized.")
             _require_flat_json_object(encoded)
             value = json.loads(
