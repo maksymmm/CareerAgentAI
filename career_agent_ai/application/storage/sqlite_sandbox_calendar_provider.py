@@ -68,6 +68,36 @@ _CALENDAR_EVENT_NULLABLE_TEXT_FIELDS = (
 )
 _MAX_CALENDAR_EVENT_SNAPSHOT_BYTES = 32 * 1024
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
+_NO_EFFECT_ATTEMPT_OUTCOMES = frozenset({
+    SandboxCalendarOutcome.NO_EFFECT.value,
+    SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT.value,
+})
+_EFFECT_ATTEMPT_OUTCOMES = frozenset({
+    SandboxCalendarOutcome.SUCCESS.value,
+    SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT.value,
+})
+
+
+def _attempt_history_matches(
+    attempts: list[tuple[object, object]], *, effect_present: bool
+) -> bool:
+    """Require a complete, sequential attempt ledger consistent with the effect row."""
+    if not attempts:
+        return False
+    effect_outcome_seen = False
+    for expected_attempt, (attempt_no, outcome) in enumerate(attempts, start=1):
+        if type(attempt_no) is not int or attempt_no != expected_attempt:
+            return False
+        if outcome in _NO_EFFECT_ATTEMPT_OUTCOMES:
+            if effect_outcome_seen:
+                return False
+        elif outcome in _EFFECT_ATTEMPT_OUTCOMES:
+            if effect_outcome_seen or expected_attempt != len(attempts):
+                return False
+            effect_outcome_seen = True
+        else:
+            return False
+    return effect_outcome_seen if effect_present else not effect_outcome_seen
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -284,17 +314,36 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
                 "SELECT fingerprint FROM sandbox_calendar_intents WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
+            attempts = connection.execute(
+                "SELECT attempt_no, outcome FROM sandbox_calendar_attempts "
+                "WHERE operation_id = ? ORDER BY attempt_no",
+                (operation_id,),
+            ).fetchall()
         finally:
             connection.rollback()
         if row is None:
+            if intent is None:
+                if attempts:
+                    raise ValueError("Sandbox calendar attempts exist without a durable intent.")
+                return CalendarEvidence(CalendarEvidenceState.ABSENT_CONFIRMED)
+            if (
+                not _is_sha256_hex(intent[0])
+                or not _attempt_history_matches(attempts, effect_present=False)
+            ):
+                raise ValueError(
+                    "Sandbox calendar absence conflicts with its durable attempt history."
+                )
             return CalendarEvidence(CalendarEvidenceState.ABSENT_CONFIRMED)
         if (
             intent is None
             or not _is_sha256_hex(intent[0])
             or not _is_sha256_hex(row[0])
             or row[0] != intent[0]
+            or not _attempt_history_matches(attempts, effect_present=True)
         ):
-            raise ValueError("Sandbox calendar evidence conflicts with its durable intent.")
+            raise ValueError(
+                "Sandbox calendar evidence conflicts with its durable intent or attempt history."
+            )
         expected_status = {
             "accept": ScheduleStatus.ACCEPTED,
             "decline": ScheduleStatus.DECLINED,
