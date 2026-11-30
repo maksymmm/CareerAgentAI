@@ -1044,11 +1044,11 @@ same maximum. Rejected observations leave provider and durable workflow state un
 
 ## Candidate interview reconciliation evidence
 
-The authenticated candidate \`POST /v1/candidate/runs/{run_id}/interview-reconciliation\`
+The authenticated candidate POST /v1/candidate/runs/{run_id}/interview-reconciliation
 accepts only a strict provider observation bound to the displayed durable state version.
 The runtime verifies the exact calendar operation against durable sandbox evidence.
-An inconclusive (\`UNKNOWN\`) lookup, SQLite contention, provider lookup failure, or
-mismatched evidence returns a sanitized \`409 approval_conflict\`; it cannot be converted
+An inconclusive (UNKNOWN) lookup, SQLite contention, provider lookup failure, or
+mismatched evidence returns a sanitized 409 approval_conflict; it cannot be converted
 into either a candidate-confirmed completion or a confirmed no-effect claim. Both claims
 leave the run version, schedule event, active operation pointer, attempt history and
 provider effect unchanged. Once evidence becomes authoritative, the same pending action

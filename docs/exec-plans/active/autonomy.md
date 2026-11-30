@@ -1594,7 +1594,7 @@ owner-scoped intent discovery after browser reload and version-bound reconciliat
 Candidate interview UNKNOWN-evidence HTTP acceptance: the production-composition
 candidate runtime now has an end-to-end WSGI regression for a calendar acceptance that
 times out after its sandbox effect is durably recorded. While provider verification is
-UNKNOWN, both \`completed=true\` and \`completed=false\` return sanitized 409 without
+UNKNOWN, both completed=true and completed=false return sanitized 409 without
 changing the candidate state version, event snapshot, active operation pointer, durable
 attempt, or effect ledger. A contradictory no-effect claim remains rejected after the
 provider becomes PRESENT; the same pending action then resolves to completion with one
