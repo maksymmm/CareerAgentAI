@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+import re
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -29,7 +31,12 @@ from .models import (
     validate_schedule_identifier,
     validate_timezone_name,
 )
-from .scheduling_repository import SchedulingConflictError, SchedulingRepository
+from .scheduling_repository import (
+    SchedulingConflictError,
+    SchedulingOperationConflict,
+    SchedulingRepository,
+)
+from .calendar_action_fingerprint import calendar_action_fingerprint
 
 
 def _serialize_schedule_event(event: ScheduleEvent) -> dict[str, Any]:
@@ -392,12 +399,102 @@ class SchedulingService:
         """Return durable calendar operation state without executing it."""
         return self._external_actions.get(operation_id)
 
+    def resolve_candidate_action_reconciliation(
+        self,
+        event_id: str,
+        candidate_id: str,
+        *,
+        action_kind: str,
+        source_state_version: int,
+        action_fingerprint: str,
+    ) -> ExternalActionOperation:
+        """Resolve only an owner-bound reschedule whose exact provider effect is present."""
+        event_id = validate_schedule_identifier(event_id, "event_id")
+        candidate_id = validate_schedule_identifier(candidate_id, "candidate_id")
+        if action_kind != "reschedule":
+            raise ValueError("Only reschedule actions support candidate reconciliation.")
+        if (
+            type(source_state_version) is not int
+            or not 1 <= source_state_version <= (1 << 63) - 1
+        ):
+            raise ValueError("source_state_version must be a positive SQLite integer.")
+        if (
+            not isinstance(action_fingerprint, str)
+            or re.fullmatch(r"[0-9a-f]{64}", action_fingerprint) is None
+        ):
+            raise ValueError("action_fingerprint must be a lowercase SHA-256 digest.")
+
+        event = self.get_event(event_id)
+        if event.candidate_id != candidate_id:
+            raise KeyError("Candidate schedule action was not found.")
+        operation_id = self._repository.get_active_action_operation_id(
+            event_id, candidate_id
+        )
+        if operation_id is None:
+            raise KeyError("Candidate schedule action was not found.")
+        operation = self._external_actions.get(operation_id)
+        if operation is None:
+            raise SchedulingOperationConflict("Active calendar operation is missing.")
+        if (
+            operation.action_type != "calendar.reschedule"
+            or operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED
+        ):
+            raise SchedulingOperationConflict(
+                "Candidate reschedule is not awaiting reconciliation."
+            )
+        expected_payload_fields = {
+            "event_id",
+            "event_version",
+            "event_start_at",
+            "event_end_at",
+            "event_timezone_name",
+            "event_status",
+            "start_at",
+            "end_at",
+            "timezone_name",
+        }
+        try:
+            if set(operation.payload) != expected_payload_fields:
+                raise ValueError("Prepared reschedule payload has unexpected fields.")
+            prepared_version = _CalendarActionAdapter._prepared_version(operation.payload)
+            _CalendarActionAdapter._validate_prepared_source(event, operation.payload)
+            expected_fingerprint = calendar_action_fingerprint(
+                operation.operation_id,
+                operation.action_type,
+                operation.payload,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SchedulingOperationConflict(
+                "Candidate reschedule snapshot is no longer valid."
+            ) from exc
+        if (
+            event.version != source_state_version
+            or prepared_version != source_state_version
+            or not hmac.compare_digest(action_fingerprint, expected_fingerprint)
+        ):
+            raise SchedulingOperationConflict(
+                "Candidate reschedule snapshot changed; reload the recovery inbox."
+            )
+        try:
+            return self.resolve_reconciliation(
+                operation_id,
+                completed=True,
+                expected_active_operation_id=operation_id,
+            )
+        except CalendarReconciliationEvidenceError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SchedulingOperationConflict(
+                "Candidate reschedule could not be reconciled against the current event."
+            ) from exc
+
     def resolve_reconciliation(
         self,
         operation_id: str,
         *,
         completed: bool,
         provider_event_id: str | None = None,
+        expected_active_operation_id: str | None = None,
     ) -> ExternalActionOperation:
         """Resolve a provider-verified ambiguous calendar outcome safely."""
         if not isinstance(completed, bool):
@@ -414,6 +511,10 @@ class SchedulingService:
         if provider_event_id is not None:
             provider_event_id = validate_provider_identifier(
                 provider_event_id, "provider_event_id"
+            )
+        if expected_active_operation_id is not None:
+            expected_active_operation_id = validate_schedule_identifier(
+                expected_active_operation_id, "expected_active_operation_id"
             )
         if completed and operation.status == ExternalActionStatus.SUCCEEDED:
             if operation.result is None:
@@ -463,6 +564,15 @@ class SchedulingService:
             str(operation.payload.get("event_id", "")), "event_id"
         )
         current = self.get_event(event_id)
+        active_operation_id = None
+        if expected_active_operation_id is not None:
+            active_operation_id = self._repository.get_active_action_operation_id(
+                event_id, current.candidate_id
+            )
+            if active_operation_id not in {expected_active_operation_id, None}:
+                raise SchedulingOperationConflict(
+                    "Calendar event is now owned by a different action."
+                )
         provider_event_id = self._verify_provider_evidence(
             operation, current, completed, provider_event_id
         )
@@ -514,6 +624,14 @@ class SchedulingService:
             and current.end_at == target_end
             and current.timezone_name == target_timezone
         )
+        if (
+            expected_active_operation_id is not None
+            and active_operation_id is None
+            and not already_completed
+        ):
+            raise SchedulingOperationConflict(
+                "Calendar action claim disappeared before reconciliation."
+            )
         if not already_completed:
             _CalendarActionAdapter._validate_prepared_source(current, operation.payload)
             updated = current.transition(

@@ -25,6 +25,11 @@ class SchedulingRepository(Protocol):
     def get(self, event_id: str) -> ScheduleEvent | None:
         """Return one validated event."""
 
+    def get_active_action_operation_id(
+        self, event_id: str, candidate_id: str
+    ) -> str | None:
+        """Return the active operation only when the event belongs to the candidate."""
+
     def list_candidate(self, candidate_id: str) -> tuple[ScheduleEvent, ...]:
         """Return one candidate's events in chronological order."""
 

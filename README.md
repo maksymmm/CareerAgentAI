@@ -1101,12 +1101,24 @@ The candidate Messages section now separates approval from execution. After revi
 
 ## Candidate schedule action inbox
 
-The authenticated candidate sandbox exposes a bounded, read-only
+The authenticated candidate sandbox exposes a bounded, owner-scoped
 `GET /v1/candidate/schedule-actions` projection for active calendar accept, decline,
-and reschedule operations in the `in_progress` or `reconciliation_required` states. It filters by the authenticated owner in SQLite, validates
-the durable operation against the exact event version/source slot, and returns only
-candidate-safe event and target-slot details. Operation IDs, provider event IDs, and
-application IDs remain private. The endpoint performs no provider I/O, writes, or
-calendar changes; version-bound reconciliation remains a separate explicit workflow.
+and reschedule operations. It validates the durable operation against the exact event
+version/source slot and returns candidate-safe event/target details plus an opaque
+SHA-256 action fingerprint bound to the private operation identity and full payload.
+Operation IDs, provider event IDs, application IDs, and candidate IDs remain private.
 
-The candidate dashboard exposes this projection as a separate read-only recovery inbox. It validates the exact action/event snapshot and target slot, supports bounded keyset pagination, clears all selected recovery state when the bearer token changes, and never invokes a calendar provider or offers a blind retry. Chromium regression coverage verifies owner isolation, private-identifier redaction, and unchanged SQLite bytes.
+For an ambiguous reschedule only, the candidate can submit
+`POST /v1/candidate/schedule-actions/reconcile` with the exact event version,
+fingerprint, and an explicit positive confirmation. The server rechecks the owner,
+active-action pointer, operation status, source snapshot, and fingerprint, then asks
+the local SQLite no-network provider for evidence. Only a PRESENT provider event
+matching the exact target can complete reconciliation. ABSENT or inconclusive
+evidence fails closed; this endpoint cannot mark a no-effect outcome, retry a
+provider action, or create a new calendar effect. The response omits all private IDs.
+
+The dashboard requires a separate checkbox confirmation, validates the returned event
+version/status/target, clears selected recovery state when the bearer token changes,
+and reloads the inbox after reconciliation. Chromium regressions verify one sandbox
+effect, one provider attempt, zero replays, owner isolation, private-ID redaction, and
+restart-safe status restoration. Normal schedule browsing remains read-only.

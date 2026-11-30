@@ -13,10 +13,18 @@ from career_agent_ai.application.api.candidate_approval_api import (
     CandidateApprovalWSGIApp,
     candidate_approval_openapi_document,
 )
+from career_agent_ai.application.external_actions import ExternalActionService
 from career_agent_ai.application.external_actions.external_action_operation import (
     ExternalActionOperation,
     ExternalActionStatus,
 )
+from career_agent_ai.application.scheduling.calendar_adapter import (
+    CalendarReconciliationEvidenceError,
+)
+from career_agent_ai.application.scheduling.scheduling_repository import (
+    SchedulingOperationConflict,
+)
+from career_agent_ai.application.scheduling.scheduling_service import SchedulingService
 from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.scheduling.models import (
     ScheduleEvent,
@@ -32,6 +40,10 @@ from career_agent_ai.application.storage.sqlite_external_action_repository impor
 )
 from career_agent_ai.application.storage.sqlite_scheduling_repository import (
     SQLiteSchedulingRepository,
+)
+from career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
+    SQLiteSandboxCalendarProvider,
+    SandboxCalendarOutcome,
 )
 
 _NOW = datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc)
@@ -125,6 +137,8 @@ def _request(
     path: str = "/v1/candidate/schedule-actions",
     query: str = "",
     token: str | None = "valid",
+    body: dict | None = None,
+    content_type: str = "application/json",
 ):
     statuses = []
     headers_seen = []
@@ -133,13 +147,15 @@ def _request(
         statuses.append(status)
         headers_seen.extend(headers)
 
+    encoded_body = b"" if body is None else json.dumps(body).encode("utf-8")
     environ = {
         "REQUEST_METHOD": method,
         "PATH_INFO": path,
         "QUERY_STRING": query,
         "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
-        "CONTENT_LENGTH": "0",
-        "wsgi.input": BytesIO(b""),
+        "CONTENT_TYPE": content_type,
+        "CONTENT_LENGTH": str(len(encoded_body)),
+        "wsgi.input": BytesIO(encoded_body),
     }
     body = b"".join(app(environ, start_response))
     return statuses[0], headers_seen, json.loads(body)
@@ -148,10 +164,20 @@ def _request(
 class _Loop:
     def __init__(self):
         self.calls = []
+        self.reconciliation_calls = []
 
     def list_schedule_actions(self, **kwargs):
         self.calls.append(kwargs)
         return {"schema_version": 1, "items": [], "next_after": None}
+
+    def resolve_schedule_action_reconciliation(self, event_id, **kwargs):
+        self.reconciliation_calls.append({"event_id": event_id, **kwargs})
+        return {
+            "schema_version": 1,
+            "action_kind": "reschedule",
+            "operation_status": "succeeded",
+            "event": {"event_id": event_id, "state_version": kwargs["source_state_version"] + 1},
+        }
 
 
 def _wsgi(loop):
@@ -194,6 +220,11 @@ def test_schedule_action_projection_discovers_only_owned_active_actions_and_reda
         "end_at": (_NOW + timedelta(days=5, hours=1)).isoformat(),
         "timezone_name": "Europe/Berlin",
     }
+    assert all(
+        len(item["action_fingerprint"]) == 64
+        and all(character in "0123456789abcdef" for character in item["action_fingerprint"])
+        for item in first["items"]
+    )
     assert first["next_after"] is None
     serialized = json.dumps(first)
     assert "private-operation" not in serialized
@@ -386,7 +417,8 @@ def test_schedule_action_openapi_is_explicit_and_contains_no_private_identifiers
     item = schema["properties"]["items"]["items"]
     assert item["additionalProperties"] is False
     assert set(item["required"]) == {
-        "action_kind", "operation_status", "source_state_version", "event", "target"
+        "action_kind", "operation_status", "source_state_version",
+        "action_fingerprint", "event", "target"
     }
     serialized = json.dumps(item)
     for private_name in (
@@ -458,7 +490,9 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
             assert '"event_id": "owned-event"' in detail
             assert '"action_kind": "reschedule"' in detail
             assert '"source_state_version": 1' in detail
-            assert '"recovery_boundary": "read_only_discovery_only"' in detail
+            assert '"recovery_boundary": "provider_evidence_reconciliation_only"' in detail
+            assert page.locator("#schedule-action-reconciliation-panel").is_visible()
+            assert page.locator("#confirm-reschedule-completed").is_disabled()
             assert "private-operation" not in detail
             assert "private-provider" not in detail
             assert "private-application" not in detail
@@ -474,3 +508,332 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
         server.server_close()
         runtime.close()
     assert database_path.read_bytes() == baseline
+
+
+def _seed_timeout_reschedule(path, *, owner: str = "candidate-1", event_id: str = "event-timeout"):
+    """Create one durable reschedule whose sandbox provider timed out after its effect."""
+    database = SQLiteDatabase(str(path))
+    scheduling = SQLiteSchedulingRepository(database)
+    operations = SQLiteExternalActionOperationRepository(database)
+    provider = SQLiteSandboxCalendarProvider(
+        database,
+        plan=lambda _operation_id, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT,
+    )
+    service = SchedulingService(
+        scheduling,
+        provider,
+        ExternalActionService(
+            operations,
+            SchedulingService.action_adapter(provider, scheduling),
+        ),
+        require_provider_evidence=True,
+    )
+    event = ScheduleEvent(
+        event_id=event_id,
+        candidate_id=owner,
+        employer_name="Sandbox Logistics",
+        event_type=ScheduleEventType.INTERVIEW,
+        location="Karlsruhe",
+        start_at=_NOW + timedelta(days=2),
+        end_at=_NOW + timedelta(days=2, hours=1),
+        timezone_name="Europe/Berlin",
+        status=ScheduleStatus.ACCEPTED,
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+    scheduling.create(event)
+    target_start = _NOW + timedelta(days=8)
+    target_end = target_start + timedelta(hours=1)
+    operation_id = f"sandbox-reschedule-{event_id}"
+    service.reschedule(
+        operation_id,
+        event_id,
+        start_at=target_start,
+        end_at=target_end,
+        timezone_name="Europe/Berlin",
+        human_approved=True,
+    )
+    operation = service.get_operation(operation_id)
+    assert operation is not None
+    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert provider.effect_count(operation_id) == 1
+    database.close()
+    return operation_id, target_start, target_end
+
+
+def test_candidate_reschedule_reconciliation_is_owner_version_and_fingerprint_bound(tmp_path):
+    path = tmp_path / "candidate-reschedule-reconcile.sqlite"
+    operation_id, target_start, target_end = _seed_timeout_reschedule(path)
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    try:
+        item = runtime.list_schedule_actions(user_id="candidate-1")["items"][0]
+        result = runtime.resolve_schedule_action_reconciliation(
+            item["event"]["event_id"],
+            user_id="candidate-1",
+            action_kind="reschedule",
+            source_state_version=item["source_state_version"],
+            action_fingerprint=item["action_fingerprint"],
+        )
+        assert result["schema_version"] == 1
+        assert result["action_kind"] == "reschedule"
+        assert result["operation_status"] == "succeeded"
+        assert result["event"]["event_id"] == item["event"]["event_id"]
+        assert result["event"]["state_version"] == item["source_state_version"] + 1
+        assert result["event"]["status"] == "reschedule_requested"
+        assert result["event"]["start_at"] == target_start.isoformat()
+        assert result["event"]["end_at"] == target_end.isoformat()
+        assert "provider_event_id" not in result["event"]
+        assert "application_id" not in result["event"]
+        assert "candidate_id" not in result["event"]
+        assert "operation_id" not in result
+        assert runtime.list_schedule_actions(user_id="candidate-1")["items"] == []
+    finally:
+        runtime.close()
+
+    database = SQLiteDatabase(str(path))
+    effect = database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    assert effect == (0,)
+    assert attempts == 1
+    assert operation.status == ExternalActionStatus.SUCCEEDED
+    database.close()
+
+
+def test_candidate_reschedule_reconciliation_fails_closed_without_present_provider_evidence(tmp_path):
+    path = tmp_path / "candidate-reschedule-absent.sqlite"
+    _seed_action(
+        path,
+        event_id="event-absent",
+        action_type="calendar.reschedule",
+        operation_status=ExternalActionStatus.RECONCILIATION_REQUIRED,
+        event_status=ScheduleStatus.ACCEPTED,
+    )
+    runtime = RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda _: None
+    )
+    try:
+        item = runtime.list_schedule_actions(user_id="candidate-1")["items"][0]
+        with pytest.raises(CalendarReconciliationEvidenceError):
+            runtime.resolve_schedule_action_reconciliation(
+                "event-absent",
+                user_id="candidate-1",
+                action_kind="reschedule",
+                source_state_version=item["source_state_version"],
+                action_fingerprint=item["action_fingerprint"],
+            )
+        with pytest.raises(SchedulingOperationConflict):
+            runtime.resolve_schedule_action_reconciliation(
+                "event-absent",
+                user_id="candidate-1",
+                action_kind="reschedule",
+                source_state_version=item["source_state_version"],
+                action_fingerprint="0" * 64,
+            )
+        with pytest.raises(KeyError):
+            runtime.resolve_schedule_action_reconciliation(
+                "event-absent",
+                user_id="other-candidate",
+                action_kind="reschedule",
+                source_state_version=item["source_state_version"],
+                action_fingerprint=item["action_fingerprint"],
+            )
+    finally:
+        runtime.close()
+
+    database = SQLiteDatabase(str(path))
+    event = SQLiteSchedulingRepository(database).get("event-absent")
+    operation = SQLiteExternalActionOperationRepository(database).get("private-operation-event-absent")
+    active = database.connection.execute(
+        "SELECT active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+        ("event-absent",),
+    ).fetchone()[0]
+    assert event.status == ScheduleStatus.ACCEPTED
+    assert event.version == 1
+    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert active == "private-operation-event-absent"
+    database.close()
+
+
+def test_schedule_action_reconciliation_http_route_is_authenticated_and_strict():
+    loop = _Loop()
+    body = {
+        "schema_version": 1,
+        "event_id": "event-1",
+        "action_kind": "reschedule",
+        "source_state_version": 3,
+        "action_fingerprint": "a" * 64,
+        "confirm_completed": True,
+    }
+    status, headers, result = _request(
+        _wsgi(loop),
+        method="POST",
+        path="/v1/candidate/schedule-actions/reconcile",
+        body=body,
+    )
+    assert status == "200 OK"
+    assert ("Cache-Control", "no-store") in headers
+    assert result["operation_status"] == "succeeded"
+    assert loop.reconciliation_calls == [{
+        "event_id": "event-1",
+        "user_id": "candidate-1",
+        "action_kind": "reschedule",
+        "source_state_version": 3,
+        "action_fingerprint": "a" * 64,
+    }]
+
+    status, headers, result = _request(
+        _wsgi(loop),
+        method="GET",
+        path="/v1/candidate/schedule-actions/reconcile",
+    )
+    assert status == "405 Method Not Allowed"
+    assert ("Allow", "POST") in headers
+    assert result == {"error": "method_not_allowed"}
+
+    status, _, result = _request(
+        _wsgi(loop),
+        method="POST",
+        path="/v1/candidate/schedule-actions/reconcile",
+        body=body,
+        token=None,
+    )
+    assert status == "401 Unauthorized"
+    assert result == {"error": "unauthorized"}
+
+
+@pytest.mark.parametrize("body", [
+    {"schema_version": 1, "event_id": "event-1", "action_kind": "reschedule",
+     "source_state_version": 3, "action_fingerprint": "a" * 64, "confirm_completed": False},
+    {"schema_version": 1, "event_id": "event-1", "action_kind": "decline",
+     "source_state_version": 3, "action_fingerprint": "a" * 64, "confirm_completed": True},
+    {"schema_version": 1, "event_id": "event-1", "action_kind": "reschedule",
+     "source_state_version": 0, "action_fingerprint": "a" * 64, "confirm_completed": True},
+    {"schema_version": 1, "event_id": "bad/event", "action_kind": "reschedule",
+     "source_state_version": 3, "action_fingerprint": "a" * 64, "confirm_completed": True},
+    {"schema_version": 1, "event_id": "event-1", "action_kind": "reschedule",
+     "source_state_version": 3, "action_fingerprint": "A" * 64, "confirm_completed": True},
+    {"schema_version": 1, "event_id": "event-1", "action_kind": "reschedule",
+     "source_state_version": 3, "action_fingerprint": "a" * 64, "confirm_completed": True,
+     "provider_event_id": "invented"},
+])
+def test_schedule_action_reconciliation_rejects_invalid_attestations(body):
+    loop = _Loop()
+    status, _, result = _request(
+        _wsgi(loop),
+        method="POST",
+        path="/v1/candidate/schedule-actions/reconcile",
+        body=body,
+    )
+    assert status == "400 Bad Request"
+    assert result["error"] == "invalid_request"
+    assert loop.reconciliation_calls == []
+
+
+def test_schedule_action_reconciliation_openapi_is_version_bound_and_provider_verified():
+    operation = candidate_approval_openapi_document()["paths"][
+        "/v1/candidate/schedule-actions/reconcile"
+    ]["post"]
+    assert operation["security"] == [{"bearerAuth": []}]
+    schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {
+        "schema_version", "event_id", "action_kind", "source_state_version",
+        "action_fingerprint", "confirm_completed",
+    }
+    assert schema["properties"]["action_kind"] == {"const": "reschedule"}
+    assert schema["properties"]["confirm_completed"] == {"const": True}
+    response = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert response["additionalProperties"] is False
+    assert "provider_event_id" not in json.dumps(response)
+    assert "operation_id" not in json.dumps(response)
+
+
+class _QuietReconciliationUIHandler(WSGIRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+
+def test_candidate_dashboard_reconciles_exact_reschedule_from_sandbox_evidence_without_replay(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    database_path = tmp_path / "candidate-reschedule-reconcile-ui.sqlite"
+    operation_id, target_start, target_end = _seed_timeout_reschedule(
+        database_path, event_id="owned-reschedule"
+    )
+    runtime = RuntimeCandidateApp(
+        database_path=str(database_path),
+        jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "candidate-token" else None,
+    )
+    server = make_server("127.0.0.1", 0, runtime, handler_class=_QuietReconciliationUIHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("candidate-token")
+            page.locator("#list-schedule-actions").click()
+            page.wait_for_function(
+                "document.getElementById('schedule-actions-state').textContent.includes('1 active action')"
+            )
+            page.locator("#owned-schedule-actions button").click()
+            page.wait_for_function(
+                "document.getElementById('schedule-action-reconciliation-panel').hidden === false"
+            )
+            assert page.locator("#confirm-reschedule-completed").is_disabled()
+            page.locator("#schedule-action-reconcile-confirm").check()
+            assert page.locator("#confirm-reschedule-completed").is_enabled()
+            page.locator("#confirm-reschedule-completed").click()
+            page.wait_for_function(
+                "document.getElementById('schedule-actions-state').textContent.includes('Reschedule reconciled')"
+            )
+            assert "no calendar action was retried" in (
+                page.locator("#schedule-actions-state").text_content() or ""
+            )
+            page.locator("#list-events").click()
+            page.wait_for_function(
+                "document.getElementById('events-state').textContent.includes('1 event')"
+            )
+            page.locator("#owned-events button").click()
+            page.wait_for_function(
+                "document.getElementById('event-detail').textContent.includes('reschedule_requested')"
+            )
+            detail = page.locator("#event-detail").text_content() or ""
+            assert target_start.isoformat() in detail
+            assert target_end.isoformat() in detail
+            assert "private-provider" not in detail
+            assert "private-application" not in detail
+            assert not page_errors, "; ".join(page_errors)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        runtime.close()
+
+    database = SQLiteDatabase(str(database_path))
+    effect = database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    attempt_count = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    assert effect == (0,)
+    assert attempt_count == 1
+    assert operation.status == ExternalActionStatus.SUCCEEDED
+    database.close()
