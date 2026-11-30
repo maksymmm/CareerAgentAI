@@ -265,6 +265,11 @@ def test_candidate_interview_recovers_after_os_process_dies_post_calendar_commit
             "WHERE run_id = ? AND execution_claim_owner IS NOT NULL",
             ("1970-01-01T00:00:00+00:00", run_id),
         )
+        database.connection.execute(
+            "UPDATE external_action_operations SET updated_at = ? "
+            "WHERE operation_id = ?",
+            ("1970-01-01T00:00:00+00:00", operation_id),
+        )
         database.connection.commit()
     finally:
         database.close()
