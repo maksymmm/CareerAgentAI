@@ -1052,3 +1052,8 @@ zero-timeout verifier returns UNKNOWN, while a bounded-wait verifier returns the
 exact outbound message only after the writer commits. The test proves one durable
 sandbox delivery and zero replays; it does not claim network-provider or distributed
 database consistency.
+
+
+Communication evidence integrity is bound across the delivery ledger, durable intent
+fingerprint, supported action and outbound message row. Orphaned, substituted,
+non-outbound or unreadable records remain UNKNOWN and cannot authorize reconciliation.

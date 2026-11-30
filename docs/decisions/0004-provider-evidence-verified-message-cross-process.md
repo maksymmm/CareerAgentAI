@@ -22,7 +22,7 @@ delivery row but before commit. An independent verifier with zero busy timeout m
 return UNKNOWN, never confirmed absence. A second verifier with a bounded busy timeout
 must remain blocked while the writer owns the transaction and return the exact PRESENT
 outbound message only after commit. The test also checks distinct process IDs, dry-run
-mode, one successful attempt, one durable delivery, and zero replays.
+mode, one successful attempt, one durable delivery, and zero replays. Additional regressions corrupt the intent\nfingerprint, remove its intent row, change the stored message direction, and remove\nthe delivery table; each case must return UNKNOWN.
 
 ## Consequences
 

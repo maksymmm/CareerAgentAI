@@ -1601,3 +1601,9 @@ must remain blocked and return the exact outbound message only after commit. The
 regression checks dry-run mode, distinct processes, one attempt, one durable delivery
 and zero replays. Recorded in ADR 0004. Next: exact-head CI/review, then verify the
 same UNKNOWN/PRESENT contract through the candidate HTTP reconciliation route.
+
+Communication evidence integrity follow-up: PRESENT now requires the durable delivery
+fingerprint to match its operation intent, an allowed send/reply action, and a valid
+outbound message row. Missing intent rows, fingerprint substitution, non-outbound
+message rows and lookup/schema failures return UNKNOWN. Focused SQLite regressions
+protect each fail-closed case in addition to the cross-process lock race.

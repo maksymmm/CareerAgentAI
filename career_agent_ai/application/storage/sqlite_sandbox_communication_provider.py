@@ -185,18 +185,21 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         evidence = DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)
         try:
             row = connection.execute(
-                "SELECT message_id FROM sandbox_communication_deliveries "
-                "WHERE operation_id = ?",
+                "SELECT delivery.fingerprint, delivery.message_id, delivery.action, "
+                "intent.fingerprint FROM sandbox_communication_deliveries AS delivery "
+                "LEFT JOIN sandbox_communication_intents AS intent "
+                "ON intent.operation_id = delivery.operation_id "
+                "WHERE delivery.operation_id = ?",
                 (operation_id,),
             ).fetchone()
             if row is None:
                 evidence = DeliveryEvidence(DeliveryEvidenceState.ABSENT_CONFIRMED)
-            else:
+            elif row[3] is not None and row[0] == row[3] and row[2] in {"send", "reply"}:
                 try:
-                    message = self._load_message(row[0])
+                    message = self._load_message(row[1])
                 except (TypeError, ValueError, OverflowError):
                     message = None
-                if message is not None:
+                if message is not None and message.direction == MessageDirection.OUTBOUND:
                     evidence = DeliveryEvidence(DeliveryEvidenceState.PRESENT, message)
         except sqlite3.Error:
             evidence = DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)

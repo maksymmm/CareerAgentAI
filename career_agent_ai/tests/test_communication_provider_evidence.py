@@ -335,3 +335,48 @@ def test_cross_process_delivery_evidence_fails_closed_until_commit(tmp_path):
         assert delivery == ("send", 0)
     finally:
         restarted.close()
+
+
+
+def test_provider_returns_unknown_for_corrupt_or_unbound_delivery_evidence(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "corrupt-delivery-evidence.db"))
+    provider = SQLiteSandboxCommunicationProvider(database)
+    base = _message()
+
+    orphaned = CommunicationMessage(
+        **{**base.__dict__, "message_id": "message-orphaned"}
+    )
+    provider.send("send:orphaned", orphaned)
+    database.connection.execute(
+        "DELETE FROM sandbox_communication_intents WHERE operation_id = ?",
+        ("send:orphaned",),
+    )
+    database.connection.commit()
+    assert provider.verify_delivery("send:orphaned").state == DeliveryEvidenceState.UNKNOWN
+
+    mismatched = CommunicationMessage(
+        **{**base.__dict__, "message_id": "message-mismatched"}
+    )
+    provider.send("send:mismatched", mismatched)
+    database.connection.execute(
+        "UPDATE sandbox_communication_intents SET fingerprint = ? WHERE operation_id = ?",
+        ("0" * 64, "send:mismatched"),
+    )
+    database.connection.commit()
+    assert provider.verify_delivery("send:mismatched").state == DeliveryEvidenceState.UNKNOWN
+
+    non_outbound = CommunicationMessage(
+        **{**base.__dict__, "message_id": "message-non-outbound"}
+    )
+    provider.send("send:non-outbound", non_outbound)
+    database.connection.execute(
+        "UPDATE sandbox_communication_messages SET direction = ? WHERE message_id = ?",
+        (MessageDirection.DRAFT.value, "message-non-outbound"),
+    )
+    database.connection.commit()
+    assert provider.verify_delivery("send:non-outbound").state == DeliveryEvidenceState.UNKNOWN
+
+    database.connection.execute("DROP TABLE sandbox_communication_deliveries")
+    database.connection.commit()
+    assert provider.verify_delivery("send:missing-table").state == DeliveryEvidenceState.UNKNOWN
+    database.close()
