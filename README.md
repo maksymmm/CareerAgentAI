@@ -1041,3 +1041,17 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+The SQLite sandbox application-submission provider is also exercised from two
+independently spawned OS processes with separate connections. Both submit the same
+durable idempotency key and exact intent after a shared barrier; both receive the same
+provider result while the ledger retains one attempt, one effect and exactly one
+idempotent replay. The test uses only the no-network provider and synthetic application
+data; it proves local SQLite process concurrency, not multi-host distributed locking.
+
+
+The CI workflow now enforces both the pytest-cov 90% threshold and an independent
+two-decimal `coverage report --fail-under=90` check. The independent step runs after
+pytest even when the test step fails, and a repository regression test protects the
+workflow contract from accidental removal.

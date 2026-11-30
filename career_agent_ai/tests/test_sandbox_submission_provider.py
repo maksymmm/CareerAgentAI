@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import multiprocessing
+import os
 import sqlite3
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -12,6 +14,9 @@ from threading import Barrier, Thread
 import pytest
 
 from career_agent_ai.application.api import candidate_approval_openapi_document
+from career_agent_ai_test_support.submission_provider import (
+    concurrent_submission_process as _concurrent_submission_process,
+)
 from career_agent_ai.application.career import ApplicationSubmissionService
 from career_agent_ai.application.career.application_submission import PreSubmissionError
 from career_agent_ai.application.external_actions import (
@@ -580,3 +585,76 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
     assert methods == {"post"}
     assert "409" in paths[route]["post"]["responses"]
     assert not [p for p in paths if "ledger" in p or "provider" in p or "sandbox-" in p]
+
+
+
+def test_concurrent_submissions_with_one_key_produce_one_effect_across_processes(path):
+    initialized = Stack(path)
+    initialized.close()
+
+    context = multiprocessing.get_context("spawn")
+    start_barrier = context.Barrier(3)
+    ready_events = (context.Event(), context.Event())
+    processes = []
+    receivers = []
+    results = []
+    arguments = (
+        str(path),
+        start_barrier,
+        OP,
+        "job-1",
+        "application-1",
+        CONTENT,
+        DIGEST,
+        SNAPSHOT,
+    )
+
+    try:
+        for ready in ready_events:
+            receiver, sender = context.Pipe(duplex=False)
+            process = context.Process(
+                target=_concurrent_submission_process,
+                args=(arguments[0], ready, start_barrier, sender, *arguments[2:]),
+            )
+            process.start()
+            sender.close()
+            processes.append(process)
+            receivers.append(receiver)
+            assert ready.wait(timeout=20), "submission worker did not finish initialization"
+
+        start_barrier.wait(timeout=20)
+        for receiver, process in zip(receivers, processes, strict=True):
+            assert receiver.poll(30), "submission worker did not report within 30 seconds"
+            result = receiver.recv()
+            process.join(timeout=15)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+            assert process.exitcode == 0
+            assert "error" not in result, result
+            results.append(result)
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        for receiver in receivers:
+            receiver.close()
+
+    assert len(results) == 2
+    assert results[0]["pid"] != results[1]["pid"]
+    assert all(result["pid"] != os.getpid() for result in results)
+    assert all(result["is_dry_run"] is True for result in results)
+    assert results[0]["result"] == results[1]["result"]
+    assert results[0]["result"]["provider_submission_id"] == "fake:application-1"
+
+    verifier = Stack(path)
+    try:
+        entries = verifier.provider.ledger_entries()
+        assert len(entries) == 1
+        assert entries[0].idempotency_key == OP
+        assert entries[0].replays == 1
+        assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+        assert verifier.provider.observe(OP) == entries[0]
+    finally:
+        verifier.close()
