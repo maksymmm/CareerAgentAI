@@ -1605,3 +1605,14 @@ tamper, pagination/restart, read-only, and malformed-input tests cover the contr
 No calendar provider is called and no action is executed by discovery.
 Next: add the dashboard recovery surface and version-bound candidate reconciliation
 for reschedule actions, backed only by independently verified sandbox provider evidence.
+
+
+Candidate calendar concurrency hardening (ADR 0054): the shared external-action
+service preserves live `in_progress` claims for a bounded grace period, promotes only
+expired operations to reconciliation without provider replay, and returns a concurrent
+terminal winner after a lost compare-and-swap. A prepared-claim loser can observe the
+winner only when operation identity, action type and immutable payload match. A
+calendar-specific SQLite sandbox regression repeats the same approved accept from a
+second independent connection inside the provider callback and proves one effect,
+one attempt and zero replays. Next: carry this concurrency contract through all
+candidate calendar recovery and provider-evidence paths.
