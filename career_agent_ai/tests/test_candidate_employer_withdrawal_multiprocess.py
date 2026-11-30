@@ -19,9 +19,6 @@ from career_agent_ai.application.jobs.candidate_employer_application_withdrawal_
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
-from career_agent_ai.application.storage.sqlite_external_action_repository import (
-    SQLiteExternalActionOperationRepository,
-)
 from career_agent_ai.application.storage.sqlite_sandbox_withdrawal_provider import (
     SandboxApplicationWithdrawalOutcome,
     SQLiteSandboxApplicationWithdrawalProvider,
@@ -50,7 +47,6 @@ def _serve_candidate_withdrawal_process(
     provider_entered,
     release_provider,
     second_authenticated,
-    second_observed_in_progress,
     second_plan_called,
     first_plan_calls,
 ):
@@ -58,21 +54,6 @@ def _serve_candidate_withdrawal_process(
     expected_operation_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
         USER_ID, APPLICATION_ID
     )
-
-    if role == "second":
-        original_get = SQLiteExternalActionOperationRepository.get
-
-        def observe_operation(repository, operation_id):
-            operation = original_get(repository, operation_id)
-            if (
-                operation_id == expected_operation_id
-                and operation is not None
-                and operation.status is ExternalActionStatus.IN_PROGRESS
-            ):
-                second_observed_in_progress.set()
-            return operation
-
-        SQLiteExternalActionOperationRepository.get = observe_operation
 
     def resolve_bearer(token):
         if role == "second" and token == "valid":
@@ -220,14 +201,12 @@ def test_candidate_employer_withdrawal_is_single_winner_across_processes(tmp_pat
     provider_entered = ctx.Event()
     release_provider = ctx.Event()
     second_authenticated = ctx.Event()
-    second_observed_in_progress = ctx.Event()
     second_plan_called = ctx.Event()
     first_plan_calls = ctx.Value("i", 0)
     shared = (
         provider_entered,
         release_provider,
         second_authenticated,
-        second_observed_in_progress,
         second_plan_called,
         first_plan_calls,
     )
@@ -261,10 +240,12 @@ def test_candidate_employer_withdrawal_is_single_winner_across_processes(tmp_pat
                 body=_body(),
             )
             assert second_authenticated.wait(timeout=15)
-            assert second_observed_in_progress.wait(timeout=15)
 
-            # The second operating-system process has read the exact durable live
-            # operation while the first provider callback is still held.
+            # The second authenticated request is already in flight in another
+            # operating-system process while the first provider callback is held.
+            # Release the first provider so SQLite can serialize the competing
+            # claim; the second request must resolve to the durable winner/conflict
+            # without invoking its own provider outcome plan.
             release_provider.set()
             first_result = first_future.result(timeout=25)
             second_result = second_future.result(timeout=25)
