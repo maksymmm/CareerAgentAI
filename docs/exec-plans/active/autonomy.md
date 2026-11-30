@@ -1711,3 +1711,20 @@ tracker reaches withdrawn.
 
 Next: prove inbox reads during a live separate-process withdrawal claim and verify
 that listing never blocks or changes the provider attempt/effect ledger.
+
+
+## Bounded candidate employer-withdrawal recovery scan
+
+The owner-scoped withdrawal recovery projection now uses one globally ordered
+keyset query for all eligible application states. A partial index on
+`(user_id, application_id)` contains only `applied`, `interview` and `offer`
+rows, so the single `LIMIT 251` query bounds the database candidate set across
+all three states and preserves application-ID ordering without a temporary sort.
+The previous per-status query applied the 251-row cap independently three times,
+allowing up to 753 candidate rows to be materialized before the global slice.
+Regression coverage checks the selected partial index, absence of a temporary
+ORDER BY B-tree, one candidate query, and the 250-row sparse-page cursor boundary.
+
+Next: prove keyset pagination remains monotonic when eligible applications change
+state between page requests, without skipping a still-eligible row or repeating an
+already returned application.
