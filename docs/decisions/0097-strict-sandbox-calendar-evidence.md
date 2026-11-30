@@ -47,3 +47,13 @@ The sandbox can no longer turn malformed or rebound calendar evidence into a pos
 reconciliation result. Existing canonical snapshots remain compatible. The stricter
 decoder is intentionally limited to the SQLite sandbox provider; production provider
 contracts must supply their own authoritative evidence validation.
+
+
+## Negative-evidence history
+
+ABSENT_CONFIRMED is now gated by the durable attempt ledger as well as the absence of an
+effect row. If no intent and no attempts exist, the provider confirms that it never
+started. If an intent exists, the ledger must be contiguous from attempt 1 and contain
+only NO_EFFECT or INTERRUPTED_BEFORE_EFFECT outcomes. A missing effect row alongside
+SUCCESS or TIMEOUT_AFTER_EFFECT, a missing intent/attempt, an attempt gap, or an unknown
+outcome is inconclusive. The verifier never converts contradictory history into absence.
