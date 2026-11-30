@@ -348,6 +348,8 @@ event/status/slot and provider event ID, while a no-effect claim requires author
 absence under a SQLite writer lock. The provider is dry-run only and never contacts or
 modifies a real calendar.
 
+A candidate process that exits after the sandbox calendar effect commits can restart against the same SQLite database. The published `POST /v1/candidate/runs/{run_id}/continue` recovery path detects the durable `in_progress` operation and moves it to `reconciliation_required` without invoking the calendar provider again; the candidate then resolves the same approved operation only after matching provider evidence is available. A spawned-process regression terminates the worker immediately after the effect commit and verifies one attempt, one effect and zero replays.
+
 The candidate sandbox offers Clear this tab's session: it removes the bearer token,
 profile/start inputs and all loaded run/application/event data, invalidates pending
 reads/starts and disables approval prompts without making a network request. This is
