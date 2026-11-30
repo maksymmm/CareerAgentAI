@@ -1573,16 +1573,17 @@ def test_candidate_sandbox_discovers_pending_reschedules_across_multiple_pages(t
             items.first.wait_for()
             assert items.count() == 25
             assert not page.locator("#next-pending-reschedules").is_disabled()
-            first_page_ids = items.evaluate_all(
-                "nodes => nodes.map(node => node.getAttribute('aria-label'))"
-            )
+            first_page_ids = [
+                items.nth(index).get_attribute("aria-label") for index in range(25)
+            ]
 
             page.locator("#next-pending-reschedules").click()
             page.locator("#pending-reschedule-items button").nth(25).wait_for()
             assert page.locator("#next-pending-reschedules").is_disabled()
-            all_ids = page.locator("#pending-reschedule-items button").evaluate_all(
-                "nodes => nodes.map(node => node.getAttribute('aria-label'))"
-            )
+            all_items = page.locator("#pending-reschedule-items button")
+            all_ids = [
+                all_items.nth(index).get_attribute("aria-label") for index in range(26)
+            ]
             expected_ids = [
                 f"Review pending reschedule for event {event.event_id}"
                 for event in events
