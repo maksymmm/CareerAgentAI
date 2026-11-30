@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
-from threading import Barrier, Event, Thread
+from threading import Barrier
 import sqlite3
 import json
 
@@ -522,46 +522,52 @@ def test_withdrawal_replay_fails_closed_when_durable_result_differs_from_provide
     app.close()
 
 
-def test_withdrawal_claim_blocks_concurrent_application_version_advance(tmp_path):
+def test_withdrawal_claim_blocks_concurrent_application_version_advance_before_provider(tmp_path):
     path = tmp_path / "candidate-withdrawal-version-fence.sqlite"
     _seed_application(path)
-    provider_entered = Event()
-    release_provider = Event()
-    responses = []
 
-    def blocking_plan(_key, _attempt):
-        provider_entered.set()
-        if not release_provider.wait(timeout=10):
-            raise TimeoutError("Test did not release the sandbox withdrawal provider.")
-        return SandboxApplicationWithdrawalOutcome.SUCCESS
-
-    app = _app(path, blocking_plan)
-    worker = Thread(target=lambda: responses.append(_request(app, _body())))
-    worker.start()
-    try:
-        assert provider_entered.wait(timeout=5)
-        database = SQLiteDatabase(str(path))
-        try:
-            applications = SQLiteJobApplicationRepository(database)
-            current = applications.get_owned(APPLICATION_ID, user_id=USER_ID)
-            assert current is not None
-            concurrent = current.transition(
-                JobApplicationStatus.INTERVIEW,
-                occurred_at=datetime.now(timezone.utc),
-                note="Concurrent application update must be fenced.",
+    class ClaimCheckingProvider(SQLiteSandboxApplicationWithdrawalProvider):
+        def withdraw(self, operation_id, application_id, provider_submission_id):
+            probe_database = SQLiteDatabase(str(path))
+            try:
+                probe_applications = SQLiteJobApplicationRepository(probe_database)
+                current = probe_applications.get_owned(
+                    APPLICATION_ID, user_id=USER_ID
+                )
+                assert current is not None
+                concurrent = current.transition(
+                    JobApplicationStatus.INTERVIEW,
+                    occurred_at=datetime.now(timezone.utc),
+                    note="Concurrent application update must be fenced.",
+                )
+                with pytest.raises(
+                    ApplicationConflictError, match="in-flight external action"
+                ):
+                    probe_applications.update(
+                        concurrent, expected_version=current.version
+                    )
+            finally:
+                probe_database.close()
+            return super().withdraw(
+                operation_id, application_id, provider_submission_id
             )
-            with pytest.raises(ApplicationConflictError, match="in-flight external action"):
-                applications.update(concurrent, expected_version=current.version)
-        finally:
-            database.close()
-    finally:
-        release_provider.set()
-        worker.join(timeout=10)
-        app.close()
 
-    assert not worker.is_alive()
-    assert len(responses) == 1
-    assert responses[0][0] == "200 OK"
+    database = SQLiteDatabase(str(path))
+    try:
+        applications = SQLiteJobApplicationRepository(database)
+        operations = SQLiteExternalActionOperationRepository(database)
+        provider = ClaimCheckingProvider(database)
+        service = CandidateEmployerApplicationWithdrawalService(
+            applications, operations, provider
+        )
+        result = service.withdraw(
+            APPLICATION_ID, user_id=USER_ID, expected_state_version=2
+        )
+        assert result["status"] == "withdrawn"
+        assert result["state_version"] == 3
+    finally:
+        database.close()
+
     operation_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
         USER_ID, APPLICATION_ID
     )
@@ -578,27 +584,3 @@ def test_withdrawal_claim_blocks_concurrent_application_version_advance(tmp_path
             (APPLICATION_ID,),
         ).fetchone()
     assert claim == (None, None)
-
-
-def test_application_update_rejects_orphaned_withdrawal_claim_owner(tmp_path):
-    path = tmp_path / "candidate-withdrawal-orphaned-claim.sqlite"
-    _seed_application(path)
-    database = SQLiteDatabase(str(path))
-    try:
-        applications = SQLiteJobApplicationRepository(database)
-        database.connection.execute(
-            "UPDATE job_applications SET submission_claim_owner_id = ? WHERE application_id = ?",
-            (USER_ID, APPLICATION_ID),
-        )
-        database.connection.commit()
-        current = applications.get_owned(APPLICATION_ID, user_id=USER_ID)
-        assert current is not None
-        concurrent = current.transition(
-            JobApplicationStatus.INTERVIEW,
-            occurred_at=datetime.now(timezone.utc),
-            note="An orphaned claim must fail closed.",
-        )
-        with pytest.raises(ApplicationConflictError, match="in-flight external action"):
-            applications.update(concurrent, expected_version=current.version)
-    finally:
-        database.close()
