@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import queue
 import sqlite3
@@ -147,9 +148,19 @@ def _start_process(ctx, database_path, role, shared):
         state, value = ready_queue.get(timeout=20)
     except queue.Empty as exc:
         process.join(timeout=1)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=10)
+        ready_queue.close()
+        ready_queue.join_thread()
         raise AssertionError("Candidate WSGI process did not become ready.") from exc
     if state != "ready":
         process.join(timeout=1)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=10)
+        ready_queue.close()
+        ready_queue.join_thread()
         raise AssertionError("Candidate WSGI process failed to start: " + str(value))
     return process, stop_event, ready_queue, "http://127.0.0.1:" + str(value)
 
@@ -160,16 +171,12 @@ def _request(url, *, method, body=None):
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
-        data = __import__("json").dumps(body, separators=(",", ":")).encode("utf-8")
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
     request = Request(url, data=data, headers=headers, method=method)
     try:
         with urlopen(request, timeout=20) as response:
-            import json
-
             return response.status, json.loads(response.read())
     except HTTPError as error:
-        import json
-
         return error.code, json.loads(error.read())
 
 
