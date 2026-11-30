@@ -1222,7 +1222,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                         **common_responses,
                         "409": {
                             "description": (
-                                "Observed state is stale or another execution owns the run"
+                                "Observed state is stale, provider evidence is inconclusive, or another execution owns the run"
                             ),
                             "content": content(approval_conflict_schema),
                         },

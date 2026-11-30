@@ -1590,3 +1590,16 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate message reconciliation UNKNOWN HTTP contract: a production-composition WSGI
+regression now drives the full candidate workflow to an ambiguous sandbox delivery, then
+submits both delivered=true and delivered=false while provider evidence is UNKNOWN.
+Both requests return only the sanitized 409 approval_conflict; the reconciliation gate,
+state version, draft direction, execution lease, provider attempt and durable effect stay
+unchanged. After a fresh owner-scoped status read and authoritative PRESENT evidence, the
+same action resolves to complete with exactly one durable delivery and zero replays.
+OpenAPI now documents inconclusive provider evidence as a conflict. The test uses only
+synthetic identities, temporary SQLite and a no-network provider.
+Next: extend the same candidate HTTP fail-closed matrix to application and interview
+reconciliation, including UNKNOWN, malformed evidence and evidence lookup failures.

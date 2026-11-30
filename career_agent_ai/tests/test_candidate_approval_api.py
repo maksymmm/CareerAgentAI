@@ -3154,3 +3154,204 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+
+def test_unknown_message_evidence_fails_closed_over_candidate_http_without_mutation(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    from career_agent_ai.application.career.autonomous_loop_models import (
+        CareerLoopRequest,
+    )
+    from career_agent_ai.application.communication.communication_adapter import (
+        DeliveryEvidence,
+        DeliveryEvidenceState,
+    )
+    from career_agent_ai.application.jobs.company import Company
+    from career_agent_ai.application.jobs.job import Job
+    from career_agent_ai.application.jobs.location import Location
+    from career_agent_ai.application.runtime import composition
+    from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+    from career_agent_ai.application.storage.sqlite_sandbox_communication_provider import (
+        SandboxCommunicationOutcome,
+        SQLiteSandboxCommunicationProvider,
+    )
+
+    class ControlledEvidenceProvider(SQLiteSandboxCommunicationProvider):
+        allow_present = False
+
+        def __init__(self, database):
+            super().__init__(
+                database,
+                lambda _operation_id, _attempt: SandboxCommunicationOutcome.TIMEOUT_AFTER_EFFECT,
+            )
+
+        def verify_delivery(self, operation_id):
+            if not type(self).allow_present:
+                return DeliveryEvidence(DeliveryEvidenceState.UNKNOWN)
+            return super().verify_delivery(operation_id)
+
+    monkeypatch.setattr(
+        composition, "SQLiteSandboxCommunicationProvider", ControlledEvidenceProvider
+    )
+    database_path = str(tmp_path / "candidate-unknown-message.sqlite")
+    user_id = "candidate-1"
+    run_id = "unknown-message-http"
+    operation_id = f"{run_id}:message-send"
+    message_id = f"{run_id}:message"
+    job = Job.create(
+        job_id="job-1",
+        title="Logistics Coordinator",
+        company=Company("company-1", "Acme Logistics"),
+        location=Location("Germany", "Karlsruhe"),
+        description="Warehouse logistics coordination",
+        created_at=datetime(2026, 11, 10, 9, tzinfo=timezone.utc),
+    )
+    runtime = composition.RuntimeCandidateApp(
+        database_path=database_path,
+        jobs=(job,),
+        resolve_bearer=lambda token: user_id if token == "valid" else None,
+    )
+
+    def approve_current_gate():
+        prompt = runtime.get_candidate_approval_prompt(run_id, user_id=user_id)
+        return runtime.resume_candidate_submission(
+            user_id=user_id,
+            submission=CandidateApprovalSubmission(
+                run_id=prompt.run_id,
+                state_version=prompt.state_version,
+                action_fingerprint=prompt.action_fingerprint,
+                decision=ApprovalDecision.APPROVE,
+            ),
+        )
+
+    def durable_snapshot():
+        database = SQLiteDatabase(database_path)
+        try:
+            connection = database.connection
+            operation = connection.execute(
+                "SELECT status FROM external_action_operations WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            message = connection.execute(
+                "SELECT direction FROM communication_messages WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            attempts = tuple(
+                connection.execute(
+                    "SELECT outcome FROM sandbox_communication_attempts "
+                    "WHERE operation_id = ? ORDER BY attempt_no",
+                    (operation_id,),
+                ).fetchall()
+            )
+            delivery = connection.execute(
+                "SELECT COUNT(*), COALESCE(MAX(replays), 0) "
+                "FROM sandbox_communication_deliveries WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            loop = connection.execute(
+                "SELECT version, phase, execution_claim_owner, execution_claim_expires_at "
+                "FROM autonomous_career_loops WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            return (
+                None if operation is None else operation[0],
+                None if message is None else message[0],
+                attempts,
+                delivery,
+                loop,
+            )
+        finally:
+            database.close()
+
+    status_path = f"/v1/candidate/runs/{run_id}/status"
+    reconciliation_path = f"/v1/candidate/runs/{run_id}/message-reconciliation"
+
+    try:
+        started = runtime.start(
+            CareerLoopRequest(
+                user_id=user_id,
+                keyword="Logistics",
+                candidate_profile=(
+                    "Logistics professional with warehouse picking, packing, "
+                    "inventory control and workflow coordination experience."
+                ),
+                sender="candidate@example.test",
+                recipient="recruiter@example.test",
+            ),
+            run_id=run_id,
+        )
+        assert started.phase.value == "application_approval"
+        assert approve_current_gate().phase.value == "message_approval"
+
+        ambiguous = approve_current_gate()
+        assert ambiguous.phase.value == "message_reconciliation"
+
+        (status, _), observed = request(
+            runtime, method="GET", path=status_path
+        )
+        assert status == "200 OK"
+        assert observed["phase"] == "message_reconciliation"
+        observed_version = observed["state_version"]
+        baseline = durable_snapshot()
+        assert baseline[0] == "reconciliation_required"
+        assert baseline[1] == "draft"
+        assert baseline[2] == (("timeout_after_effect",),)
+        assert baseline[3] == (1, 0)
+        assert baseline[4] == (
+            observed_version, "message_reconciliation", None, None
+        )
+
+        for delivered in (True, False):
+            (status, headers), body = request(
+                runtime,
+                method="POST",
+                path=reconciliation_path,
+                body={
+                    "schema_version": 1,
+                    "state_version": observed_version,
+                    "delivered": delivered,
+                },
+            )
+            assert status == "409 Conflict"
+            assert body == {"error": "approval_conflict"}
+            assert ("Cache-Control", "no-store") in headers
+
+            (status, _), refreshed = request(
+                runtime, method="GET", path=status_path
+            )
+            assert status == "200 OK"
+            assert refreshed["phase"] == "message_reconciliation"
+            assert refreshed["state_version"] == observed_version
+            assert durable_snapshot() == baseline
+
+        # Once the provider can return authoritative PRESENT evidence, a fresh
+        # owner-scoped status read allows the same pending action to be resolved.
+        ControlledEvidenceProvider.allow_present = True
+        (status, _), fresh = request(runtime, method="GET", path=status_path)
+        assert status == "200 OK"
+        assert fresh["state_version"] == observed_version
+        (status, _), resolved = request(
+            runtime,
+            method="POST",
+            path=reconciliation_path,
+            body={
+                "schema_version": 1,
+                "state_version": fresh["state_version"],
+                "delivered": True,
+            },
+        )
+        assert status == "200 OK"
+        assert resolved == {"run_id": run_id, "phase": "complete"}
+
+        final = durable_snapshot()
+        assert final[0] == "succeeded"
+        assert final[1] == "outbound"
+        assert final[2] == baseline[2]
+        assert final[3] == baseline[3]
+        assert final[4][0] > observed_version
+        assert final[4][1] == "complete"
+        assert final[4][2:] == (None, None)
+    finally:
+        runtime.close()
