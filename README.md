@@ -1056,3 +1056,10 @@ writer-reserved SQLite snapshot and performs no provider effect.
 CI also enforces coverage independently after pytest with
 python -m coverage report --precision=2 --fail-under=90; this second gate still runs
 after a failed pytest step unless the job is cancelled.
+
+
+Negative calendar evidence is also bound to the complete durable attempt ledger. ABSENT_CONFIRMED
+is returned only when the operation has no effect and its attempts are a contiguous sequence
+of NO_EFFECT or INTERRUPTED_BEFORE_EFFECT outcomes. A missing effect row alongside a
+SUCCESS or TIMEOUT_AFTER_EFFECT attempt, an incomplete attempt sequence, or attempts
+without their intent fails closed as inconclusive evidence.
