@@ -1701,10 +1701,12 @@ def test_pointerless_accept_stale_snapshot_after_cross_process_mutation_returns_
             path="/v1/candidate/schedule-actions/reconcile",
             token="candidate-token",
             body={
+                "schema_version": 1,
                 "event_id": item["event"]["event_id"],
                 "action_kind": item["action_kind"],
                 "source_state_version": item["source_state_version"],
                 "action_fingerprint": item["action_fingerprint"],
+                "confirm_completed": True,
             },
         )
         assert status == "409 Conflict"
