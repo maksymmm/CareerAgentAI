@@ -240,7 +240,7 @@ def test_unknown_application_evidence_fails_closed_over_candidate_http_without_m
         assert final[1][0] == "applied"
         assert final[1][2:] == (None, None)
         assert final[2] == baseline[2]
-        assert final[3] == (1, 1, provider_submission_id)
+        assert final[3] == baseline[3]
         assert final[4][0] > observed_version
         assert final[4][1] == "complete"
         assert final[4][2:] == (None, None)
