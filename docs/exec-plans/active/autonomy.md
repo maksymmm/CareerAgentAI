@@ -1604,3 +1604,12 @@ The full CI test job now runs an independent two-decimal coverage CLI gate after
 including when pytest fails unless cancelled.
 Next: continue candidate-facing calendar recovery and version-bound decline/reschedule
 workflows on isolated branches while independent review of existing PRs is pending.
+
+
+Negative calendar evidence now validates the full durable attempt sequence in the same
+writer-reserved snapshot. ABSENT_CONFIRMED requires either no intent and no attempts, or
+a valid intent plus contiguous attempts containing only NO_EFFECT / INTERRUPTED_BEFORE_EFFECT.
+A missing effect row with SUCCESS / TIMEOUT_AFTER_EFFECT, missing intent/attempt rows,
+sequence gaps, or unknown outcomes remains inconclusive and cannot reopen the operation.
+Next: continue candidate-facing calendar recovery and version-bound decline/reschedule
+workflows on isolated branches while independent review of existing PRs is pending.
