@@ -3197,9 +3197,10 @@ def test_unknown_message_evidence_fails_closed_over_candidate_http_without_mutat
     )
     database_path = str(tmp_path / "candidate-unknown-message.sqlite")
     user_id = "candidate-1"
-    run_id = "unknown-message-http"
-    operation_id = f"{run_id}:message-send"
-    message_id = f"{run_id}:message"
+    client_run_id = "unknown-message-http"
+    run_id = None
+    operation_id = None
+    message_id = None
     job = Job.create(
         job_id="job-1",
         title="Logistics Coordinator",
@@ -3215,16 +3216,25 @@ def test_unknown_message_evidence_fails_closed_over_candidate_http_without_mutat
     )
 
     def approve_current_gate():
-        prompt = runtime.get_candidate_approval_prompt(run_id, user_id=user_id)
-        return runtime.resume_candidate_submission(
-            user_id=user_id,
-            submission=CandidateApprovalSubmission(
-                run_id=prompt.run_id,
-                state_version=prompt.state_version,
-                action_fingerprint=prompt.action_fingerprint,
-                decision=ApprovalDecision.APPROVE,
-            ),
+        approval_path = f"/v1/candidate/runs/{run_id}/approval"
+        (status, _), prompt = request(
+            runtime, method="GET", path=approval_path
         )
+        assert status == "200 OK"
+        (status, _), result = request(
+            runtime,
+            method="POST",
+            path=approval_path,
+            body={
+                "schema_version": prompt["schema_version"],
+                "run_id": prompt["run_id"],
+                "state_version": prompt["state_version"],
+                "action_fingerprint": prompt["action_fingerprint"],
+                "decision": "approve",
+            },
+        )
+        assert status == "200 OK"
+        return result
 
     def durable_snapshot():
         database = SQLiteDatabase(database_path)
@@ -3265,9 +3275,6 @@ def test_unknown_message_evidence_fails_closed_over_candidate_http_without_mutat
         finally:
             database.close()
 
-    status_path = f"/v1/candidate/runs/{run_id}/status"
-    reconciliation_path = f"/v1/candidate/runs/{run_id}/message-reconciliation"
-
     try:
         started = runtime.start(
             CareerLoopRequest(
@@ -3280,13 +3287,18 @@ def test_unknown_message_evidence_fails_closed_over_candidate_http_without_mutat
                 sender="candidate@example.test",
                 recipient="recruiter@example.test",
             ),
-            run_id=run_id,
+            run_id=client_run_id,
         )
         assert started.phase.value == "application_approval"
-        assert approve_current_gate().phase.value == "message_approval"
+        run_id = started.run_id
+        operation_id = f"{run_id}:message-send"
+        message_id = f"{run_id}:message"
+        status_path = f"/v1/candidate/runs/{run_id}/status"
+        reconciliation_path = f"/v1/candidate/runs/{run_id}/message-reconciliation"
+        assert approve_current_gate()["phase"] == "message_approval"
 
         ambiguous = approve_current_gate()
-        assert ambiguous.phase.value == "message_reconciliation"
+        assert ambiguous["phase"] == "message_reconciliation"
 
         (status, _), observed = request(
             runtime, method="GET", path=status_path
