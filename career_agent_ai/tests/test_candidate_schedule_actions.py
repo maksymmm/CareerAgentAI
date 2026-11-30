@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
+import multiprocessing
+import os
 import sqlite3
 from threading import Thread
 from wsgiref.simple_server import WSGIRequestHandler, make_server
@@ -43,6 +45,11 @@ from career_agent_ai.application.storage.sqlite_external_action_repository impor
 )
 from career_agent_ai.application.storage.sqlite_scheduling_repository import (
     SQLiteSchedulingRepository,
+)
+from career_agent_ai_test_support.pointerless_accept import (
+    pointerless_accept_reconcile_process as _pointerless_accept_reconcile_process,
+    pointerless_accept_writer_process as _pointerless_accept_writer_process,
+    seed_pointerless_accept as _seed_pointerless_accept,
 )
 from career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
     SQLiteSandboxCalendarProvider,
@@ -609,142 +616,6 @@ def _seed_timeout_simple_action(
     assert operation is not None
     assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
     assert provider.effect_count(operation_id) == 1
-    database.close()
-    return operation_id
-
-
-def _seed_pointerless_accept(
-    path, *, owner: str = "candidate-1", event_id: str = "event-pointerless-accept"
-):
-    """Commit one sandbox accept effect while its terminal operation write fails."""
-    database = SQLiteDatabase(str(path))
-    scheduling = SQLiteSchedulingRepository(database)
-    operations = SQLiteExternalActionOperationRepository(database)
-    provider = SQLiteSandboxCalendarProvider(database)
-    service = SchedulingService(
-        scheduling,
-        provider,
-        ExternalActionService(
-            operations,
-            SchedulingService.action_adapter(provider, scheduling),
-        ),
-        require_provider_evidence=True,
-    )
-    event = ScheduleEvent(
-        event_id=event_id,
-        candidate_id=owner,
-        employer_name="Sandbox Logistics",
-        event_type=ScheduleEventType.INTERVIEW,
-        location="Karlsruhe",
-        start_at=_NOW + timedelta(days=2),
-        end_at=_NOW + timedelta(days=2, hours=1),
-        timezone_name="Europe/Berlin",
-        status=ScheduleStatus.PROPOSED,
-        created_at=_NOW,
-        updated_at=_NOW,
-    )
-    scheduling.create(event)
-    operation_id = f"sandbox-accept-{event_id}"
-    database.connection.execute(
-        """
-        CREATE TRIGGER fail_pointerless_accept_success
-        BEFORE UPDATE OF status ON external_action_operations
-        WHEN NEW.action_type = 'calendar.accept'
-          AND NEW.status = 'succeeded'
-        BEGIN
-            SELECT RAISE(ABORT, 'simulated terminal success write failure');
-        END
-        """
-    )
-    database.connection.commit()
-
-    assert service.accept(operation_id, event_id, human_approved=True) is None
-    operation = operations.get(operation_id)
-    accepted = scheduling.get(event_id)
-    assert operation is not None
-    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
-    assert accepted is not None
-    assert accepted.status == ScheduleStatus.ACCEPTED
-    assert accepted.version == 2
-    assert accepted.provider_event_id is not None
-    assert scheduling.get_active_action_operation_id(event_id, owner) is None
-    assert provider.effect_count(operation_id) == 1
-    attempts = database.connection.execute(
-        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
-        (operation_id,),
-    ).fetchone()[0]
-    assert attempts == 1
-
-    database.connection.execute("DROP TRIGGER fail_pointerless_accept_success")
-    database.connection.commit()
-    database.close()
-    return operation_id
-
-
-def _seed_pointerless_accept(
-    path, *, owner: str = "candidate-1", event_id: str = "event-pointerless-accept"
-):
-    """Commit one sandbox accept effect while its terminal operation write fails."""
-    database = SQLiteDatabase(str(path))
-    scheduling = SQLiteSchedulingRepository(database)
-    operations = SQLiteExternalActionOperationRepository(database)
-    provider = SQLiteSandboxCalendarProvider(database)
-    service = SchedulingService(
-        scheduling,
-        provider,
-        ExternalActionService(
-            operations,
-            SchedulingService.action_adapter(provider, scheduling),
-        ),
-        require_provider_evidence=True,
-    )
-    event = ScheduleEvent(
-        event_id=event_id,
-        candidate_id=owner,
-        employer_name="Sandbox Logistics",
-        event_type=ScheduleEventType.INTERVIEW,
-        location="Karlsruhe",
-        start_at=_NOW + timedelta(days=2),
-        end_at=_NOW + timedelta(days=2, hours=1),
-        timezone_name="Europe/Berlin",
-        status=ScheduleStatus.PROPOSED,
-        created_at=_NOW,
-        updated_at=_NOW,
-    )
-    scheduling.create(event)
-    operation_id = f"sandbox-accept-{event_id}"
-    database.connection.execute(
-        """
-        CREATE TRIGGER fail_pointerless_accept_success
-        BEFORE UPDATE OF status ON external_action_operations
-        WHEN NEW.action_type = 'calendar.accept'
-          AND NEW.status = 'succeeded'
-        BEGIN
-            SELECT RAISE(ABORT, 'simulated terminal success write failure');
-        END
-        """
-    )
-    database.connection.commit()
-
-    assert service.accept(operation_id, event_id, human_approved=True) is None
-    operation = operations.get(operation_id)
-    accepted = scheduling.get(event_id)
-    assert operation is not None
-    assert operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED
-    assert accepted is not None
-    assert accepted.status == ScheduleStatus.ACCEPTED
-    assert accepted.version == 2
-    assert accepted.provider_event_id is not None
-    assert scheduling.get_active_action_operation_id(event_id, owner) is None
-    assert provider.effect_count(operation_id) == 1
-    attempts = database.connection.execute(
-        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
-        (operation_id,),
-    ).fetchone()[0]
-    assert attempts == 1
-
-    database.connection.execute("DROP TRIGGER fail_pointerless_accept_success")
-    database.connection.commit()
     database.close()
     return operation_id
 
@@ -1723,3 +1594,58 @@ def test_candidate_dashboard_recovers_pointerless_accept_after_terminal_write_fa
     assert effect == (0,)
     database.close()
 
+
+
+def _run_pointerless_accept_process(context, target, database_path):
+    receive_connection, send_connection = context.Pipe(duplex=False)
+    process = context.Process(
+        target=target, args=(str(database_path), send_connection)
+    )
+    process.start()
+    send_connection.close()
+    try:
+        if not receive_connection.poll(30):
+            pytest.fail(f"{target.__name__} did not report within 30 seconds")
+        result = receive_connection.recv()
+    finally:
+        process.join(timeout=15)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+        receive_connection.close()
+    assert process.exitcode == 0
+    assert "error" not in result, result
+    return result
+
+
+def test_pointerless_accept_recovery_crosses_independent_os_process_restart(tmp_path):
+    database_path = tmp_path / "pointerless-accept-cross-process.sqlite"
+    context = multiprocessing.get_context("spawn")
+
+    writer = _run_pointerless_accept_process(
+        context, _pointerless_accept_writer_process, database_path
+    )
+    assert writer["operation_status"] == ExternalActionStatus.RECONCILIATION_REQUIRED.value
+    assert writer["event_status"] == ScheduleStatus.ACCEPTED.value
+    assert writer["event_version"] == 2
+    assert writer["active_pointer"] is None
+    assert writer["attempts"] == 1
+    assert writer["effects"] == 1
+    assert writer["replays"] == 0
+
+    reader = _run_pointerless_accept_process(
+        context, _pointerless_accept_reconcile_process, database_path
+    )
+    assert writer["pid"] != reader["pid"]
+    assert writer["pid"] != os.getpid()
+    assert reader["pid"] != os.getpid()
+    assert reader["item_count"] == 1
+    assert reader["source_state_version"] == 1
+    assert reader["operation_status"] == ExternalActionStatus.SUCCEEDED.value
+    assert reader["event_status"] == ScheduleStatus.ACCEPTED.value
+    assert reader["event_version"] == 2
+    assert reader["active_pointer"] is None
+    assert reader["attempts"] == 1
+    assert reader["effects"] == 1
+    assert reader["replays"] == 0
+    assert reader["result_status"] == "succeeded"
