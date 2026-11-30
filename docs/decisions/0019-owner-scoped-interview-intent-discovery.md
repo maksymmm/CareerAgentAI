@@ -38,6 +38,7 @@ intent. A stale discovery is cleared and must be loaded again.
 - Foreign-owner payloads are excluded in SQL before JSON parsing.
 - Loop, event claim, and external-action operation are read from one SQLite snapshot.
 - Mismatched, stale, or corrupt intent/event/operation bindings fail closed.
+- Persisted run snapshots larger than 1 MiB are rejected by the SQL projection before JSON decoding.
 - The projection is read-only and does not execute or replay a calendar provider action.
 - Existing version-bound interview reconciliation remains the only write path.
 - Tests use synthetic data and local SQLite/Chromium only; no real calendar or production
