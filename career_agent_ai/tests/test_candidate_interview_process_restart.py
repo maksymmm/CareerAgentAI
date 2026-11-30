@@ -341,7 +341,7 @@ def test_candidate_interview_recovers_after_os_process_dies_post_calendar_commit
         restarted.close()
 
     final = _calendar_durable_snapshot(database_path, run_id, event_id)
-    assert final[0] == ("succeeded", operation_id)
+    assert final[0] == (operation_id, "succeeded")
     assert final[1] == ("accepted", 2, provider_event_id, None)
     assert final[2] == attempts == ("success",)
     assert final[3] == ledger == (1, 0, "accept")
