@@ -112,6 +112,40 @@ class JobApplicationRepository(ABC):
         """Persist an applied transition only for the matching operation owner."""
         raise NotImplementedError("Repository does not support submission coordination.")
 
+    def claim_withdrawal(
+        self,
+        application_id: str,
+        operation_id: str,
+        *,
+        user_id: str,
+        expected_version: int,
+        claim_owner_id: str | None = None,
+    ) -> JobApplication:
+        """Fence one candidate-owned application version before provider withdrawal."""
+        raise NotImplementedError("Repository does not support withdrawal coordination.")
+
+    def release_withdrawal(
+        self,
+        application_id: str,
+        operation_id: str,
+        *,
+        user_id: str,
+        claim_owner_id: str | None = None,
+    ) -> None:
+        """Release a withdrawal claim only after a definite no-effect outcome."""
+        raise NotImplementedError("Repository does not support withdrawal coordination.")
+
+    def complete_withdrawal(
+        self,
+        application: JobApplication,
+        operation_id: str,
+        *,
+        expected_version: int,
+        claim_owner_id: str,
+    ) -> None:
+        """Persist the provider-confirmed withdrawn transition and clear its claim."""
+        raise NotImplementedError("Repository does not support withdrawal coordination.")
+
     @abstractmethod
     def clear(self) -> None:
         """Remove all tracked applications."""
