@@ -304,7 +304,13 @@ def test_cross_process_calendar_evidence_waits_for_uncommitted_effect(tmp_path):
     assert verifier_result == {
         "pid": verifier_result["pid"],
         "state": CalendarEvidenceState.PRESENT.value,
+        "is_dry_run": True,
         "event_id": "interview-cross-process",
+        "candidate_id": "candidate-1",
+        "employer_name": "Sandbox GmbH",
+        "location": "Sandbox video room",
+        "start_at": "2026-11-20T17:00:00+00:00",
+        "application_id": "application-1",
         "status": ScheduleStatus.ACCEPTED.value,
         "provider_event_id": "fake-interview-cross-process",
         "version": 1,
@@ -318,6 +324,11 @@ def test_cross_process_calendar_evidence_waits_for_uncommitted_effect(tmp_path):
         assert evidence.event is not None
         assert evidence.event.status == ScheduleStatus.ACCEPTED
         assert evidence.event.provider_event_id == "fake-interview-cross-process"
+        assert evidence.event.candidate_id == "candidate-1"
+        assert evidence.event.employer_name == "Sandbox GmbH"
+        assert evidence.event.location == "Sandbox video room"
+        assert evidence.event.application_id == "application-1"
+        assert evidence.event.start_at.isoformat() == "2026-11-20T17:00:00+00:00"
         assert provider.effect_count(operation_id) == 1
 
         attempts = restarted.connection.execute(

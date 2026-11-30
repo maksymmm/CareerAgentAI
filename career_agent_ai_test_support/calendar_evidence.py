@@ -113,8 +113,14 @@ def verify_calendar_action_process(
         result_connection.send(
             {
                 "pid": os.getpid(),
+                "is_dry_run": provider.is_dry_run,
                 "state": evidence.state.value,
                 "event_id": None if event is None else event.event_id,
+                "candidate_id": None if event is None else event.candidate_id,
+                "employer_name": None if event is None else event.employer_name,
+                "location": None if event is None else event.location,
+                "start_at": None if event is None else event.start_at.isoformat(),
+                "application_id": None if event is None else event.application_id,
                 "status": None if event is None else event.status.value,
                 "provider_event_id": None if event is None else event.provider_event_id,
                 "version": None if event is None else event.version,
