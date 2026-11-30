@@ -1590,3 +1590,17 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate interview UNKNOWN-evidence HTTP acceptance: the production-composition
+candidate runtime now has an end-to-end WSGI regression for a calendar acceptance that
+times out after its sandbox effect is durably recorded. While provider verification is
+UNKNOWN, both completed=true and completed=false return sanitized 409 without
+changing the candidate state version, event snapshot, active operation pointer, durable
+attempt, or effect ledger. A contradictory no-effect claim remains rejected after the
+provider becomes PRESENT; the same pending action then resolves to completion with one
+calendar attempt, one effect and zero replays. The test uses only temporary SQLite and
+the no-network sandbox calendar provider.
+Next: complete the owner-scoped interview reconciliation context and no-effect restart
+acceptance already isolated in the interview recovery branches, then audit the remaining
+candidate provider recovery paths for operator-visible ambiguity without exposing
+provider internals.
