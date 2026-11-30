@@ -9,6 +9,7 @@ import stat
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from threading import Event, Thread
 
 import pytest
@@ -813,7 +814,6 @@ def test_ci_enforces_independent_coverage_gate_after_full_pytest():
 def test_candidate_sandbox_browser_submits_and_reconciles_owned_interview_reschedule(tmp_path):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     from threading import Thread
-from zoneinfo import ZoneInfo
     from wsgiref.simple_server import WSGIRequestHandler, make_server
 
     path = tmp_path / "candidate-browser-reschedule.sqlite"
