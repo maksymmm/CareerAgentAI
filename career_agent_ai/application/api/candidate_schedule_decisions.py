@@ -637,40 +637,118 @@ class CandidateScheduleDeclineWSGIApp:
             database.close()
 
     @classmethod
-    def _pending_operation_ids(cls, connection, user_id: str, event_id: str) -> tuple[str, ...]:
-        """Verify every ambiguous row's identity before filtering, with bounded indexed work."""
+    def _pending_operation_ids(
+        cls,
+        connection,
+        user_id: str,
+        event_id: str,
+        event_version: int,
+        active_operation_id: str | None,
+    ) -> tuple[str, ...]:
+        """Resolve this event's bounded ambiguous rows and deterministic operation keys."""
+        if type(event_version) is not int or not 1 <= event_version <= _MAX_STATE_VERSION:
+            raise SchedulingOperationConflict(
+                "The event version cannot be used for bounded decline recovery."
+            )
+
         rows = connection.execute(
             """
-            SELECT operation_id, payload_json
+            SELECT operation_id, action_type, payload_json, status
             FROM external_action_operations
-            WHERE action_type = ?
+            WHERE action_type = 'calendar.decline'
               AND status IN (?, ?)
+              AND CASE
+                    WHEN json_valid(payload_json)
+                    THEN json_extract(payload_json, '$.event_id')
+                    ELSE NULL
+                  END = ?
             LIMIT 1001
             """,
             (
-                "calendar.decline",
                 ExternalActionStatus.IN_PROGRESS.value,
                 ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+                event_id,
             ),
         ).fetchall()
         if len(rows) > 1000:
             raise SchedulingOperationConflict(
-                "Too many ambiguous calendar operations to recover safely."
+                "Too many ambiguous declines are bound to this event."
             )
 
-        def object_pairs(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("Persisted operation payload contains duplicate members.")
-                result[key] = value
-            return result
+        candidate_operation_ids = []
+        if active_operation_id is not None:
+            try:
+                normalized = validate_schedule_identifier(
+                    active_operation_id, "active_action_operation_id"
+                )
+            except (TypeError, ValueError) as exc:
+                raise SchedulingOperationConflict(
+                    "The event has an invalid active-action pointer."
+                ) from exc
+            if normalized != active_operation_id:
+                raise SchedulingOperationConflict(
+                    "The event has a noncanonical active-action pointer."
+                )
+            candidate_operation_ids.append(active_operation_id)
 
-        def reject_constant(_value):
-            raise ValueError("Persisted operation payload contains a non-finite number.")
+        candidate_operation_ids.append(
+            cls._operation_id(user_id, event_id, event_version)
+        )
+        if event_version > 1:
+            candidate_operation_ids.append(
+                cls._operation_id(user_id, event_id, event_version - 1)
+            )
 
+        rows_by_id = {
+            operation_id: (action_type, payload_json, status)
+            for operation_id, action_type, payload_json, status in rows
+        }
+        for operation_id in dict.fromkeys(candidate_operation_ids):
+            row = connection.execute(
+                """
+                SELECT action_type, payload_json, status
+                FROM external_action_operations
+                WHERE operation_id = ?
+                """,
+                (operation_id,),
+            ).fetchone()
+            if row is not None:
+                rows_by_id[operation_id] = row
+
+        ambiguous_statuses = {
+            ExternalActionStatus.IN_PROGRESS.value,
+            ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+        }
         matches = []
-        for operation_id, payload_json in rows:
+        for operation_id, (action_type, payload_json, status) in rows_by_id.items():
+            if action_type != "calendar.decline":
+                raise SchedulingOperationConflict(
+                    "A deterministic decline operation is bound to another action type."
+                )
+            if status == ExternalActionStatus.PREPARED.value:
+                if operation_id != active_operation_id:
+                    raise SchedulingOperationConflict(
+                        "A prepared decline is missing its event active-action pointer."
+                    )
+                continue
+            if status not in ambiguous_statuses:
+                continue
+
+            def object_pairs(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError(
+                            "Persisted operation payload contains duplicate members."
+                        )
+                    result[key] = value
+                return result
+
+            def reject_constant(_value):
+                raise ValueError(
+                    "Persisted operation payload contains a non-finite number."
+                )
+
             try:
                 payload = json.loads(
                     payload_json,
@@ -679,40 +757,33 @@ class CandidateScheduleDeclineWSGIApp:
                 )
                 if not isinstance(payload, dict):
                     raise ValueError("Persisted operation payload must be an object.")
-                raw_event_id = payload.get("event_id")
-                normalized_event_id = validate_schedule_identifier(
-                    raw_event_id, "event_id"
-                )
-                if normalized_event_id != raw_event_id:
-                    raise ValueError("Persisted operation event identity is not canonical.")
                 raw_candidate_id = payload.get("candidate_id")
                 candidate_id = validate_schedule_identifier(
                     raw_candidate_id, "candidate_id"
                 )
-                if candidate_id != raw_candidate_id:
-                    raise ValueError("Persisted operation candidate identity is not canonical.")
-                state_version = payload.get("event_version")
-                if type(state_version) is not int or not 1 <= state_version <= _MAX_STATE_VERSION:
-                    raise ValueError("Persisted operation source version is invalid.")
-                expected_operation_id = cls._operation_id(
-                    candidate_id, normalized_event_id, state_version
+                raw_event_id = payload.get("event_id")
+                stored_event_id = validate_schedule_identifier(
+                    raw_event_id, "event_id"
                 )
-                if operation_id != expected_operation_id:
-                    raise ValueError("Persisted operation identity does not match its payload.")
+                state_version = payload.get("event_version")
+                if (
+                    candidate_id != raw_candidate_id
+                    or stored_event_id != raw_event_id
+                    or candidate_id != user_id
+                    or stored_event_id != event_id
+                    or type(state_version) is not int
+                    or not 1 <= state_version <= _MAX_STATE_VERSION
+                    or operation_id
+                    != cls._operation_id(candidate_id, stored_event_id, state_version)
+                ):
+                    raise ValueError(
+                        "Persisted operation identity does not match its deterministic key."
+                    )
             except (TypeError, ValueError, json.JSONDecodeError) as exc:
                 raise SchedulingOperationConflict(
                     "An ambiguous calendar operation has an unmatchable payload."
                 ) from exc
-            if normalized_event_id == event_id:
-                if candidate_id != user_id:
-                    raise SchedulingOperationConflict(
-                        "An ambiguous decline has a conflicting candidate owner."
-                    )
-                matches.append(operation_id)
-                if len(matches) > 1:
-                    raise SchedulingOperationConflict(
-                        "More than one ambiguous decline is bound to this event."
-                    )
+            matches.append(operation_id)
         return tuple(matches)
 
     def _pending(
@@ -751,7 +822,11 @@ class CandidateScheduleDeclineWSGIApp:
                     {"schema_version": 1, "outcome": "none", "event_id": event_id},
                 )
             pending_ids = self._pending_operation_ids(
-                read_database.connection, user_id, event_id
+                read_database.connection,
+                user_id,
+                event_id,
+                event_version=event_row[13],
+                active_operation_id=active_operation_id,
             )
             has_pending = self._require_active_action_binding(
                 read_database.connection,
@@ -782,7 +857,13 @@ class CandidateScheduleDeclineWSGIApp:
             active_operation_id = self._active_action_id(
                 database.connection, user_id, event_id
             )
-            pending_ids = self._pending_operation_ids(database.connection, user_id, event_id)
+            pending_ids = self._pending_operation_ids(
+                database.connection,
+                user_id,
+                event_id,
+                event_version=event.version,
+                active_operation_id=active_operation_id,
+            )
             has_pending = self._require_active_action_binding(
                 database.connection,
                 active_operation_id,

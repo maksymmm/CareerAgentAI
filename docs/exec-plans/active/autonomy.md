@@ -1626,3 +1626,16 @@ no-effect claim is rejected when the sandbox ledger proves an effect. HTTP/SQLit
 regressions cover the persistence-failure window, browser-safe pending response,
 false no-effect rejection, and stale target rejection. Next: exact-head full CI and
 independent code/security review before integration.
+
+
+Candidate decline pending discovery now uses a partial JSON expression index keyed by
+event ID and lifecycle status, plus exact operation-ID lookups for the active pointer,
+current version and immediately preceding source version. The indexed scan is capped at
+1,000 ambiguous operations for the requested event, so unrelated candidates cannot
+consume the budget, while older pointerless operations for the same event remain visible
+and fail closed when their source version is stale. Malformed foreign JSON is excluded
+safely by the indexed CASE expression; exact pointer/key lookups still validate matching
+payload identity. Regression coverage includes 1,001 unrelated rows, malformed foreign
+payload data, 1,001 same-event rows, stale same-slot recovery, and both query plans.
+Next: exact-head full CI/coverage and independent code/security review, then continue
+candidate workflow hardening.

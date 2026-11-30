@@ -235,6 +235,21 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             """CREATE INDEX IF NOT EXISTS idx_external_actions_type_status
                ON external_action_operations(action_type, status)"""
         )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_external_actions_decline_event_status
+            ON external_action_operations (
+                CASE
+                    WHEN json_valid(payload_json)
+                    THEN json_extract(payload_json, '$.event_id')
+                    ELSE NULL
+                END,
+                status,
+                operation_id
+            )
+            WHERE action_type = 'calendar.decline'
+            """
+        )
         connection.commit()
 
     @staticmethod

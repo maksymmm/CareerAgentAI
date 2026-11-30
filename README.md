@@ -1046,3 +1046,11 @@ candidate/event/source-version identity, complete source snapshot, and exact
 source-version-plus-one declined target still match. Reconciliation still requires
 independent provider evidence; a false no-effect attestation cannot roll back a
 committed decline. The regression uses only the local SQLite sandbox calendar.
+
+
+Candidate interview-decline recovery uses an event-scoped JSON expression index plus exact
+primary-key lookups for the event's active pointer and the authenticated candidate/event's
+current and immediately preceding source versions. The indexed scan is capped at 1,000
+ambiguous rows for that event, not globally across candidates. Unrelated or malformed
+foreign-candidate rows cannot consume another candidate's recovery budget; stale
+pointerless operations for the same event remain visible and fail closed.
