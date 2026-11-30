@@ -813,6 +813,7 @@ def test_ci_enforces_independent_coverage_gate_after_full_pytest():
 def test_candidate_sandbox_browser_submits_and_reconciles_owned_interview_reschedule(tmp_path):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     from threading import Thread
+from zoneinfo import ZoneInfo
     from wsgiref.simple_server import WSGIRequestHandler, make_server
 
     path = tmp_path / "candidate-browser-reschedule.sqlite"
@@ -1506,3 +1507,174 @@ def test_candidate_sandbox_discovers_pending_reschedules_after_runtime_restart(t
         )
     assert final_counts == baseline_counts
 
+
+
+def test_candidate_sandbox_discovers_pending_reschedules_across_multiple_pages(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-browser-pending-reschedule-pages.sqlite"
+    zone = ZoneInfo(ZONE)
+    events = tuple(
+        _event(
+            f"reschedule-page-{index:02d}",
+            start_at=datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+            + timedelta(days=index),
+        )
+        for index in range(26)
+    )
+    _seed(path, *events)
+    first = Candidate(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    try:
+        for event in events:
+            target_start = (event.start_at + timedelta(days=1, hours=2)).astimezone(zone)
+            target_end = target_start + timedelta(hours=1)
+            status, result = first.reschedule(
+                _body(
+                    event_id=event.event_id,
+                    state_version=event.version,
+                    start_at=target_start.isoformat(),
+                    end_at=target_end.isoformat(),
+                    timezone_name=ZONE,
+                )
+            )
+            assert status == "202 Accepted"
+            assert result["outcome"] == "reconciliation_required"
+    finally:
+        first.close()
+
+    with sqlite3.connect(path) as connection:
+        baseline_counts = (
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0],
+        )
+    assert baseline_counts == (26, 26)
+
+    restarted = Candidate(path)
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, restarted.app, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("owner-token")
+            page.locator("#list-pending-reschedules").click()
+            items = page.locator("#pending-reschedule-items button")
+            items.first.wait_for()
+            assert items.count() == 25
+            assert not page.locator("#next-pending-reschedules").is_disabled()
+            first_page_ids = items.evaluate_all(
+                "nodes => nodes.map(node => node.getAttribute('aria-label'))"
+            )
+
+            page.locator("#next-pending-reschedules").click()
+            page.wait_for_function(
+                "document.querySelectorAll('#pending-reschedule-items button').length === 26"
+            )
+            assert page.locator("#next-pending-reschedules").is_disabled()
+            all_ids = page.locator("#pending-reschedule-items button").evaluate_all(
+                "nodes => nodes.map(node => node.getAttribute('aria-label'))"
+            )
+            expected_ids = [
+                f"Review pending reschedule for event {event.event_id}"
+                for event in events
+            ]
+            assert first_page_ids == expected_ids[:25]
+            assert all_ids == expected_ids
+            assert len(set(all_ids)) == 26
+            assert "1 pending reschedule" in page.locator(
+                "#pending-reschedules-state"
+            ).text_content()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        restarted.close()
+
+    with sqlite3.connect(path) as connection:
+        final_counts = (
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0],
+        )
+    assert final_counts == baseline_counts
+
+
+def test_candidate_sandbox_rejects_stale_reschedule_discovery_after_event_advance(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-browser-stale-reschedule-discovery.sqlite"
+    _seed(path, _event())
+    first = Candidate(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    status, result = first.reschedule()
+    assert status == "202 Accepted"
+    assert result["outcome"] == "reconciliation_required"
+    first.close()
+
+    with sqlite3.connect(path) as connection:
+        baseline_counts = (
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0],
+        )
+        connection.execute(
+            "UPDATE scheduling_events SET version = version + 1 WHERE event_id = ?",
+            (EVENT_ID,),
+        )
+        connection.commit()
+
+    restarted = Candidate(path)
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, restarted.app, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("owner-token")
+            page.locator("#list-pending-reschedules").click()
+            review = page.get_by_role(
+                "button", name=f"Review pending reschedule for event {EVENT_ID}"
+            )
+            review.wait_for()
+            review.click()
+            page.wait_for_function(
+                "document.querySelector('#event-detail-state').textContent.includes('Select the event again to retry.')"
+            )
+            assert page.locator("#reschedule-reconciliation-panel").is_disabled()
+            assert page.locator("#reschedule-reconciliation-verified").is_disabled()
+            assert not page.locator("#reschedule-reconciliation-verified").is_checked()
+            assert page.locator("#confirm-reschedule-completed").is_disabled()
+            assert page.locator("#confirm-reschedule-no-effect").is_disabled()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        restarted.close()
+
+    with sqlite3.connect(path) as connection:
+        final_counts = (
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0],
+        )
+    assert final_counts == baseline_counts
