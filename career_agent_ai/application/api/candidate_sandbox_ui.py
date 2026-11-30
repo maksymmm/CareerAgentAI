@@ -711,6 +711,14 @@ _HTML = r"""<!doctype html>
         if (generation !== withdrawalRecoveryGeneration) return;
         const identifier = value => typeof value === 'string' &&
           Array.from(value).length >= 1 && Array.from(value).length <= 200;
+        const parseRecoveryCursor = value => {
+          if (typeof value !== 'string' || Array.from(value).length > 256) return null;
+          const parts = value.split('.', 4);
+          if (parts.length !== 4 || parts[0] !== 'v1' ||
+              !/^(?:0|[1-9][0-9]{0,18})$/.test(parts[1]) ||
+              !/^[0-9a-f]{16}$/.test(parts[2]) || !identifier(parts[3])) return null;
+          return {applicationId: parts[3]};
+        };
         const compareIdentifiers = (left, right) => {
           const leftScalars = Array.from(left, character => character.codePointAt(0));
           const rightScalars = Array.from(right, character => character.codePointAt(0));
@@ -732,21 +740,27 @@ _HTML = r"""<!doctype html>
           typeof item.updated_at === 'string' && item.updated_at.length <= 64 &&
           Number.isFinite(Date.parse(item.updated_at)) &&
           /(?:Z|[+-]\d{2}:\d{2})$/.test(item.updated_at);
+        const previousCursor = after === null ? null : parseRecoveryCursor(after);
+        const nextCursor = page && page.next_after === null ? null :
+          (page ? parseRecoveryCursor(page.next_after) : null);
         if (!page || typeof page !== 'object' || Array.isArray(page) ||
             Object.keys(page).length !== 3 || page.schema_version !== 1 ||
             !Array.isArray(page.items) || page.items.length > 25 ||
-            !(page.next_after === null || identifier(page.next_after)) ||
+            !(page.next_after === null || nextCursor !== null) ||
+            (after !== null && previousCursor === null) ||
             !page.items.every(exactItem) ||
             new Set(page.items.map(item => item.application_id)).size !== page.items.length ||
             !page.items.every((item, index) => {
-              const floor = index ? page.items[index - 1].application_id : after;
+              const floor = index ? page.items[index - 1].application_id :
+                (previousCursor === null ? null : previousCursor.applicationId);
               return floor === null || floor === undefined ||
                 compareIdentifiers(item.application_id, floor) > 0;
             }) ||
             (page.next_after !== null &&
-              ((after !== null && compareIdentifiers(page.next_after, after) <= 0) ||
+              ((previousCursor !== null &&
+                compareIdentifiers(nextCursor.applicationId, previousCursor.applicationId) <= 0) ||
                (page.items.length > 0 &&
-                compareIdentifiers(page.next_after, page.items.at(-1).application_id) < 0)))) {
+                compareIdentifiers(nextCursor.applicationId, page.items.at(-1).application_id) < 0)))) {
           throw new Error('Invalid employer-withdrawal recovery page.');
         }
         for (const item of page.items) {
@@ -781,11 +795,18 @@ _HTML = r"""<!doctype html>
       } catch (error) {
         if (generation === withdrawalRecoveryGeneration) {
           byId('withdrawal-recovery-items').replaceChildren();
-          nextWithdrawalRecoveryCursor = after;
-          byId('next-withdrawal-recoveries').disabled = after === null;
-          byId('withdrawal-recovery-state').textContent = after === null
-            ? 'Load pending employer withdrawals to retry.'
-            : 'Next recovery page failed. Retry Next withdrawal recovery page.';
+          if (error.status === 409) {
+            nextWithdrawalRecoveryCursor = null;
+            byId('next-withdrawal-recoveries').disabled = true;
+            byId('withdrawal-recovery-state').textContent =
+              'The recovery list changed while paging. Reload pending employer withdrawals from the first page.';
+          } else {
+            nextWithdrawalRecoveryCursor = after;
+            byId('next-withdrawal-recoveries').disabled = after === null;
+            byId('withdrawal-recovery-state').textContent = after === null
+              ? 'Load pending employer withdrawals to retry.'
+              : 'Next recovery page failed. Retry Next withdrawal recovery page.';
+          }
         }
         throw error;
       } finally {

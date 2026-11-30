@@ -1728,3 +1728,20 @@ ORDER BY B-tree, one candidate query, and the 250-row sparse-page cursor boundar
 Next: prove keyset pagination remains monotonic when eligible applications change
 state between page requests, without skipping a still-eligible row or repeating an
 already returned application.
+
+
+## Consistent employer-withdrawal recovery pagination
+
+Recovery cursors now bind the authenticated owner, the last scanned application ID
+and a per-owner collection revision. SQLite triggers advance that revision in the
+same transaction as changes to owned applications, submission links, and submit/
+withdraw external-action records. A later page rejects a stale revision with a
+sanitized 409 instead of silently skipping a newly eligible older application or
+mixing pages from different collection states. Other owners' mutations do not
+invalidate the current candidate's cursor. The dashboard discards a stale cursor
+and requires a first-page reload; it never retries a provider action. Regression
+coverage includes an older saved application becoming eligible after page one,
+withdrawal-operation status changes, foreign-owner isolation, HTTP 409 behavior,
+and Chromium recovery-inbox reload.
+Next: extend this snapshot-cursor contract to other candidate collections only
+where their mutation semantics require it.

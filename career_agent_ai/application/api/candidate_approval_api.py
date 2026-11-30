@@ -28,6 +28,9 @@ from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.jobs.job_application_repository import ApplicationConflictError
+from career_agent_ai.application.storage.sqlite_candidate_withdrawal_recovery import (
+    CandidateWithdrawalRecoveryCursorStaleError,
+)
 
 
 _STRICT_START_TEXT_PATTERN = (
@@ -284,7 +287,8 @@ class CandidateApprovalWSGIApp:
                     after = values.get("after")
                     if after is not None:
                         if is_applications or is_withdrawal_recoveries:
-                            if not after or len(after) > 200 or after != after.strip():
+                            maximum_cursor_length = 256 if is_withdrawal_recoveries else 200
+                            if not after or len(after) > maximum_cursor_length or after != after.strip():
                                 raise ValueError("invalid cursor")
                             after.encode("utf-8", errors="strict")
                         elif is_schedule_list:
@@ -515,6 +519,10 @@ class CandidateApprovalWSGIApp:
             )
         except (KeyError, PermissionError):
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
+        except CandidateWithdrawalRecoveryCursorStaleError:
+            return self._respond(
+                start_response, "409 Conflict", {"error": "recovery_cursor_stale"}
+            )
         except (ApplicationConflictError, CandidateApprovalConflictError, CareerLoopConflictError):
             return self._respond(
                 start_response,

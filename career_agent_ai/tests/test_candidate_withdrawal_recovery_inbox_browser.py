@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -135,3 +136,152 @@ def test_withdrawal_recovery_inbox_reloads_owned_application_and_requires_fresh_
     assert application is not None and application.status is JobApplicationStatus.WITHDRAWN
     assert application.version == 3
     assert plan_calls == [(operation_id, 1)]
+
+
+def test_recovery_browser_discards_stale_cursor_after_older_application_becomes_eligible(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from playwright.sync_api import expect
+
+    from career_agent_ai.application.jobs.candidate_employer_application_withdrawal_service import (
+        CandidateEmployerApplicationWithdrawalService,
+    )
+
+    database_path = tmp_path / "candidate-withdrawal-stale-cursor.sqlite"
+    _seed_application(database_path, with_submission=False)
+    connection = sqlite3.connect(database_path)
+    timestamp = "2026-11-30T12:00:00+00:00"
+    try:
+        connection.execute(
+            """
+            INSERT INTO job_applications (
+                application_id, user_id, job_id, company_id, status, created_at,
+                updated_at, version, serialization_version, job_title, job_skills_json
+            ) VALUES ('application-000', ?, 'job-application-000', 'Sandbox GmbH',
+                      'saved', ?, ?, 1, 1, 'Platform Engineer', '[]')
+            """,
+            (USER_ID, timestamp, timestamp),
+        )
+        for index in range(1, 27):
+            application_id = f"application-{index:03d}"
+            provider_submission_id = "provider-submission:" + application_id
+            connection.execute(
+                """
+                INSERT INTO job_applications (
+                    application_id, user_id, job_id, company_id, status, created_at,
+                    updated_at, version, serialization_version, job_title, job_skills_json
+                ) VALUES (?, ?, ?, ?, 'applied', ?, ?, 2, 1, ?, '[]')
+                """,
+                (application_id, USER_ID, "job-" + application_id, "Sandbox GmbH",
+                 timestamp, timestamp, "Platform Engineer"),
+            )
+            connection.execute(
+                """
+                INSERT INTO external_action_operations (
+                    operation_id, action_type, payload_json, status, result_json,
+                    error, created_at, updated_at
+                ) VALUES (?, 'application.submit', ?, 'succeeded', ?, NULL, ?, ?)
+                """,
+                ("submission:" + application_id,
+                 json.dumps({"application_id": application_id}, separators=(",", ":")),
+                 json.dumps({"provider_submission_id": provider_submission_id}, separators=(",", ":")),
+                 timestamp, timestamp),
+            )
+            connection.execute(
+                "INSERT INTO application_external_actions (application_id, operation_id) VALUES (?, ?)",
+                (application_id, "submission:" + application_id),
+            )
+            withdrawal_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
+                USER_ID, application_id
+            )
+            connection.execute(
+                """
+                INSERT INTO external_action_operations (
+                    operation_id, action_type, payload_json, status, result_json,
+                    error, created_at, updated_at
+                ) VALUES (?, 'application.withdraw', ?, 'in_progress', NULL, NULL, ?, ?)
+                """,
+                (withdrawal_id,
+                 json.dumps({"application_id": application_id,
+                             "provider_submission_id": provider_submission_id},
+                            separators=(",", ":")),
+                 timestamp, timestamp),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+    provider_calls = []
+    def forbidden_provider_call(*args):
+        provider_calls.append(args)
+        raise AssertionError("Read-only recovery pagination must never call the provider.")
+
+    runtime, server, thread, url = _start_runtime(database_path, forbidden_provider_call)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(url)
+                page.locator("#token").fill("valid")
+                page.get_by_role("button", name="Load pending employer withdrawals").click()
+                expect(page.locator("#withdrawal-recovery-items li")).to_have_count(25)
+                expect(page.locator("#next-withdrawal-recoveries")).to_be_enabled()
+
+                connection = sqlite3.connect(database_path)
+                try:
+                    connection.execute(
+                        "UPDATE job_applications SET status = 'applied', version = version + 1, updated_at = ? WHERE application_id = 'application-000'",
+                        (timestamp,),
+                    )
+                    provider_submission_id = "provider-submission:application-000"
+                    connection.execute(
+                        """
+                        INSERT INTO external_action_operations (
+                            operation_id, action_type, payload_json, status, result_json,
+                            error, created_at, updated_at
+                        ) VALUES ('submission:application-000', 'application.submit', ?,
+                                  'succeeded', ?, NULL, ?, ?)
+                        """,
+                        (json.dumps({"application_id": "application-000"}, separators=(",", ":")),
+                         json.dumps({"provider_submission_id": provider_submission_id}, separators=(",", ":")),
+                         timestamp, timestamp),
+                    )
+                    connection.execute(
+                        "INSERT INTO application_external_actions (application_id, operation_id) VALUES ('application-000', 'submission:application-000')"
+                    )
+                    withdrawal_id = CandidateEmployerApplicationWithdrawalService.operation_id_for(
+                        USER_ID, "application-000"
+                    )
+                    connection.execute(
+                        """
+                        INSERT INTO external_action_operations (
+                            operation_id, action_type, payload_json, status, result_json,
+                            error, created_at, updated_at
+                        ) VALUES (?, 'application.withdraw', ?, 'in_progress', NULL, NULL, ?, ?)
+                        """,
+                        (withdrawal_id,
+                         json.dumps({"application_id": "application-000",
+                                     "provider_submission_id": provider_submission_id},
+                                    separators=(",", ":")),
+                         timestamp, timestamp),
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+                page.get_by_role("button", name="Next withdrawal recovery page").click()
+                expect(page.locator("#withdrawal-recovery-items")).to_be_empty()
+                expect(page.locator("#withdrawal-recovery-state")).to_contain_text(
+                    "The recovery list changed while paging."
+                )
+                expect(page.locator("#next-withdrawal-recoveries")).to_be_disabled()
+                page.get_by_role("button", name="Load pending employer withdrawals").click()
+                expect(page.locator("#withdrawal-recovery-items li")).to_have_count(25)
+                expect(page.locator("#withdrawal-recovery-items")).to_contain_text(
+                    "application-000 — applied"
+                )
+                assert provider_calls == []
+            finally:
+                browser.close()
+    finally:
+        _stop_runtime(runtime, server, thread)

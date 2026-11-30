@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from hashlib import sha256
 from datetime import datetime
 from typing import Any
 
@@ -13,6 +15,10 @@ from career_agent_ai.application.jobs.candidate_employer_withdrawal_identity imp
 )
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+
+
+class CandidateWithdrawalRecoveryCursorStaleError(RuntimeError):
+    """Raised when a collection mutation invalidates a continuation cursor."""
 
 
 class SQLiteCandidateWithdrawalRecoveryProjection:
@@ -32,6 +38,7 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
         ExternalActionStatus.SUCCEEDED,
     })
     _MAX_SQLITE_INTEGER = 2**63 - 1
+    _MAX_CURSOR_LENGTH = 256
 
     def __init__(self, database_path: str) -> None:
         self._database_path = database_path
@@ -43,13 +50,21 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
         owner = self._identifier(user_id, "user_id", 200)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
-        cursor = "" if after is None else self._identifier(after, "after", 200)
+        cursor_revision = None
+        cursor = ""
+        if after is not None:
+            cursor_revision, cursor = self._decode_cursor(after, owner)
 
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
             connection = database.connection
-            # One snapshot pins application versions and operation state together.
+            # One snapshot pins the collection revision, applications and operations.
             connection.execute("BEGIN")
+            revision = self._collection_revision(connection, owner)
+            if cursor_revision is not None and cursor_revision != revision:
+                raise CandidateWithdrawalRecoveryCursorStaleError(
+                    "Candidate withdrawal recovery collection changed between pages."
+                )
             # A partial owner/application index contains only withdrawable states.
             # One globally ordered LIMIT therefore bounds the candidate scan across
             # all eligible statuses, rather than applying the cap once per status.
@@ -107,15 +122,59 @@ class SQLiteCandidateWithdrawalRecoveryProjection:
             has_more_items = len(items) > limit
             selected = items[:limit]
             if has_more_items:
-                next_after = selected[-1]["application_id"]
+                next_after = self._encode_cursor(owner, revision, selected[-1]["application_id"])
             elif has_more_candidates:
                 # The scan cursor may move past applications without withdrawal intents.
-                next_after = scanned[-1][0]
+                next_after = self._encode_cursor(owner, revision, scanned[-1][0])
             else:
                 next_after = None
             return {"schema_version": 1, "items": selected, "next_after": next_after}
         finally:
             database.close()
+
+    @classmethod
+    def _collection_revision(cls, connection, owner: str) -> int:
+        row = connection.execute(
+            "SELECT revision FROM candidate_application_collection_revisions WHERE user_id = ?",
+            (owner,),
+        ).fetchone()
+        revision = 0 if row is None else row[0]
+        if type(revision) is not int or not 0 <= revision <= cls._MAX_SQLITE_INTEGER:
+            raise ValueError("Persisted candidate application collection revision is malformed.")
+        return revision
+
+    @classmethod
+    def _owner_cursor_digest(cls, owner: str) -> str:
+        return sha256(owner.encode("utf-8", errors="strict")).hexdigest()[:16]
+
+    @classmethod
+    def _encode_cursor(cls, owner: str, revision: int, application_id: str) -> str:
+        return f"v1.{revision}.{cls._owner_cursor_digest(owner)}.{application_id}"
+
+    @classmethod
+    def _decode_cursor(cls, cursor: str, owner: str) -> tuple[int, str]:
+        if (
+            not isinstance(cursor, str) or not cursor
+            or len(cursor) > cls._MAX_CURSOR_LENGTH or cursor != cursor.strip()
+        ):
+            raise ValueError("after must be a canonical recovery cursor.")
+        try:
+            version, raw_revision, owner_digest, application_id = cursor.split(".", 3)
+        except ValueError as exc:
+            raise ValueError("after must be a canonical recovery cursor.") from exc
+        if (
+            version != "v1"
+            or re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", raw_revision) is None
+            or owner_digest != cls._owner_cursor_digest(owner)
+        ):
+            raise ValueError("after must be a canonical recovery cursor for this owner.")
+        revision = int(raw_revision)
+        if revision > cls._MAX_SQLITE_INTEGER:
+            raise ValueError("after contains an out-of-range collection revision.")
+        normalized = cls._identifier(application_id, "after application_id", 200)
+        if cls._encode_cursor(owner, revision, normalized) != cursor:
+            raise ValueError("after must be a canonical recovery cursor.")
+        return revision, normalized
 
     @classmethod
     def _item(
