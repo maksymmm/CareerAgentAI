@@ -1006,7 +1006,7 @@ def test_pointerless_accept_lookup_uses_partial_json_expression_indexes(tmp_path
         """
         EXPLAIN QUERY PLAN
         SELECT event_id
-        FROM scheduling_events
+        FROM scheduling_events INDEXED BY idx_scheduling_candidate_pointerless_accept
         WHERE candidate_id = ?
           AND event_id > ?
           AND active_action_operation_id IS NULL

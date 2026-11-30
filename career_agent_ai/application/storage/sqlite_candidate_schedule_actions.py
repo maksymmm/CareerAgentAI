@@ -118,7 +118,7 @@ class SQLiteCandidateScheduleActions:
                                    LIMIT 2
                                )
                            ) AS operation_match_count
-                    FROM scheduling_events AS e
+                    FROM scheduling_events AS e INDEXED BY idx_scheduling_candidate_pointerless_accept
                     WHERE e.candidate_id = ?
                       AND e.event_id > ?
                       AND e.active_action_operation_id IS NULL
