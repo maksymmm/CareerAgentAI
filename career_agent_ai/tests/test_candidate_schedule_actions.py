@@ -25,6 +25,9 @@ from career_agent_ai.application.scheduling.scheduling_repository import (
     SchedulingOperationConflict,
 )
 from career_agent_ai.application.scheduling.scheduling_service import SchedulingService
+from career_agent_ai.application.scheduling.calendar_action_fingerprint import (
+    calendar_action_fingerprint,
+)
 from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.scheduling.models import (
     ScheduleEvent,
@@ -785,31 +788,21 @@ def test_candidate_dashboard_reconciles_exact_reschedule_from_sandbox_evidence_w
             page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
             page.locator("#token").fill("candidate-token")
             page.locator("#list-schedule-actions").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('1 active action')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="1 active action").wait_for()
             page.locator("#owned-schedule-actions button").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-action-reconciliation-panel').hidden === false"
-            )
+            page.locator("#schedule-action-reconciliation-panel").wait_for(state="visible")
             assert page.locator("#confirm-reschedule-completed").is_disabled()
             page.locator("#schedule-action-reconcile-confirm").check()
             assert page.locator("#confirm-reschedule-completed").is_enabled()
             page.locator("#confirm-reschedule-completed").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('Reschedule reconciled')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="Reschedule reconciled").wait_for()
             assert "no calendar action was retried" in (
                 page.locator("#schedule-actions-state").text_content() or ""
             )
             page.locator("#list-events").click()
-            page.wait_for_function(
-                "document.getElementById('events-state').textContent.includes('1 event')"
-            )
+            page.locator("#events-state").filter(has_text="1 event").wait_for()
             page.locator("#owned-events button").click()
-            page.wait_for_function(
-                "document.getElementById('event-detail').textContent.includes('reschedule_requested')"
-            )
+            page.locator("#event-detail").filter(has_text="reschedule_requested").wait_for()
             detail = page.locator("#event-detail").text_content() or ""
             assert target_start.isoformat() in detail
             assert target_end.isoformat() in detail
@@ -837,3 +830,54 @@ def test_candidate_dashboard_reconciles_exact_reschedule_from_sandbox_evidence_w
     assert attempt_count == 1
     assert operation.status == ExternalActionStatus.SUCCEEDED
     database.close()
+
+
+def test_calendar_action_fingerprint_is_stable_and_binds_operation_action_and_payload():
+    payload = {
+        "event_id": "event-1",
+        "event_version": 4,
+        "start_at": "2026-12-01T10:00:00+00:00",
+    }
+    fingerprint = calendar_action_fingerprint(
+        "operation-1", "calendar.reschedule", payload
+    )
+    reordered = calendar_action_fingerprint(
+        "operation-1",
+        "calendar.reschedule",
+        {
+            "start_at": "2026-12-01T10:00:00+00:00",
+            "event_version": 4,
+            "event_id": "event-1",
+        },
+    )
+    assert fingerprint == reordered
+    assert len(fingerprint) == 64
+    assert fingerprint != calendar_action_fingerprint(
+        "operation-2", "calendar.reschedule", payload
+    )
+    assert fingerprint != calendar_action_fingerprint(
+        "operation-1", "calendar.accept", payload
+    )
+    assert fingerprint != calendar_action_fingerprint(
+        "operation-1", "calendar.reschedule", payload | {"event_version": 5}
+    )
+
+
+@pytest.mark.parametrize(
+    ("operation_id", "action_type", "payload", "error"),
+    [
+        (None, "calendar.reschedule", {}, ValueError),
+        ("", "calendar.reschedule", {}, ValueError),
+        ("operation-1", None, {}, ValueError),
+        ("operation-1", "", {}, ValueError),
+        ("operation-1", "calendar.reschedule", [], TypeError),
+        ("operation-1", "calendar.reschedule", {"value": object()}, ValueError),
+        ("operation-1", "calendar.reschedule", {"value": float("nan")}, ValueError),
+        ("operation-1", "calendar.reschedule", {"value": chr(0xD800)}, ValueError),
+    ],
+)
+def test_calendar_action_fingerprint_rejects_noncanonical_inputs(
+    operation_id, action_type, payload, error
+):
+    with pytest.raises(error):
+        calendar_action_fingerprint(operation_id, action_type, payload)
