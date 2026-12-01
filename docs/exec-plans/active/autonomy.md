@@ -1595,8 +1595,8 @@ owner-scoped intent discovery after browser reload and version-bound reconciliat
 
 ## Bounded privacy-preserving operational recovery visibility
 
-The read-only operational probe now caps each SQLite source scan and the combined
-issue response at 100 items by default. If either source or the combined result
+The read-only operational probe now caps the rows returned from each SQLite source
+query and the combined issue response at 100 items by default. If either source or the combined result
 exceeds the bound, the API emits `truncated: true` so an incomplete list cannot be
 mistaken for a complete recovery inventory. Expired non-terminal candidate execution
 leases are reported separately from generic stale loops, while
