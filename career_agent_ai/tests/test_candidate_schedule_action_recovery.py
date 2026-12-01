@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 import sqlite3
-from threading import Event, Thread
 
 import pytest
 
@@ -453,7 +452,7 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
     tmp_path, monkeypatch
 ):
     path = tmp_path / "candidate.sqlite"
-    database, events, operations, provider, service, event = _stack(
+    database, _events, operations, provider, service, event = _stack(
         path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
     )
     assert service.accept(
@@ -466,10 +465,6 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
     database.close()
 
     original_open = SQLiteDatabase.open_read_only
-    writer_updated = Event()
-    writer_committed = Event()
-    writer_errors = []
-    writer_thread = None
 
     class BufferedCursor:
         def __init__(self, rows):
@@ -493,47 +488,35 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
             assert len(rows) == 1
             assert self._connection.in_transaction
 
-            def finish_action():
-                writer = sqlite3.connect(path, timeout=5)
-                try:
-                    writer.execute("BEGIN IMMEDIATE")
-                    event_update = writer.execute(
-                        """
-                        UPDATE scheduling_events
-                        SET status = 'accepted',
-                            version = 2,
-                            active_action_operation_id = NULL
-                        WHERE event_id = ? AND version = 1
-                        """,
-                        (event.event_id,),
-                    )
-                    operation_update = writer.execute(
-                        """
-                        UPDATE external_action_operations
-                        SET status = 'succeeded', result_json = '{}', error = NULL
-                        WHERE operation_id = ?
-                          AND status = 'reconciliation_required'
-                        """,
-                        ("accept:interview-1",),
-                    )
-                    assert event_update.rowcount == 1
-                    assert operation_update.rowcount == 1
-                    writer_updated.set()
+            # Complete both durable rows between the event SELECT and operation
+            # SELECT. The commit must be rejected while the read snapshot is held.
+            writer = sqlite3.connect(path, timeout=0)
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.execute(
+                    """
+                    UPDATE scheduling_events
+                    SET status = 'accepted',
+                        version = 2,
+                        active_action_operation_id = NULL
+                    WHERE event_id = ? AND version = 1
+                    """,
+                    (event.event_id,),
+                )
+                writer.execute(
+                    """
+                    UPDATE external_action_operations
+                    SET status = 'succeeded', result_json = '{}', error = NULL
+                    WHERE operation_id = ?
+                      AND status = 'reconciliation_required'
+                    """,
+                    ("accept:interview-1",),
+                )
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
                     writer.commit()
-                    writer_committed.set()
-                except BaseException as exc:
-                    writer_errors.append(exc)
-                    writer.rollback()
-                finally:
-                    writer.close()
-
-            nonlocal writer_thread
-            writer_thread = Thread(target=finish_action, daemon=True)
-            writer_thread.start()
-            assert writer_updated.wait(3), writer_errors
-            # The concurrent writer has changed both rows, but cannot commit
-            # until this read transaction has finished.
-            assert not writer_committed.wait(0.1)
+            finally:
+                writer.rollback()
+                writer.close()
             return BufferedCursor(rows)
 
     class InterleavedDatabase:
@@ -543,10 +526,6 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
 
         def close(self):
             self._database.close()
-            if writer_thread is not None:
-                writer_thread.join(timeout=3)
-                assert not writer_thread.is_alive()
-            assert writer_committed.is_set(), writer_errors
 
     monkeypatch.setattr(
         SQLiteDatabase,
@@ -564,8 +543,34 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
     assert result["state_relation"] == "source"
     assert result["source_state_version"] == 1
     assert result["current_state_version"] == 1
-    assert writer_committed.is_set()
-    assert writer_errors == []
+
+    # Once discovery commits and closes its read snapshot, the same writer
+    # transaction can complete normally.
+    writer = sqlite3.connect(path, timeout=5)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            """
+            UPDATE scheduling_events
+            SET status = 'accepted',
+                version = 2,
+                active_action_operation_id = NULL
+            WHERE event_id = ? AND version = 1
+            """,
+            (event.event_id,),
+        )
+        writer.execute(
+            """
+            UPDATE external_action_operations
+            SET status = 'succeeded', result_json = '{}', error = NULL
+            WHERE operation_id = ?
+              AND status = 'reconciliation_required'
+            """,
+            ("accept:interview-1",),
+        )
+        writer.commit()
+    finally:
+        writer.close()
 
     check = sqlite3.connect(path)
     try:
