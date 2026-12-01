@@ -207,6 +207,14 @@ def _snapshot(path, operation_id):
             """,
             (operation_id,),
         ).fetchone()
+        intents = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM sandbox_calendar_intents
+            WHERE operation_id = ?
+            """,
+            (operation_id,),
+        ).fetchone()[0]
         attempts = connection.execute(
             """
             SELECT attempt_no, outcome
@@ -224,7 +232,7 @@ def _snapshot(path, operation_id):
             """,
             (operation_id,),
         ).fetchone()
-        return event, operation, attempts, effect
+        return event, operation, intents, attempts, effect
     finally:
         connection.close()
 
@@ -296,8 +304,9 @@ def test_candidate_reschedule_crash_after_provider_commit_recovers_across_proces
             live_snapshot = _snapshot(path, operation_id)
             assert live_snapshot[0] == ("accepted", 1, operation_id)
             assert live_snapshot[1] == ("in_progress",)
-            assert live_snapshot[2] == []
-            assert live_snapshot[3] is None
+            assert live_snapshot[2] == 0
+            assert live_snapshot[3] == []
+            assert live_snapshot[4] is None
 
             duplicate_status, duplicate = _request(
                 second_url + CandidateScheduleActionWSGIApp.RESCHEDULE_PATH,
@@ -328,6 +337,7 @@ def test_candidate_reschedule_crash_after_provider_commit_recovers_across_proces
         assert after_crash == (
             ("accepted", 1, operation_id),
             ("in_progress",),
+            1,
             [(1, SandboxCalendarOutcome.SUCCESS.value)],
             ("reschedule", 0),
         )
@@ -369,6 +379,7 @@ def test_candidate_reschedule_crash_after_provider_commit_recovers_across_proces
         assert _snapshot(path, operation_id) == (
             ("accepted", 1, operation_id),
             ("reconciliation_required",),
+            1,
             [(1, SandboxCalendarOutcome.SUCCESS.value)],
             ("reschedule", 0),
         )
@@ -409,6 +420,7 @@ def test_candidate_reschedule_crash_after_provider_commit_recovers_across_proces
         assert _snapshot(path, operation_id) == (
             ("reschedule_requested", 2, None),
             ("succeeded",),
+            1,
             [(1, SandboxCalendarOutcome.SUCCESS.value)],
             ("reschedule", 0),
         )
