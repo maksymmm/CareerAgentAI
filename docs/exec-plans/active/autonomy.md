@@ -1590,3 +1590,18 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate interview action discovery after browser/runtime restart: the authenticated
+GET /v1/candidate/schedule-action?event_id=... projection discovers at most one
+owner-scoped prepared or ambiguous calendar operation using a durable indexed resource
+identity. It validates the complete source snapshot (including explicit nullable end
+time), operation identity, active pointer, event version and exact version+1 target
+before returning a minimal action summary. Pointerless provider-applied actions are
+surfaced only when the event matches the exact persisted target. Multiple, stale,
+malformed or mismatched records fail closed; the projection is read-only and never
+executes or retries a provider action. The external-action repository backfills legacy
+calendar resource identities and adds an indexed lookup. CI now has both pytest-cov
+and an independent coverage report --fail-under=90 gate with a workflow regression.
+Next: add candidate-attested, event-version-bound reconciliation for this discovered
+action; preserve exact-head CI and independent review requirements.

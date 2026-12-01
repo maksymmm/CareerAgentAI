@@ -55,6 +55,7 @@ class CandidateApprovalLoop(Protocol):
     def get_application(self, application_id: str, *, user_id: str) -> dict[str, Any]: ...
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]: ...
     def get_schedule_event(self, event_id: str, *, user_id: str) -> dict[str, Any]: ...
+    def get_pending_schedule_action(self, event_id: str, *, user_id: str) -> dict[str, Any]: ...
     def list_schedule_events(self, *, user_id: str, limit: int = 25, after: str | None = None,
                              status: ScheduleStatus | None = None) -> dict[str, Any]: ...
     def resume_candidate_submission(self, *, user_id: str, submission): ...
@@ -145,6 +146,7 @@ class CandidateApprovalWSGIApp:
         is_history = parts == ["v1", "candidate", "application", "history"]
         is_application = parts == ["v1", "candidate", "application"] or is_history
         is_schedule = parts == ["v1", "candidate", "schedule-event"]
+        is_schedule_action = parts == ["v1", "candidate", "schedule-action"]
         is_schedule_list = parts == ["v1", "candidate", "schedule-events"]
         is_list = parts == ["v1", "candidate", "run-statuses"] or is_applications or is_schedule_list
         is_existing_run = (
@@ -153,7 +155,7 @@ class CandidateApprovalWSGIApp:
             and parts[4] in {"approval", "continue", "status", "application-reconciliation",
                              "message-reconciliation", "interview-reconciliation"}
         )
-        if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule:
+        if not is_start and not is_existing_run and not is_list and not is_application and not is_schedule and not is_schedule_action:
             return self._respond(start_response, "404 Not Found", {"error": "not_found"})
         authorization = str(environ.get("HTTP_AUTHORIZATION", ""))
         scheme, separator, credentials = authorization.partition(" ")
@@ -183,7 +185,7 @@ class CandidateApprovalWSGIApp:
                     {"error": "invalid_request", "message": str(exc)[:500]},
                 )
         try:
-            if is_application or is_schedule:
+            if is_application or is_schedule or is_schedule_action:
                 if method != "GET":
                     return self._respond(start_response, "405 Method Not Allowed", {"error": "method_not_allowed"}, [("Allow", "GET")])
                 try:
@@ -191,17 +193,28 @@ class CandidateApprovalWSGIApp:
                     if len(query) > 2500 or re.search(r"%(?![0-9A-Fa-f]{2})", query):
                         raise ValueError("query too long")
                     pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1, errors="strict")
-                    parameter = "event_id" if is_schedule else "application_id"
+                    parameter = "event_id" if (is_schedule or is_schedule_action) else "application_id"
                     if len(pairs) != 1 or pairs[0][0] != parameter:
                         raise ValueError("identity is required")
                     identifier = pairs[0][1]
                     if not identifier or len(identifier) > 200 or identifier != identifier.strip():
                         raise ValueError("invalid application_id")
                     identifier.encode("utf-8", errors="strict")
-                    if is_schedule and validate_schedule_identifier(identifier, "event_id") != identifier:
+                    if (is_schedule or is_schedule_action) and validate_schedule_identifier(identifier, "event_id") != identifier:
                         raise ValueError("invalid event_id")
                 except (TypeError, ValueError):
                     return self._respond(start_response, "400 Bad Request", {"error": "invalid_request"})
+                if is_schedule_action:
+                    try:
+                        result = self._loop.get_pending_schedule_action(
+                            identifier, user_id=user_id
+                        )
+                    except (TypeError, ValueError):
+                        return self._respond(
+                            start_response, "409 Conflict",
+                            {"error": "schedule_action_unavailable"},
+                        )
+                    return self._respond(start_response, "200 OK", result)
                 if is_schedule:
                     projection = self._loop.get_schedule_event
                 else:
@@ -1389,4 +1402,73 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                             "type": "object", "additionalProperties": False,
                             "required": list(event_properties), "properties": event_properties}},
                         "next_after": {**event_properties["event_id"], "type": ["string", "null"]}}})}}}}
+
+    pending_schedule_action_schema = {
+        "oneOf": [
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["schema_version", "outcome"],
+                "properties": {
+                    "schema_version": {"const": 1},
+                    "outcome": {"const": "none"},
+                },
+            },
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "schema_version", "outcome", "event_id", "operation_id", "action",
+                    "operation_status", "source_state_version", "current_state_version",
+                    "event_status", "state_relation", "target",
+                ],
+                "properties": {
+                    "schema_version": {"const": 1},
+                    "outcome": {"const": "pending"},
+                    "event_id": event_properties["event_id"],
+                    "operation_id": event_properties["event_id"],
+                    "action": {"type": "string", "enum": ["accept", "decline", "reschedule"]},
+                    "operation_status": {"type": "string", "enum": ["prepared", "in_progress", "reconciliation_required"]},
+                    "source_state_version": {"type": "integer", "minimum": 1},
+                    "current_state_version": {"type": "integer", "minimum": 1},
+                    "event_status": event_properties["status"],
+                    "state_relation": {"type": "string", "enum": ["source", "applied"]},
+                    "target": {
+                        "oneOf": [
+                            {"type": "null"},
+                            {"type": "object", "additionalProperties": False,
+                             "required": ["start_at", "end_at", "timezone_name"],
+                             "properties": {
+                                 "start_at": {"type": "string", "format": "date-time"},
+                                 "end_at": {"type": ["string", "null"], "format": "date-time"},
+                                 "timezone_name": {"type": "string"},
+                             }},
+                        ]
+                    },
+                },
+            },
+        ]
+    }
+    document["paths"]["/v1/candidate/schedule-action"] = {
+        "get": {
+            "operationId": "getCandidatePendingScheduleAction",
+            "security": [{"bearerAuth": []}],
+            "parameters": [{
+                "name": "event_id", "in": "query", "required": True,
+                "description": "Exact owned event identity; no duplicate or extra parameters accepted",
+                "schema": event_properties["event_id"],
+            }],
+            "responses": {
+                **common_responses,
+                "200": {
+                    "description": "One owner-scoped pending action discovered from durable SQLite evidence; read-only and no provider I/O",
+                    "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                    "content": content(pending_schedule_action_schema),
+                },
+                "404": {"description": "Missing or foreign event", "content": content(error_schema)},
+                "409": {"description": "Pending action evidence is inconsistent or malformed", "content": content(error_schema)},
+                "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": content(error_schema)},
+            },
+        }
+    }
     return document
