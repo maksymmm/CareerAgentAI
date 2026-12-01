@@ -1659,3 +1659,19 @@ Next: add the candidate dashboard's separate employer-withdrawal confirmation an
 status presentation, preserving the existing tracker-only withdrawal as a distinct
 action. Then verify browser restart/reload behavior against the same durable
 operation and provider evidence.
+
+
+Candidate employer-withdrawal cross-runtime single-winner acceptance: two independent
+RuntimeCandidateApp compositions and loopback WSGI listeners now share one temporary
+file-backed SQLite database. The first sandbox provider callback is held after the
+durable external-action claim; an identical candidate approval reaches the second
+authenticated runtime while the first attempt is active. The second runtime's provider
+outcome plan is forbidden from running. The test permits the existing live-operation
+conflict or the durable terminal winner, then replays the exact version + 1 result
+through the second runtime. Durable assertions require one provider attempt, one
+withdrawal effect, zero replays, one succeeded operation and one WITHDRAWN tracker
+transition. ADR 0016 records the same-process independent-runtime boundary; this does
+not claim a separate-process or power-loss test.
+Next: add the equivalent independent-runtime single-winner acceptance for candidate
+interview decline, then verify timeout-after-effect recovery and fresh approval across
+runtime restart without provider replay.
