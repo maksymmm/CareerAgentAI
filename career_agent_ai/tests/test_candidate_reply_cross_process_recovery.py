@@ -203,9 +203,10 @@ def test_two_os_processes_share_one_live_candidate_reply_execution(tmp_path):
         release_provider.set()
         for process in (second, first):
             if process is not None and process.pid is not None:
+                process.join(timeout=15)
                 if process.is_alive():
                     process.terminate()
-                process.join(timeout=5)
+                    process.join(timeout=5)
     assert first.exitcode == 0
     first_response = responses.get(timeout=5)
     assert first_response[1] == "200 OK"
