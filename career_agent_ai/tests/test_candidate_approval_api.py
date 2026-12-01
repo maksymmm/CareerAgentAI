@@ -398,19 +398,25 @@ def test_run_collection_binds_authenticated_owner_and_query():
 
 
 def test_application_collection_binds_validated_status_filter():
+    from urllib.parse import urlencode
     from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
+    from career_agent_ai.application.career.candidate_application_cursor import (
+        encode_candidate_application_cursor,
+    )
+
+    cursor = encode_candidate_application_cursor("candidate-1", 1, "app-1")
 
     class Collection:
         def list_applications(self, **kwargs):
             assert kwargs == {
-                "user_id": "candidate-1", "limit": 2, "after": "app-1",
+                "user_id": "candidate-1", "limit": 2, "after": cursor,
                 "status": JobApplicationStatus.INTERVIEW,
             }
             return {"schema_version": 1, "items": [], "next_after": None}
 
     (status, _), body = request(
         app(Collection()), path="/v1/candidate/applications",
-        query="limit=2&status=interview&after=app-1",
+        query=urlencode({"limit": 2, "status": "interview", "after": cursor}),
     )
     assert status == "200 OK"
     assert body == {"schema_version": 1, "items": [], "next_after": None}
@@ -448,6 +454,9 @@ def test_application_http_page_uses_read_only_owner_storage_after_restart(tmp_pa
     from career_agent_ai.application.jobs.job_application import JobApplication
     from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
     from urllib.parse import urlencode
+    from career_agent_ai.application.career.candidate_application_cursor import (
+        decode_candidate_application_cursor,
+    )
     path = tmp_path / "tracker.sqlite"
     database = SQLiteDatabase(str(path))
     repository = SQLiteJobApplicationRepository(database)
@@ -464,7 +473,7 @@ def test_application_http_page_uses_read_only_owner_storage_after_restart(tmp_pa
     assert status == "200 OK"
     assert ("Cache-Control", "no-store") in headers
     assert first["items"][0]["status"] == "applied"
-    assert first["next_after"] == cursor
+    assert decode_candidate_application_cursor(first["next_after"], "candidate-1") == (2, cursor)
     runtime.close()
     runtime = RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: "candidate-1")
     (_, _), second = request(runtime, path=route, query=urlencode({"after": first["next_after"]}))
@@ -2201,10 +2210,12 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert "new Set(applicationIds).size !== applicationIds.length" in application_loader
     assert "character.codePointAt(0)" in application_loader
     assert "compareIdentifiers(identifier, applicationIds[index - 1]) <= 0" in application_loader
+    assert "parseApplicationCursor(page.next_after)" in application_loader
+    assert "parseApplicationCursor(after)" in application_loader
     assert "cursorFloor < 0" in application_loader
-    assert "page.next_after !== null && cursorFloor === 0" in application_loader
-    assert "compareIdentifiers(page.next_after, after) <= 0" in application_loader
-    assert "page.next_after !== page.items.at(-1).application_id" in application_loader
+    assert "nextCursor.applicationId !== page.items.at(-1).application_id" in application_loader
+    assert "nextCursor.revision !== previousCursor.revision" in application_loader
+    assert "error.code === 'application_cursor_stale'" in application_loader
     history_loader = html[html.index("async function loadApplicationHistory"):html.index("byId('load-application-history').addEventListener")]
     assert "history.state_version < selectedApplicationVersion" in history_loader
     assert history_loader.index("selectedApplicationVersion = history.state_version") > history_loader.index(
