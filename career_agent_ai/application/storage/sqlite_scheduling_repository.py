@@ -346,17 +346,29 @@ class SQLiteSchedulingRepository:
         provider_event_id: str,
         *,
         expected_version: int,
+        operation_id: str,
+        source_version: int,
     ) -> ScheduleEvent:
-        """Persist a verified provider ID with optimistic concurrency."""
+        """Atomically attach a provider ID and record its exact action checkpoint."""
         event_id = validate_schedule_identifier(event_id, "event_id")
+        operation_id = validate_schedule_identifier(operation_id, "operation_id")
         provider_event_id = validate_provider_identifier(
             provider_event_id, "provider_event_id"
         )
-        if not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 1:
-            raise ValueError("expected_version must be a positive integer.")
+        for name, value in (
+            ("expected_version", expected_version),
+            ("source_version", source_version),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+        if expected_version != source_version + 1:
+            raise ValueError("Provider ID attachment must follow the exact source+1 event.")
+        attached_version = expected_version + 1
         now = datetime.now(timezone.utc).isoformat()
+        connection = self._database.connection
         try:
-            cursor = self._database.connection.execute(
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
                 """
                 UPDATE scheduling_events
                 SET provider_event_id = ?, version = version + 1, updated_at = ?
@@ -366,29 +378,97 @@ class SQLiteSchedulingRepository:
                 """,
                 (provider_event_id, now, event_id, expected_version),
             )
-            self._database.connection.commit()
+            if cursor.rowcount != 1:
+                connection.rollback()
+                current = self.get(event_id)
+                if (
+                    current is not None
+                    and current.version == attached_version
+                    and current.provider_event_id == provider_event_id
+                    and self.has_provider_id_checkpoint(
+                        event_id,
+                        operation_id,
+                        provider_event_id,
+                        source_version=source_version,
+                        attached_version=attached_version,
+                    )
+                ):
+                    return current
+                raise SchedulingOperationConflict(
+                    "Scheduling event changed before provider identity could be attached."
+                )
+            connection.execute(
+                """
+                INSERT INTO scheduling_provider_id_checkpoints (
+                    event_id, operation_id, provider_event_id,
+                    source_version, attached_version
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    operation_id,
+                    provider_event_id,
+                    source_version,
+                    attached_version,
+                ),
+            )
+            connection.commit()
         except sqlite3.IntegrityError as exc:
-            self._database.connection.rollback()
+            if connection.in_transaction:
+                connection.rollback()
             raise SchedulingOperationConflict(
                 "Provider event identity conflicts with another scheduling event."
             ) from exc
-        if cursor.rowcount != 1:
-            current = self.get(event_id)
-            if (
-                current is not None
-                and current.version == expected_version
-                and current.provider_event_id == provider_event_id
-            ):
-                return current
-            raise SchedulingOperationConflict(
-                "Scheduling event changed before provider identity could be attached."
-            )
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
         persisted = self.get(event_id)
         if persisted is None:
             raise SchedulingOperationConflict(
                 "Scheduling event disappeared after provider identity attachment."
             )
         return persisted
+
+    def has_provider_id_checkpoint(
+        self,
+        event_id: str,
+        operation_id: str,
+        provider_event_id: str,
+        *,
+        source_version: int,
+        attached_version: int,
+    ) -> bool:
+        """Verify the immutable operation-bound provider-ID attachment record."""
+        event_id = validate_schedule_identifier(event_id, "event_id")
+        operation_id = validate_schedule_identifier(operation_id, "operation_id")
+        provider_event_id = validate_provider_identifier(
+            provider_event_id, "provider_event_id"
+        )
+        if (
+            not isinstance(source_version, int)
+            or isinstance(source_version, bool)
+            or source_version < 1
+            or not isinstance(attached_version, int)
+            or isinstance(attached_version, bool)
+            or attached_version != source_version + 2
+        ):
+            return False
+        row = self._database.connection.execute(
+            """
+            SELECT 1 FROM scheduling_provider_id_checkpoints
+            WHERE event_id = ? AND operation_id = ? AND provider_event_id = ?
+              AND source_version = ? AND attached_version = ?
+            """,
+            (
+                event_id,
+                operation_id,
+                provider_event_id,
+                source_version,
+                attached_version,
+            ),
+        ).fetchone()
+        return row is not None
 
     def _create_schema(self) -> None:
         connection = self._database.connection
@@ -420,6 +500,38 @@ class SQLiteSchedulingRepository:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scheduling_provider_id_checkpoints (
+                event_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                provider_event_id TEXT NOT NULL,
+                source_version INTEGER NOT NULL CHECK(source_version >= 1),
+                attached_version INTEGER NOT NULL
+                    CHECK(attached_version = source_version + 2),
+                PRIMARY KEY(event_id, operation_id),
+                UNIQUE(event_id, attached_version)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS scheduling_provider_id_checkpoints_no_update
+            BEFORE UPDATE ON scheduling_provider_id_checkpoints
+            BEGIN
+                SELECT RAISE(ABORT, 'provider ID checkpoints are immutable');
+            END
+            """
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS scheduling_provider_id_checkpoints_no_delete
+            BEFORE DELETE ON scheduling_provider_id_checkpoints
+            BEGIN
+                SELECT RAISE(ABORT, 'provider ID checkpoints are immutable');
+            END
             """
         )
         columns = {
