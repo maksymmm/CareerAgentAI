@@ -63,10 +63,10 @@ def test_provider_rejects_artifact_digest_mismatch_before_any_attempt(sandbox):
     "content",
     [
         "",
-        " \\t\\n ",
+        " \t\n ",
         "x" * 100_001,
-        "forbidden\\x00control",
-        "surrogate\\ud800",
+        "forbidden\x00control",
+        "surrogate\ud800",
     ],
 )
 def test_provider_rejects_invalid_artifact_before_any_attempt(sandbox, content):
@@ -84,9 +84,9 @@ def test_provider_rejects_invalid_artifact_before_any_attempt(sandbox, content):
     [
         ("operation_id", ""),
         ("operation_id", "x" * 201),
-        ("operation_id", "bad\\nkey"),
-        ("job_id", "bad\\x00job"),
-        ("application_id", "bad\\ud800application"),
+        ("operation_id", "bad\nkey"),
+        ("job_id", "bad\x00job"),
+        ("application_id", "bad\ud800application"),
         ("application_id", None),
     ],
 )
@@ -113,8 +113,8 @@ def test_provider_rejects_invalid_candidate_snapshot_digest_before_any_attempt(
 
 def test_provider_normalizes_artifact_and_digests_before_binding_the_intent(sandbox):
     database, provider = sandbox
-    content = "  Approved\\r\\napplication artifact  "
-    normalized = "Approved\\napplication artifact"
+    content = "  Approved\r\napplication artifact  "
+    normalized = "Approved\napplication artifact"
     digest = sha256(normalized.encode("utf-8")).hexdigest()
 
     result = provider.submit(

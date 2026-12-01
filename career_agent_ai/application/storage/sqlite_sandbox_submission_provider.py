@@ -383,10 +383,10 @@ def _validated_artifact(content: Any, digest: Any) -> tuple[str, str]:
     """Require the durable provider intent to describe the exact artifact bytes."""
     if not isinstance(content, str):
         raise TypeError("artifact_content must be text.")
-    normalized = content.replace("\\r\\n", "\\n").replace("\\r", "\\n").strip()
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not normalized or len(normalized) > 100_000:
         raise ValueError("artifact_content must contain 1 to 100000 characters.")
-    if any(ord(ch) < 32 and ch not in "\\n\\t" for ch in normalized):
+    if any(ord(ch) < 32 and ch not in "\n\t" for ch in normalized):
         raise ValueError("artifact_content contains forbidden control characters.")
     if any(0xD800 <= ord(ch) <= 0xDFFF for ch in normalized):
         raise ValueError("artifact_content contains a forbidden Unicode surrogate.")
