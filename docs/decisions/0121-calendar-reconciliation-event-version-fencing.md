@@ -48,8 +48,10 @@ Regression tests use the no-network SQLite sandbox provider and synthetic interv
 events to cover:
 - successful reconciliation from source version to exact source + 1;
 - provider evidence rewritten to a later event version;
-- a later same-slot local event revision that must not complete an older operation;
-- retry after provider-ID attachment commits but the terminal ledger write fails.
+- a later same-slot local event revision that copies the provider ID but has no
+  operation-bound checkpoint;
+- restart retry after the checkpoint and event attachment commit but the terminal
+  ledger write fails.
 
 Each rejection preserves the pending operation and the single original sandbox
 attempt/effect. The attachment-checkpoint retry completes the existing operation
