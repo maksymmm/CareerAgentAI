@@ -606,3 +606,174 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
     assert persisted_event == ("accepted", 2, None)
     assert persisted_operation == ("succeeded",)
     assert effect_count == 1
+
+
+
+def test_candidate_dashboard_discovers_pending_schedule_action_after_browser_restart_without_replay(
+    tmp_path,
+):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-dashboard-pending-action.sqlite"
+    database, events, _operations, provider, service, event = _stack(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    assert service.accept("accept:interview-1", event.event_id, human_approved=True) is None
+    events.create(_event("interview-2"))
+    baseline = (
+        database.connection.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+            ("accept:interview-1",),
+        ).fetchone()[0],
+        provider.effect_count("accept:interview-1"),
+    )
+    database.close()
+    assert baseline == (1, 1)
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: {"secret": "candidate-1"}.get(token),
+    )
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, runtime, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            page.locator("#load-pending-schedule-action").click()
+            page.get_by_text("Pending calendar action found", exact=False).wait_for()
+            projection = json.loads(page.locator("#pending-schedule-action").text_content())
+            assert projection == {
+                "action": "accept",
+                "operation_status": "reconciliation_required",
+                "source_state_version": 1,
+                "current_state_version": 1,
+                "event_status": "proposed",
+                "state_relation": "source",
+                "target": None,
+            }
+            rendered = page.locator("#pending-schedule-action").text_content()
+            assert "operation_id" not in rendered
+            assert "provider" not in rendered
+
+            # Browser reload discards all local state; the candidate can rediscover
+            # the same durable action by selecting the event again.
+            page.reload()
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            page.locator("#load-pending-schedule-action").click()
+            page.get_by_text("Pending calendar action found", exact=False).wait_for()
+
+            page.get_by_role("button", name="View event 2: interview-2").click()
+            page.locator("#load-pending-schedule-action").click()
+            page.get_by_text("No pending calendar action was found", exact=False).wait_for()
+            assert json.loads(page.locator("#pending-schedule-action").text_content()) == {
+                "outcome": "none"
+            }
+
+            # Changing credentials clears the selected event and its discovery data.
+            page.locator("#token").fill("")
+            assert page.locator("#pending-schedule-action").text_content() == ""
+            assert page.locator("#load-pending-schedule-action").is_disabled()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        runtime.close()
+
+    check = sqlite3.connect(path)
+    try:
+        final_counts = (
+            check.execute(
+                "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+                ("accept:interview-1",),
+            ).fetchone()[0],
+            check.execute(
+                "SELECT COUNT(*) FROM sandbox_calendar_effects WHERE operation_id = ?",
+                ("accept:interview-1",),
+            ).fetchone()[0],
+        )
+    finally:
+        check.close()
+    assert final_counts == baseline
+
+
+def test_candidate_dashboard_rejects_private_or_stale_schedule_action_projection(
+    tmp_path,
+):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-dashboard-invalid-action.sqlite"
+    database, _events, _operations, _provider, _service, event = _stack(path)
+    database.close()
+    baseline = path.read_bytes()
+    runtime = RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: {"secret": "candidate-1"}.get(token),
+    )
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, runtime, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+
+            def private_projection(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "schema_version": 1,
+                        "outcome": "pending",
+                        "event_id": event.event_id,
+                        "action": "accept",
+                        "operation_status": "reconciliation_required",
+                        "source_state_version": 1,
+                        "current_state_version": 1,
+                        "event_status": "proposed",
+                        "state_relation": "source",
+                        "target": None,
+                        "operation_id": "must-not-render",
+                    }),
+                )
+
+            page.route("**/v1/candidate/schedule-action*", private_projection)
+            page.locator("#load-pending-schedule-action").click()
+            page.get_by_text("Pending calendar action unavailable", exact=False).wait_for()
+            assert page.locator("#pending-schedule-action").text_content() == ""
+            assert "must-not-render" not in page.locator("body").text_content()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        runtime.close()
+    assert path.read_bytes() == baseline

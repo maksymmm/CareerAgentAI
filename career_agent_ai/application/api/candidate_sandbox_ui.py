@@ -177,6 +177,13 @@ _HTML = r"""<!doctype html>
     <h3 id="event-detail-title">Event detail</h3>
     <p id="event-detail-state" role="status"></p>
     <pre id="event-detail" role="region" aria-labelledby="event-detail-title" aria-busy="false"></pre>
+    <fieldset id="pending-schedule-action-panel" tabindex="-1" aria-busy="false">
+      <legend id="pending-schedule-action-title">Pending calendar action recovery</legend>
+      <p id="pending-schedule-action-state" role="status">Select an event before checking for a pending calendar action.</p>
+      <button id="load-pending-schedule-action" type="button" disabled>Check pending calendar action</button>
+      <pre id="pending-schedule-action" role="region" aria-labelledby="pending-schedule-action-title" aria-busy="false"></pre>
+      <p class="muted">Discovery is read-only. It does not attest provider evidence, reconcile, retry, or execute a calendar action.</p>
+    </fieldset>
     <p class="muted">Read-only schedule. No accept, decline, reschedule or calendar actions.</p>
   </section>
   <h2 id="result-title">Result</h2>
@@ -216,6 +223,8 @@ _HTML = r"""<!doctype html>
     let nextEventCursor = null;
     let selectedEventId = null;
     let selectedEventVersion = null;
+    let pendingScheduleActionGeneration = 0;
+    let pendingScheduleActionInFlight = false;
     const eventId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
     const calendarDate = value => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -297,10 +306,23 @@ _HTML = r"""<!doctype html>
     }
     let eventVersionFloorId = null;
     let eventVersionFloor = null;
+    function clearPendingScheduleAction() {
+      pendingScheduleActionGeneration += 1;
+      pendingScheduleActionInFlight = false;
+      byId('load-pending-schedule-action').disabled = true;
+      byId('pending-schedule-action-panel').setAttribute('aria-busy', 'false');
+      byId('pending-schedule-action').setAttribute('aria-busy', 'false');
+      byId('pending-schedule-action').textContent = '';
+      byId('pending-schedule-action-state').textContent =
+        'Select an event before checking for a pending calendar action.';
+    }
     function clearEventDetail() {
       if (eventDetailTrigger && eventDetailTrigger.isConnected) eventDetailTrigger.disabled = false;
       eventDetailTrigger = null;
       eventDetailGeneration += 1;
+      selectedEventId = null;
+      selectedEventVersion = null;
+      clearPendingScheduleAction();
       byId('event-detail').setAttribute('aria-busy', 'false');
       byId('event-detail').textContent = '';
       byId('event-detail-state').textContent = '';
@@ -336,6 +358,9 @@ _HTML = r"""<!doctype html>
         eventVersionFloor = snapshot.state_version;
         byId('event-detail').textContent = JSON.stringify(snapshot, null, 2);
         byId('event-detail-state').textContent = 'Read-only event detail.';
+        byId('load-pending-schedule-action').disabled = false;
+        byId('pending-schedule-action-state').textContent =
+          'Event loaded. Check whether a calendar action needs reconciliation.';
       } catch (error) {
         if (generation === eventDetailGeneration) {
           clearEventDetail(); byId('event-detail-state').textContent = 'Select the event again to retry.';
@@ -346,6 +371,121 @@ _HTML = r"""<!doctype html>
           if (eventDetailTrigger && eventDetailTrigger.isConnected) eventDetailTrigger.disabled = false;
           eventDetailTrigger = null;
           byId('event-detail').setAttribute('aria-busy', 'false');
+        }
+      }
+    }
+    async function loadPendingScheduleAction() {
+      const identifier = selectedEventId;
+      const version = selectedEventVersion;
+      if (identifier === null || !Number.isSafeInteger(version)) {
+        throw new Error('Load an event before checking its pending calendar action.');
+      }
+      if (pendingScheduleActionInFlight) return;
+      const generation = ++pendingScheduleActionGeneration;
+      pendingScheduleActionInFlight = true;
+      byId('load-pending-schedule-action').disabled = true;
+      byId('pending-schedule-action-panel').setAttribute('aria-busy', 'true');
+      byId('pending-schedule-action').setAttribute('aria-busy', 'true');
+      byId('pending-schedule-action-state').textContent = 'Checking durable calendar action state…';
+      byId('pending-schedule-action').textContent = '';
+      try {
+        const result = await call(
+          '/v1/candidate/schedule-action?event_id=' + encodeURIComponent(identifier),
+          {}, 'Pending calendar action request failed.', true
+        );
+        if (generation !== pendingScheduleActionGeneration ||
+            identifier !== selectedEventId || version !== selectedEventVersion) return;
+        const exactKeys = (value, expected) => value && typeof value === 'object' &&
+          !Array.isArray(value) && Object.keys(value).length === expected.length &&
+          expected.every(key => Object.hasOwn(value, key));
+        if (exactKeys(result, ['schema_version', 'outcome']) &&
+            result.schema_version === 1 && result.outcome === 'none') {
+          byId('pending-schedule-action').textContent =
+            JSON.stringify({outcome: 'none'}, null, 2);
+          byId('pending-schedule-action-state').textContent =
+            'No pending calendar action was found for this event.';
+          return;
+        }
+        const fields = [
+          'schema_version', 'outcome', 'event_id', 'action', 'operation_status',
+          'source_state_version', 'current_state_version', 'event_status',
+          'state_relation', 'target'
+        ];
+        if (!exactKeys(result, fields) || result.schema_version !== 1 ||
+            result.outcome !== 'pending' || result.event_id !== identifier ||
+            !['accept', 'decline', 'reschedule'].includes(result.action) ||
+            !['prepared', 'in_progress', 'reconciliation_required'].includes(result.operation_status) ||
+            !Number.isSafeInteger(result.source_state_version) || result.source_state_version < 1 ||
+            !Number.isSafeInteger(result.current_state_version) || result.current_state_version < 1 ||
+            !['proposed', 'accepted', 'declined', 'reschedule_requested', 'cancelled'].includes(result.event_status) ||
+            !['source', 'applied'].includes(result.state_relation) ||
+            (result.state_relation === 'source' &&
+              result.current_state_version !== result.source_state_version) ||
+            (result.state_relation === 'applied' &&
+              result.current_state_version !== result.source_state_version + 1) ||
+            (result.operation_status === 'prepared' && result.state_relation !== 'source')) {
+          throw new Error('Invalid pending calendar action projection.');
+        }
+        const selectedSnapshot = JSON.parse(byId('event-detail').textContent);
+        if (!selectedSnapshot || selectedSnapshot.state_version !== version ||
+            result.current_state_version !== version || selectedSnapshot.status !== result.event_status) {
+          throw new Error('The event changed after it was loaded.');
+        }
+        const targetInstant = value => typeof value === 'string' && value.length <= 40 &&
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[+-](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value) &&
+          Number.isFinite(Date.parse(value));
+        if (result.action === 'reschedule') {
+          if (!exactKeys(result.target, ['start_at', 'end_at', 'timezone_name']) ||
+              !targetInstant(result.target.start_at) ||
+              !(result.target.end_at === null ||
+                (targetInstant(result.target.end_at) &&
+                  Date.parse(result.target.end_at) > Date.parse(result.target.start_at))) ||
+              !timezoneName(result.target.timezone_name)) {
+            throw new Error('Invalid pending reschedule target.');
+          }
+        } else if (result.target !== null) {
+          throw new Error('Unexpected pending calendar target.');
+        }
+        if (result.state_relation === 'source') {
+          const allowed = result.action === 'reschedule'
+            ? ['proposed', 'accepted', 'reschedule_requested']
+            : ['proposed', 'reschedule_requested'];
+          if (!allowed.includes(result.event_status)) {
+            throw new Error('Invalid pending calendar source state.');
+          }
+        } else {
+          const appliedStatus = {
+            accept: 'accepted', decline: 'declined', reschedule: 'reschedule_requested'
+          }[result.action];
+          if (result.event_status !== appliedStatus) {
+            throw new Error('Invalid applied calendar state.');
+          }
+        }
+        const summary = {
+          action: result.action,
+          operation_status: result.operation_status,
+          source_state_version: result.source_state_version,
+          current_state_version: result.current_state_version,
+          event_status: result.event_status,
+          state_relation: result.state_relation,
+          target: result.target
+        };
+        byId('pending-schedule-action').textContent = JSON.stringify(summary, null, 2);
+        byId('pending-schedule-action-state').textContent =
+          'Pending calendar action found. This is read-only discovery; no provider action or retry was performed.';
+      } catch (error) {
+        if (generation === pendingScheduleActionGeneration) {
+          byId('pending-schedule-action').textContent = '';
+          byId('pending-schedule-action-state').textContent =
+            'Pending calendar action unavailable. Reload the event and try again.';
+        }
+        throw error;
+      } finally {
+        if (generation === pendingScheduleActionGeneration) {
+          pendingScheduleActionInFlight = false;
+          byId('load-pending-schedule-action').disabled = selectedEventId === null;
+          byId('pending-schedule-action-panel').setAttribute('aria-busy', 'false');
+          byId('pending-schedule-action').setAttribute('aria-busy', 'false');
         }
       }
     }
@@ -402,6 +542,8 @@ _HTML = r"""<!doctype html>
     byId('next-events').addEventListener('click', () => guarded(() => {
       if (nextEventCursor !== null) return loadEvents(nextEventCursor);
     }, true));
+    byId('load-pending-schedule-action').addEventListener('click', () =>
+      guarded(() => loadPendingScheduleAction(), true));
     byId('token').addEventListener('input', clearEvents);
     const clearOverview = () => { byId('run-overview').textContent = 'Refresh status to load a snapshot.'; };
     const show = (value, preserveOverview = false) => {
