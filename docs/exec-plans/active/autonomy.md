@@ -1617,3 +1617,6 @@ two-connection regression proves the writer waits until the read projection comm
 then verifies the terminal event/ledger state and exactly one existing sandbox effect.
 Next: candidate-attested, event-version-bound reconciliation for the discovered action;
 it must verify durable provider evidence and never replay a provider call.
+
+
+Candidate dashboard schedule-action discovery (ADR 0120): the event detail now exposes an explicit read-only check for the durable pending accept/decline/reschedule action. The browser validates the exact allowlisted projection, source/current event version relation, status and reschedule target against the currently selected event; malformed, stale, or private-field responses fail closed. Discovery state is cleared on event selection, token changes and browser reload. Chromium regressions prove restart rediscovery, the no-action outcome, private-field rejection, and zero additional provider attempts/effects. Next: implement candidate-attested, event-version-bound reconciliation against sandbox provider evidence without replaying the provider action; retain exact-head full CI and independent review requirements.
