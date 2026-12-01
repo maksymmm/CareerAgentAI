@@ -69,9 +69,11 @@ def _request(app, *, path="/v1/candidate/applications", query="", token="valid")
 def test_application_cursor_rejects_foreign_owner_and_noncanonical_payload(tmp_path):
     path = tmp_path / "application-cursor-owner.sqlite"
     _seed(path, [("app-1", "candidate-1"), ("app-2", "candidate-1")])
+    baseline = path.read_bytes()
     page = SQLiteCandidateApplications(str(path)).list_page(user_id="candidate-1", limit=1)
     cursor = page["next_after"]
     assert decode_candidate_application_cursor(cursor, "candidate-1") == (2, "app-1")
+    assert path.read_bytes() == baseline
     with pytest.raises(InvalidCandidateApplicationCursorError):
         SQLiteCandidateApplications(str(path)).list_page(
             user_id="candidate-2", limit=1, after=cursor
@@ -257,7 +259,7 @@ def test_candidate_application_browser_reloads_after_stale_collection_cursor(tmp
                 ))
                 database.close()
 
-                page.get_by_role("button", name="Next page").click()
+                page.locator("#next-applications").click()
                 expect(page.locator("#owned-applications")).to_be_empty()
                 expect(page.locator("#applications-state")).to_contain_text(
                     "The application list changed while paging."
@@ -275,3 +277,16 @@ def test_candidate_application_browser_reloads_after_stale_collection_cursor(tmp
         server.server_close()
         thread.join(timeout=5)
         runtime.close()
+
+
+
+def test_ci_keeps_independent_two_decimal_coverage_gate():
+    from pathlib import Path
+
+    workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    pytest_step = workflow.index("- name: Run test suite")
+    coverage_step = workflow.index("- name: Run independent coverage threshold")
+    release_job = workflow.index("  release-evidence:")
+    assert pytest_step < coverage_step < release_job
+    assert "if: always() && !cancelled()" in workflow[coverage_step:release_job]
+    assert "python -m coverage report --precision=2 --fail-under=90" in workflow[coverage_step:release_job]
