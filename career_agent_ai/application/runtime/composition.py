@@ -218,6 +218,14 @@ class RuntimeCandidateApp:
             raise RuntimeError("Candidate sandbox runtime is closed.")
         return SQLiteCandidateSchedule(self._database_path).get_snapshot(event_id, user_id=user_id)
 
+    def get_pending_schedule_action(self, event_id: str, *, user_id: str) -> dict[str, Any]:
+        """Discover one owned pending calendar action without provider execution."""
+        if self._closed:
+            raise RuntimeError("Candidate sandbox runtime is closed.")
+        return SQLiteCandidateSchedule(self._database_path).get_pending_action(
+            event_id, user_id=user_id
+        )
+
     def list_schedule_events(self, *, user_id: str, limit: int = 25,
                              after: str | None = None,
                              status: ScheduleStatus | None = None) -> dict[str, Any]:
@@ -254,6 +262,12 @@ class _RequestCandidateLoop:
     def get_schedule_event(self, event_id: str, *, user_id: str) -> dict[str, Any]:
         """Read authenticated owner's event without writable storage or calendar I/O."""
         return SQLiteCandidateSchedule(self._database_path).get_snapshot(event_id, user_id=user_id)
+
+    def get_pending_schedule_action(self, event_id: str, *, user_id: str) -> dict[str, Any]:
+        """Read one pending action through request-local read-only SQLite storage."""
+        return SQLiteCandidateSchedule(self._database_path).get_pending_action(
+            event_id, user_id=user_id
+        )
 
     def list_schedule_events(self, *, user_id: str, limit: int = 25,
                              after: str | None = None,
