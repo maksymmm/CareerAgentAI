@@ -128,6 +128,25 @@ def test_calendar_provider_replays_and_rejects_changed_intent(tmp_path):
     assert provider.effect_count("accept:evidence") == 1
 
 
+def test_sandbox_provider_evidence_advances_the_exact_source_version(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "calendar.db"))
+    provider = SQLiteSandboxCalendarProvider(database)
+    source = replace(_event(), version=7)
+
+    delivered = provider.accept("accept:version-seven", source)
+    evidence = provider.verify_calendar_action("accept:version-seven")
+
+    assert delivered.version == 8
+    assert evidence.state == CalendarEvidenceState.PRESENT
+    assert evidence.event == delivered
+    assert provider.accept("accept:version-seven", source) == delivered
+    assert provider.effect_count("accept:version-seven") == 1
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        ("accept:version-seven",),
+    ).fetchone()[0] == 1
+
+
 def test_calendar_provider_confirms_absence_and_rejects_nested_lookup(tmp_path):
     database = SQLiteDatabase(str(tmp_path / "calendar.db"))
     provider = SQLiteSandboxCalendarProvider(
