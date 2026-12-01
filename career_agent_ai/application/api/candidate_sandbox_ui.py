@@ -579,7 +579,7 @@ _HTML = r"""<!doctype html>
             const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
             const applicationId = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
             const canonical = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
-              .replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+              .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
             if (canonical !== parts[3] || !identifier(applicationId)) return null;
             return {ownerDigest: parts[1], revision: parts[2], applicationId};
           } catch (error) {
