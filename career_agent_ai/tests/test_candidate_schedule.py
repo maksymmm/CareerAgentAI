@@ -110,7 +110,9 @@ def test_schedule_pages_restart_isolation_and_read_only(tmp_path):
         assert first["schema_version"] == 1 and len(first["items"]) == 25
         assert first["next_after"] == "event-024"
         assert first["items"][0] == runtime.get_schedule_event("event-000", user_id="owner")["event"]
-        assert runtime.list_schedule_events(user_id="absent") == {"schema_version": 1, "items": [], "next_after": None}
+        assert runtime.list_schedule_events(user_id="absent") == {
+            "schema_version": 1, "snapshot_revision": "0", "items": [], "next_after": None
+        }
     with RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: None) as runtime:
         second = runtime.list_schedule_events(
             user_id="owner", after=first["next_after"], revision=first["snapshot_revision"]
@@ -122,7 +124,9 @@ def test_schedule_pages_restart_isolation_and_read_only(tmp_path):
         assert runtime.list_schedule_events(
             user_id="owner", after="event-027", revision=first["snapshot_revision"]
         )["items"] == []
-        assert runtime.list_schedule_events(user_id="owner", after="event-025x")["items"][0]["event_id"] == "event-026"
+        assert runtime.list_schedule_events(
+            user_id="owner", after="event-025x", revision=first["snapshot_revision"]
+        )["items"][0]["event_id"] == "event-026"
         assert runtime.list_schedule_events(user_id="owner", limit=1)["next_after"] == "event-000"
     with pytest.raises(RuntimeError, match="closed"):
         runtime.list_schedule_events(user_id="owner")
@@ -191,7 +195,9 @@ def test_schedule_page_corruption_is_bounded_to_returned_rows(tmp_path):
     with RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: None) as runtime:
         assert runtime.list_schedule_events(user_id="owner", limit=1)["next_after"] == "a"
         with pytest.raises(ValueError, match="Persisted scheduling event is malformed"):
-            runtime.list_schedule_events(user_id="owner", after="a")
+            runtime.list_schedule_events(
+                user_id="owner", after="a", revision="2"
+            )
     assert path.read_bytes() == baseline
 
 
