@@ -1613,3 +1613,15 @@ A missing effect row with SUCCESS / TIMEOUT_AFTER_EFFECT, missing intent/attempt
 sequence gaps, or unknown outcomes remains inconclusive and cannot reopen the operation.
 Next: continue candidate-facing calendar recovery and version-bound decline/reschedule
 workflows on isolated branches while independent review of existing PRs is pending.
+
+
+SQLite sandbox calendar provider intent boundary (ADR 0108): the provider now checks
+action-specific source statuses, immutable event identity and timestamps, generated or
+preserved provider event identity, exact accept/decline slot preservation, and the
+normalized reschedule target before opening `BEGIN IMMEDIATE`. Source versions must
+leave signed-64-bit headroom for the candidate state transition. Invalid intents raise
+a definite pre-effect error and create no intent, attempt, effect, provider call record,
+or open transaction. Focused regressions cover illegal source states, maximum version,
+forged result status, target-slot substitution, and malformed operation identifiers.
+Next: continue independent candidate workflow recovery work and validate the full
+cross-process provider path after exact-head CI and independent review.
