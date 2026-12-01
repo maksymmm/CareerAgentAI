@@ -618,8 +618,7 @@ _HTML = r"""<!doctype html>
             new Set(applicationIds).size !== applicationIds.length ||
             applicationIds.some((identifier, index) =>
               index > 0 && compareIdentifiers(identifier, applicationIds[index - 1]) <= 0) ||
-            (cursorFloor !== null && (cursorFloor < 0 ||
-              (nextCursor !== null && cursorFloor === 0))) ||
+            (cursorFloor !== null && cursorFloor <= 0) ||
             (nextCursor !== null &&
               (nextCursor.applicationId !== page.items.at(-1).application_id ||
                (previousCursor !== null &&
