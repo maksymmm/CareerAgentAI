@@ -148,7 +148,13 @@ class SQLiteSandboxSubmissionProvider:
         candidate_snapshot_sha256: str,
     ) -> Mapping[str, Any]:
         """Apply one idempotent simulated submission and its scripted outcome."""
-        del artifact_content  # bound to the effect through artifact_sha256
+        operation_id = _validated_identifier(operation_id, "operation_id")
+        job_id = _validated_identifier(job_id, "job_id")
+        application_id = _validated_identifier(application_id, "application_id")
+        _, artifact_sha256 = _validated_artifact(artifact_content, artifact_sha256)
+        candidate_snapshot_sha256 = _validated_sha256(
+            candidate_snapshot_sha256, "candidate_snapshot_sha256"
+        )
         fingerprint = _fingerprint(
             job_id, application_id, artifact_sha256, candidate_snapshot_sha256
         )
@@ -187,6 +193,7 @@ class SQLiteSandboxSubmissionProvider:
 
     def observe(self, operation_id: str) -> SandboxLedgerEntry | None:
         """Return the durable provider-side evidence for one idempotency key."""
+        operation_id = _validated_identifier(operation_id, "operation_id")
         row = self._load(operation_id)
         return None if row is None else _entry(row)
 
@@ -200,6 +207,7 @@ class SQLiteSandboxSubmissionProvider:
 
     def attempts(self, operation_id: str) -> tuple[SandboxOutcome, ...]:
         """Return the recorded outcomes of every attempt for one key, in order."""
+        operation_id = _validated_identifier(operation_id, "operation_id")
         rows = self._database.connection.execute(
             "SELECT outcome FROM sandbox_submission_attempts "
             "WHERE idempotency_key = ? ORDER BY attempt_no",
@@ -214,6 +222,7 @@ class SQLiteSandboxSubmissionProvider:
         evidence of absence. Taking the writer lock first serializes this read with any
         in-flight submit, so a pending effect can never be observed as absent.
         """
+        operation_id = _validated_identifier(operation_id, "operation_id")
         connection = self._database.connection
         if connection.in_transaction:
             raise PreSubmissionError(
@@ -354,6 +363,53 @@ class SQLiteSandboxSubmissionProvider:
             "artifact_sha256": returned_digest,
             "candidate_snapshot_sha256": candidate_snapshot_sha256,
         }
+
+
+def _validated_identifier(value: Any, field: str) -> str:
+    """Apply the candidate submission identifier contract at the provider boundary."""
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be text.")
+    normalized = value.strip()
+    if not normalized or len(normalized) > 200:
+        raise ValueError(f"{field} must be a non-empty string of at most 200 characters.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in normalized):
+        raise ValueError(f"{field} contains forbidden control characters.")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in normalized):
+        raise ValueError(f"{field} contains a forbidden Unicode surrogate.")
+    return normalized
+
+
+def _validated_artifact(content: Any, digest: Any) -> tuple[str, str]:
+    """Require the durable provider intent to describe the exact artifact bytes."""
+    if not isinstance(content, str):
+        raise TypeError("artifact_content must be text.")
+    normalized = content.replace("\\r\\n", "\\n").replace("\\r", "\\n").strip()
+    if not normalized or len(normalized) > 100_000:
+        raise ValueError("artifact_content must contain 1 to 100000 characters.")
+    if any(ord(ch) < 32 and ch not in "\\n\\t" for ch in normalized):
+        raise ValueError("artifact_content contains forbidden control characters.")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in normalized):
+        raise ValueError("artifact_content contains a forbidden Unicode surrogate.")
+    if not isinstance(digest, str):
+        raise TypeError("artifact_sha256 must be text.")
+    normalized_digest = digest.strip().lower()
+    if (
+        len(normalized_digest) != 64
+        or any(ch not in "0123456789abcdef" for ch in normalized_digest)
+        or sha256(normalized.encode("utf-8")).hexdigest() != normalized_digest
+    ):
+        raise ValueError("artifact_sha256 does not match artifact_content.")
+    return normalized, normalized_digest
+
+
+def _validated_sha256(value: Any, field: str) -> str:
+    """Validate a normalized SHA-256 digest used to bind durable intent."""
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be text.")
+    normalized = value.strip().lower()
+    if len(normalized) != 64 or any(ch not in "0123456789abcdef" for ch in normalized):
+        raise ValueError(f"{field} must be a lowercase SHA-256 digest.")
+    return normalized
 
 
 def _fingerprint(*parts: str) -> str:
