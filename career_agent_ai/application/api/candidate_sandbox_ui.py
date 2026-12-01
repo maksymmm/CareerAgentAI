@@ -577,7 +577,7 @@ _HTML = r"""<!doctype html>
               '='.repeat((4 - parts[3].length % 4) % 4);
             const binary = atob(padded);
             const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
-            const applicationId = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+            const applicationId = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
             const canonical = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
               .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
             if (canonical !== parts[3] || !identifier(applicationId)) return null;
