@@ -151,12 +151,13 @@ def test_later_same_slot_event_version_cannot_complete_old_calendar_action(tmp_p
         assert evidence.event.status == ScheduleStatus.ACCEPTED
         assert evidence.event.version == 2
 
-        # Model a later durable event revision that retained the same visible slot.
-        # Status/slot equality alone must not make the older operation look applied.
+        # Model a later durable same-slot revision without the provider-ID
+        # attachment checkpoint. Status/slot equality alone must not make the
+        # older operation look applied.
         database.connection.execute(
             """
             UPDATE scheduling_events
-            SET status = ?, provider_event_id = ?, version = ?,
+            SET status = ?, provider_event_id = NULL, version = ?,
                 active_action_operation_id = NULL,
                 reservation_start_epoch_us = NULL,
                 reservation_end_epoch_us = NULL
@@ -164,7 +165,6 @@ def test_later_same_slot_event_version_cannot_complete_old_calendar_action(tmp_p
             """,
             (
                 evidence.event.status.value,
-                evidence.event.provider_event_id,
                 evidence.event.version + 1,
                 event.event_id,
             ),
