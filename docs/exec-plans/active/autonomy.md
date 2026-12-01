@@ -1654,3 +1654,18 @@ Next: implement evidence-backed, version-bound candidate reconciliation for resc
 
 
 Candidate schedule recovery dashboard (ADR 0094): the browser now renders the owner-scoped active calendar-action projection with exact source version and target slot. The UI is intentionally discovery-only: it has no accept/decline/reschedule execution control and no provider I/O. It validates the closed action/status vocabulary, timestamps, target interval and event binding before rendering; pagination is bounded and token changes clear the entire recovery view. Chromium coverage checks owner isolation, private-ID redaction and byte-for-byte read-only behavior. Next: implement evidence-backed, version-bound candidate reconciliation only after the provider observation contract is explicit.
+
+
+Candidate schedule-action pagination hardening: the recovery inbox now carries a
+durable owner-scoped collection revision with each page. SQLite triggers advance it
+when an active action is claimed or removed, when the candidate-visible event snapshot
+or owner changes, and when the active operation's action, status, or prepared payload
+changes. Revision and bounded page rows are read in one read-only snapshot. A
+continuation must present the exact preceding revision; stale pages return a sanitized
+HTTP 409 and the browser reloads from page one. Transient request failures preserve the
+cursor/revision pair for retry. Legacy active claims are backfilled only by writable
+repository startup; the read-only projection never migrates. Regression coverage
+includes operation-status mutation between pages, revision overflow, HTTP/OpenAPI
+binding, browser stale-page recovery, owner isolation, and read-only byte stability.
+Next: extend the same snapshot/revision guarantees to evidence-backed schedule-action
+reconciliation after provider observations are independently verified.
