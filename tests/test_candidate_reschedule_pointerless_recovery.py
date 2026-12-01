@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+import json
+import multiprocessing
 import sqlite3
 
 import pytest
@@ -128,6 +131,69 @@ def _runtime(path):
         jobs=(),
         resolve_bearer=lambda token: _OWNER if token == "candidate-token" else None,
     )
+
+
+
+
+def _concurrent_reconciliation_worker(
+    path, event_id, action_fingerprint, ready, release, results
+):
+    """Submit one candidate reconciliation and pause at the terminal CAS write."""
+    original_transition = SQLiteExternalActionOperationRepository.transition
+
+    def synchronized_transition(
+        repository,
+        operation_id,
+        expected_status,
+        status,
+        **kwargs,
+    ):
+        if (
+            expected_status == ExternalActionStatus.RECONCILIATION_REQUIRED
+            and status == ExternalActionStatus.SUCCEEDED
+        ):
+            ready.put(True)
+            if not release.wait(20):
+                raise TimeoutError("peer reconciliation did not reach the terminal write")
+        return original_transition(
+            repository, operation_id, expected_status, status, **kwargs
+        )
+
+    SQLiteExternalActionOperationRepository.transition = synchronized_transition
+    runtime = _runtime(path)
+    body = json.dumps(
+        {
+            "schema_version": 1,
+            "event_id": event_id,
+            "action_kind": "reschedule",
+            "source_state_version": 1,
+            "action_fingerprint": action_fingerprint,
+            "confirm_completed": True,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    captured = {}
+    environ = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": "/v1/candidate/schedule-actions/reconcile",
+        "QUERY_STRING": "",
+        "CONTENT_LENGTH": str(len(body)),
+        "CONTENT_TYPE": "application/json",
+        "HTTP_AUTHORIZATION": "Bearer candidate-token",
+        "wsgi.input": BytesIO(body),
+    }
+
+    def start_response(status, _headers, _exc_info=None):
+        captured["status"] = status
+
+    try:
+        response = b"".join(runtime(environ, start_response))
+        results.put((captured.get("status"), json.loads(response)))
+    except BaseException as exc:
+        results.put(("worker_error", type(exc).__name__, str(exc)))
+        raise
+    finally:
+        runtime.close()
 
 
 def test_pointerless_reschedule_recovery_is_owner_version_and_fingerprint_bound(tmp_path):
@@ -461,3 +527,84 @@ def test_pointerless_reschedule_lookup_uses_partial_expression_and_owner_indexes
         "event-index", 1, action_type="calendar.reschedule"
     ) == ()
     database.close()
+
+def test_concurrent_pointerless_reconciliation_returns_one_success_and_one_conflict(
+    tmp_path,
+):
+    path = tmp_path / "pointerless-reschedule-concurrent-reconciliation.sqlite"
+    operation_id, *_ = _seed_pointerless_reschedule(path)
+    item = SQLiteCandidateScheduleActions(str(path)).list_page(user_id=_OWNER)[
+        "items"
+    ][0]
+
+    context = multiprocessing.get_context("spawn")
+    ready = context.Queue()
+    release = context.Event()
+    results = context.Queue()
+    processes = [
+        context.Process(
+            target=_concurrent_reconciliation_worker,
+            args=(
+                str(path),
+                item["event"]["event_id"],
+                item["action_fingerprint"],
+                ready,
+                release,
+                results,
+            ),
+        )
+        for _ in range(2)
+    ]
+
+    try:
+        for process in processes:
+            process.start()
+        assert ready.get(timeout=30) is True
+        assert ready.get(timeout=30) is True
+    finally:
+        release.set()
+
+    responses = [results.get(timeout=30) for _ in processes]
+    for process in processes:
+        process.join(timeout=30)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+        assert process.exitcode == 0
+
+    assert sorted(response[0] for response in responses) == [
+        "200 OK",
+        "409 Conflict",
+    ]
+    success = next(response[1] for response in responses if response[0] == "200 OK")
+    conflict = next(response[1] for response in responses if response[0] == "409 Conflict")
+    assert success["operation_status"] == "succeeded"
+    assert success["action_kind"] == "reschedule"
+    assert conflict == {"error": "schedule_action_conflict"}
+
+    database = SQLiteDatabase(str(path))
+    operation = SQLiteExternalActionOperationRepository(database).get(operation_id)
+    event = SQLiteSchedulingRepository(database).get(item["event"]["event_id"])
+    attempts = database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()[0]
+    effect = database.connection.execute(
+        "SELECT replays FROM sandbox_calendar_effects WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    active = database.connection.execute(
+        "SELECT active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+        (item["event"]["event_id"],),
+    ).fetchone()[0]
+    assert operation.status == ExternalActionStatus.SUCCEEDED
+    assert event.status == ScheduleStatus.RESCHEDULE_REQUESTED
+    assert event.version == 2
+    assert attempts == 1
+    assert effect == (0,)
+    assert active is None
+    database.close()
+    assert SQLiteCandidateScheduleActions(str(path)).list_page(user_id=_OWNER)[
+        "items"
+    ] == []
+

@@ -1688,3 +1688,13 @@ independent code/security review.
 
 Pointerless candidate reschedule recovery (ADR 0114): the read-only schedule-action projection now discovers a unique `calendar.reschedule` operation after the provider effect and target event transition have committed but the terminal operation write failed and cleared the active pointer. It reconstructs the exact source snapshot and target slot, binds the recovery to owner, event, source version, action type and fingerprint, and requires PRESENT SQLite sandbox evidence. Duplicate, in-progress, stale-version, mismatched-target and foreign cases fail closed. Reconciliation rechecks the event version and absence of a new active action after evidence lookup; it does not replay the provider.
 Next: exact-head full CI with both 90% coverage gates and independent code/security review; then continue candidate workflow recovery hardening.
+
+Concurrent candidate calendar reconciliation (ADR 0122): two independent candidate
+requests may verify the same pointerless reschedule evidence before either terminal
+ledger write commits. The external-action compare-and-swap selects one durable winner;
+a losing OperationConflictError is translated to the same sanitized schedule-action
+conflict used for stale or mismatched attestations. A spawned-process WSGI regression
+synchronizes both requests immediately before the terminal write and proves one HTTP
+200, one HTTP 409, one provider attempt/effect, zero replays, and one terminal success.
+Next: exact-head full CI with both 90% coverage gates and independent review; then
+apply the same concurrent-attestation acceptance to active-pointer accept and decline.
