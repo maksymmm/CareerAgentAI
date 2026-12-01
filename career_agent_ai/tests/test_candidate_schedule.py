@@ -338,3 +338,38 @@ def test_candidate_schedule_browser_sends_revision_with_next_page_and_reloads_on
     assert "'&revision=' + encodeURIComponent(expectedRevision)" in html
     assert "schedule_cursor_stale" in html
     assert "Reload the first page." in html
+
+
+def test_schedule_revision_schema_backfills_existing_owners_on_writable_startup(tmp_path):
+    path = tmp_path / "legacy-revisions.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteSchedulingRepository(database)
+    repository.create(ScheduleEvent(
+        event_id="legacy-event", candidate_id="legacy-owner", employer_name="Employer",
+        event_type=ScheduleEventType.INTERVIEW, location="Location",
+        start_at=datetime(2026, 10, 25, tzinfo=timezone.utc), timezone_name="UTC",
+    ))
+    for trigger in (
+        "trg_candidate_schedule_revision_insert",
+        "trg_candidate_schedule_revision_delete",
+        "trg_candidate_schedule_revision_update",
+        "trg_candidate_schedule_revision_owner_transfer",
+    ):
+        database.connection.execute(f"DROP TRIGGER {trigger}")
+    database.connection.execute("DROP TABLE candidate_schedule_revisions")
+    database.connection.commit()
+    database.close()
+    legacy_bytes = path.read_bytes()
+
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        SQLiteCandidateSchedule(str(path)).list_page(user_id="legacy-owner")
+    assert path.read_bytes() == legacy_bytes
+
+    database = SQLiteDatabase(str(path))
+    SQLiteSchedulingRepository(database)
+    assert _revision(database, "legacy-owner") == 0
+    database.close()
+
+    page = SQLiteCandidateSchedule(str(path)).list_page(user_id="legacy-owner")
+    assert page["snapshot_revision"] == "0"
+    assert [item["event_id"] for item in page["items"]] == ["legacy-event"]
