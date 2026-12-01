@@ -26,6 +26,9 @@ from career_agent_ai.application.career.autonomous_loop_models import (
 )
 from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
+from career_agent_ai.application.storage.sqlite_candidate_schedule import (
+    CandidateScheduleSnapshotStaleError,
+)
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 
 
@@ -56,7 +59,8 @@ class CandidateApprovalLoop(Protocol):
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]: ...
     def get_schedule_event(self, event_id: str, *, user_id: str) -> dict[str, Any]: ...
     def list_schedule_events(self, *, user_id: str, limit: int = 25, after: str | None = None,
-                             status: ScheduleStatus | None = None) -> dict[str, Any]: ...
+                             status: ScheduleStatus | None = None,
+                             revision: str | None = None) -> dict[str, Any]: ...
     def resume_candidate_submission(self, *, user_id: str, submission): ...
     def continue_run(self, run_id: str, *, user_id: str): ...
     def resolve_application_reconciliation(
@@ -218,11 +222,15 @@ class CandidateApprovalWSGIApp:
                     if is_schedule_list and re.search(r"%(?![0-9A-Fa-f]{2})", query):
                         raise ValueError("invalid escape")
                     pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
-                                      max_num_fields=3,
+                                      max_num_fields=4,
                                       errors="strict")
                     values = dict(pairs)
-                    allowed = ({"limit", "after", "status"} if (is_applications or is_schedule_list)
-                               else {"limit", "after", "phase"})
+                    if is_applications:
+                        allowed = {"limit", "after", "status"}
+                    elif is_schedule_list:
+                        allowed = {"limit", "after", "status", "revision"}
+                    else:
+                        allowed = {"limit", "after", "phase"}
                     if len(values) != len(pairs) or set(values) - allowed:
                         raise ValueError("unknown or duplicate query parameter")
                     raw_limit = values.get("limit", "25")
@@ -242,6 +250,18 @@ class CandidateApprovalWSGIApp:
                                 raise ValueError("invalid cursor")
                         elif validate_loop_identifier(after, "after") != after:
                             raise ValueError("invalid cursor")
+                    revision = values.get("revision")
+                    if is_schedule_list:
+                        if (after is None) != (revision is None):
+                            raise ValueError("revision must accompany the exclusive schedule cursor")
+                        if revision is not None and (
+                            not revision.isascii()
+                            or not revision.isdecimal()
+                            or len(revision) > 19
+                            or (len(revision) > 1 and revision[0] == "0")
+                            or int(revision) > MAX_SQLITE_STATE_VERSION
+                        ):
+                            raise ValueError("invalid schedule revision")
                     status = None
                     if is_applications and "status" in values:
                         status = JobApplicationStatus(values["status"])
@@ -257,11 +277,19 @@ class CandidateApprovalWSGIApp:
                 else:
                     collection = self._loop.list_applications if is_applications else self._loop.list_run_statuses
                 arguments = {"user_id": user_id, "limit": limit, "after": after}
+                if is_schedule_list and revision is not None:
+                    arguments["revision"] = revision
                 if is_applications or (is_schedule_list and status is not None):
                     arguments["status"] = status
                 elif not is_schedule_list and phase is not None:
                     arguments["phase"] = phase
-                return self._respond(start_response, "200 OK", collection(**arguments))
+                try:
+                    result = collection(**arguments)
+                except CandidateScheduleSnapshotStaleError:
+                    return self._respond(
+                        start_response, "409 Conflict", {"error": "schedule_cursor_stale"}
+                    )
+                return self._respond(start_response, "200 OK", result)
             if is_start:
                 if method != "POST":
                     return self._respond(
@@ -1374,17 +1402,24 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
         "operationId": "listCandidateScheduleEvents", "security": [{"bearerAuth": []}],
         "parameters": [
             {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
-            {"name": "after", "in": "query", "description": "Exclusive event-ID cursor, not an ownership credential",
+            {"name": "after", "in": "query",
+             "description": "Exclusive event-ID cursor; pair with the snapshot revision from the preceding page",
              "schema": event_properties["event_id"]},
+            {"name": "revision", "in": "query",
+             "description": "Exact owner collection revision returned by the preceding page",
+             "schema": {"type": "string", "maxLength": 19, "pattern": "^(0|[1-9][0-9]{0,18})$"}},
             {"name": "status", "in": "query", "description": "Optional lifecycle status filter preserved across pages",
              "schema": event_properties["status"]}],
         "responses": {**common_responses,
             "405": schedule_detail["responses"]["405"],
-            "200": {"description": "Bounded read-only owned events in event-ID order; no calendar actions",
+            "409": {"description": "The owner's schedule collection changed between pages; restart from the first page."},
+            "200": {"description": "Bounded read-only owned events in one owner revision; no calendar actions",
                 "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
                 "content": content({"type": "object", "additionalProperties": False,
-                    "required": ["schema_version", "items", "next_after"], "properties": {
+                    "required": ["schema_version", "snapshot_revision", "items", "next_after"], "properties": {
                         "schema_version": {"const": 1},
+                        "snapshot_revision": {"type": "string", "maxLength": 19,
+                                              "pattern": "^(0|[1-9][0-9]{0,18})$"},
                         "items": {"type": "array", "maxItems": 100, "items": {
                             "type": "object", "additionalProperties": False,
                             "required": list(event_properties), "properties": event_properties}},
