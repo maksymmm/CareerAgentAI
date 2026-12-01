@@ -143,3 +143,23 @@ def test_late_heartbeat_for_deleted_terminal_run_is_harmless(tmp_path):
 
     assert _lease_row(database) is None
     database.close()
+
+
+def test_renew_lease_compares_offset_expiry_by_instant(tmp_path):
+    database, repository = _repository(tmp_path)
+    repository.acquire_lease("run-lease", "worker-a", ttl_seconds=120)
+    future = datetime.now(timezone.utc) + timedelta(seconds=120)
+    local_offset = timezone(timedelta(hours=-5))
+    offset_expiry = future.astimezone(local_offset).isoformat()
+    database.connection.execute(
+        "UPDATE career_runs SET lease_expires_at = ? WHERE run_id = ?",
+        (offset_expiry, "run-lease"),
+    )
+    database.connection.commit()
+
+    repository.renew_lease("run-lease", "worker-a", ttl_seconds=240)
+
+    owner, renewed_expiry = _lease_row(database)
+    assert owner == "worker-a"
+    assert datetime.fromisoformat(renewed_expiry) > datetime.now(timezone.utc)
+    database.close()
