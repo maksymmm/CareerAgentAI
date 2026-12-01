@@ -1149,3 +1149,13 @@ a separate recovery path and is not inferred from a missing active-action pointe
 
 
 Pointerless candidate reschedule recovery: when the sandbox provider and event transition commit but the terminal operation write fails and clears the active pointer, the recovery inbox can now discover exactly one owner/event/source-version-bound `calendar.reschedule` operation. It reconstructs the original accepted/proposed source snapshot and the exact target slot, then completes only after PRESENT sandbox evidence confirms the target. Duplicate, in-progress, stale-version, mismatched-target, and foreign operations fail closed; reconciliation never replays the provider. A post-evidence event-version and active-pointer recheck prevents a newly claimed action from being mistaken for the pointerless winner.
+
+## Concurrent candidate calendar reconciliation
+
+Candidate calendar reconciliation is safe under concurrent requests from separate OS
+processes. The durable external-action compare-and-swap remains the terminal winner
+selection: exactly one request can move a reconciliation-required operation to
+succeeded. A losing request is translated to a sanitized HTTP 409 conflict rather
+than an internal server error. The spawned-process regression pauses both requests
+at the terminal write and verifies one success, one conflict, one original sandbox
+provider attempt/effect, and no provider replay.
