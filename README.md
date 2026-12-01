@@ -1041,3 +1041,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+
+## Sandbox communication send intent boundary
+
+The durable SQLite sandbox mailbox accepts a new delivery only from a validated
+DRAFT message. Direct provider calls cannot turn an inbound message into an outbound
+delivery or use an already-outbound message to create a second operation. An
+OUTBOUND message is accepted only as an idempotent replay when the same operation
+already has durable delivery evidence. Rejected inputs do not create an intent,
+attempt, delivery, or invoke the configured outcome plan.

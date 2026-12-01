@@ -95,20 +95,36 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         self, action: str, operation_id: str, message: CommunicationMessage
     ) -> CommunicationMessage:
         operation_id = validate_identifier(operation_id, "operation_id")
-        fingerprint = self._fingerprint(action, message)
+        if not isinstance(message, CommunicationMessage):
+            raise PreDeliveryCommunicationError(
+                "Sandbox delivery requires a validated communication message."
+            )
+        if action not in {"send", "reply"}:
+            raise PreDeliveryCommunicationError("Sandbox delivery action is unsupported.")
+        if message.direction == MessageDirection.INBOUND:
+            raise PreDeliveryCommunicationError(
+                "Sandbox delivery cannot send an inbound message."
+            )
+
         connection = self._database.connection
+        if message.direction == MessageDirection.OUTBOUND:
+            existing_delivery = connection.execute(
+                "SELECT 1 FROM sandbox_communication_deliveries WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            if existing_delivery is None:
+                raise PreDeliveryCommunicationError(
+                    "Only a draft message may create a sandbox delivery."
+                )
+
+        fingerprint = self._fingerprint(action, message)
         self._begin()
         try:
             row = connection.execute(
                 "SELECT fingerprint FROM sandbox_communication_intents WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
-            if row is None:
-                connection.execute(
-                    "INSERT INTO sandbox_communication_intents VALUES (?, ?)",
-                    (operation_id, fingerprint),
-                )
-            elif row[0] != fingerprint:
+            if row is not None and row[0] != fingerprint:
                 raise PreDeliveryCommunicationError(
                     "Sandbox idempotency key was reused with a different message intent."
                 )
@@ -132,6 +148,15 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
                     raise ValueError("Sandbox delivery ledger references a missing message.")
                 connection.commit()
                 return delivered
+            if message.direction != MessageDirection.DRAFT:
+                raise PreDeliveryCommunicationError(
+                    "Only a draft message may create a sandbox delivery."
+                )
+            if row is None:
+                connection.execute(
+                    "INSERT INTO sandbox_communication_intents VALUES (?, ?)",
+                    (operation_id, fingerprint),
+                )
             attempt = connection.execute(
                 "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
                 (operation_id,),

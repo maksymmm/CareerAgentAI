@@ -1590,3 +1590,17 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+
+Sandbox communication provider send boundary (ADR 0109): the durable SQLite mailbox
+now validates direct provider inputs before creating a delivery. A new send/reply
+effect requires a validated DRAFT message; inbound messages are always rejected, and
+an already-outbound message is accepted only to replay an existing matching durable
+delivery. The provider rechecks the delivery row under its writer transaction before
+allowing that replay, so an outbound snapshot cannot create a fresh operation or retry
+a confirmed no-effect attempt. Malformed message objects and rejected directions do
+not invoke the outcome plan or create intent, attempt, or delivery rows. Regression
+tests cover rejected inbound/outbound inputs, malformed objects, successful outbound
+replay, and refusal to turn a no-effect attempt into a new outbound delivery.
+Next: exact-head full CI, both coverage gates, and independent code/security review.
