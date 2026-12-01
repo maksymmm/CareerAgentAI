@@ -1041,3 +1041,17 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Sandbox calendar event-version idempotency
+
+The SQLite sandbox calendar provider now binds every durable effect to its source
+event ID and version. Accept, decline, and reschedule are mutually exclusive for one
+source version, even when a caller supplies a different operation ID or bypasses the
+scheduling service's active-action claim. The check runs under `BEGIN IMMEDIATE`
+before the outcome plan or attempt write, and a unique index provides durable
+cross-process enforcement. Same-operation replay remains supported, and a new action
+after a committed event-version advance remains valid. Existing sandbox effects are
+backfilled from their stored event snapshots; malformed or duplicate legacy identities
+fail closed. This is same-host SQLite sandbox evidence, not multi-host locking or a
+production calendar integration.

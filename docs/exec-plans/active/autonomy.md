@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Sandbox calendar source-version effect uniqueness (ADR 0117): the SQLite no-network
+provider now stores each effect's source event ID/version and rejects any second action
+for that source version, regardless of operation ID or action kind. The check executes
+inside `BEGIN IMMEDIATE` before the provider outcome plan and attempt record; a unique
+index protects the durable invariant across independent OS processes. Same-operation
+replay remains intact, a later event version can be acted on, and legacy effect rows
+are backfilled or rejected if their source identity is ambiguous. Regression coverage
+includes sequential, cross-action, legacy-migration, and spawned-process cases.
+Next: continue owner-scoped candidate recovery for approved interview decline and
+reschedule actions, preserving exact event-version and provider-evidence bindings.
