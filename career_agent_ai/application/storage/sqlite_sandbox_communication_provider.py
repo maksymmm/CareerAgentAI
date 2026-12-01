@@ -132,6 +132,15 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
                     raise ValueError("Sandbox delivery ledger references a missing message.")
                 connection.commit()
                 return delivered
+            competing_delivery = connection.execute(
+                "SELECT 1 FROM sandbox_communication_deliveries "
+                "WHERE message_id = ? AND operation_id != ? LIMIT 1",
+                (message.message_id, operation_id),
+            ).fetchone()
+            if competing_delivery is not None:
+                raise PreDeliveryCommunicationError(
+                    "Sandbox message already has a delivery under another operation."
+                )
             attempt = connection.execute(
                 "SELECT COUNT(*) FROM sandbox_communication_attempts WHERE operation_id = ?",
                 (operation_id,),

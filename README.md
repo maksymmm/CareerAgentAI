@@ -1041,3 +1041,14 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Sandbox communication message-level delivery uniqueness
+
+The SQLite sandbox mailbox binds a delivered `message_id` to one durable
+`operation_id`. Under `BEGIN IMMEDIATE`, a new operation checks the existing
+delivery before invoking its outcome plan or recording an attempt. A second operation
+for an already delivered message fails closed without consuming a provider attempt;
+the original operation remains safely replayable. Confirmed no-effect retries continue
+to reuse their original operation ID. The unique message-ID constraint remains the
+final durable backstop.
