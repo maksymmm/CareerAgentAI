@@ -565,9 +565,31 @@ _HTML = r"""<!doctype html>
         // from JavaScript trim, notably for U+FEFF). Treat returned IDs as opaque.
         const identifier = value => typeof value === 'string' &&
           Array.from(value).length >= 1 && Array.from(value).length <= 200;
+        const parseApplicationCursor = value => {
+          if (typeof value !== 'string' || value.length > 1200) return null;
+          const parts = value.split('.', 4);
+          if (parts.length !== 4 || parts[0] !== 'v1' ||
+              !/^[0-9a-f]{16}$/.test(parts[1]) ||
+              !/^[1-9][0-9]{0,18}$/.test(parts[2]) ||
+              !/^[A-Za-z0-9_-]+$/.test(parts[3])) return null;
+          try {
+            const padded = parts[3].replace(/-/g, '+').replace(/_/g, '/') +
+              '='.repeat((4 - parts[3].length % 4) % 4);
+            const binary = atob(padded);
+            const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+            const applicationId = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+            const canonical = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
+              .replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+            if (canonical !== parts[3] || !identifier(applicationId)) return null;
+            return {ownerDigest: parts[1], revision: parts[2], applicationId};
+          } catch (error) {
+            return null;
+          }
+        };
         const statuses = ['saved', 'applied', 'interview', 'offer', 'rejected', 'withdrawn'];
         if (!page || page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
-            !(page.next_after === null || identifier(page.next_after)) || !page.items.every(item =>
+            !(page.next_after === null || parseApplicationCursor(page.next_after) !== null) ||
+            !page.items.every(item =>
               item && identifier(item.application_id) && identifier(item.job_id) &&
               typeof item.job_title === 'string' && Array.from(item.job_title).length <= 500 &&
               typeof item.company_id === 'string' && Array.from(item.company_id).length <= 200 &&
@@ -588,15 +610,22 @@ _HTML = r"""<!doctype html>
           }
           return leftScalars.length - rightScalars.length;
         };
-        const cursorFloor = after === null || applicationIds.length === 0 ? null :
-          compareIdentifiers(applicationIds[0], after);
-        if (new Set(applicationIds).size !== applicationIds.length ||
+        const previousCursor = after === null ? null : parseApplicationCursor(after);
+        const nextCursor = page.next_after === null ? null : parseApplicationCursor(page.next_after);
+        const cursorFloor = previousCursor === null || applicationIds.length === 0 ? null :
+          compareIdentifiers(applicationIds[0], previousCursor.applicationId);
+        if ((after !== null && previousCursor === null) ||
+            new Set(applicationIds).size !== applicationIds.length ||
             applicationIds.some((identifier, index) =>
               index > 0 && compareIdentifiers(identifier, applicationIds[index - 1]) <= 0) ||
             (cursorFloor !== null && (cursorFloor < 0 ||
-              (page.next_after !== null && cursorFloor === 0))) ||
-            (after !== null && page.next_after !== null && compareIdentifiers(page.next_after, after) <= 0) ||
-            (page.next_after !== null && page.next_after !== page.items.at(-1).application_id)) {
+              (nextCursor !== null && cursorFloor === 0))) ||
+            (nextCursor !== null &&
+              (nextCursor.applicationId !== page.items.at(-1).application_id ||
+               (previousCursor !== null &&
+                (nextCursor.ownerDigest !== previousCursor.ownerDigest ||
+                 nextCursor.revision !== previousCursor.revision ||
+                 compareIdentifiers(nextCursor.applicationId, previousCursor.applicationId) <= 0)))) {
           throw new Error('Invalid application cursor.');
         }
         for (const [index, item] of page.items.entries()) {
@@ -624,9 +653,16 @@ _HTML = r"""<!doctype html>
       } catch (error) {
         if (generation === applicationsGeneration) {
           clearApplications();
-          nextApplicationCursor = after;
-          byId('next-applications').disabled = after === null;
-          byId('applications-state').textContent = 'Load or retry the application page.';
+          if (error.status === 409 && error.code === 'application_cursor_stale') {
+            nextApplicationCursor = null;
+            byId('next-applications').disabled = true;
+            byId('applications-state').textContent =
+              'The application list changed while paging. Reload my applications from the first page.';
+          } else {
+            nextApplicationCursor = after;
+            byId('next-applications').disabled = after === null;
+            byId('applications-state').textContent = 'Load or retry the application page.';
+          }
         }
         throw error;
       } finally {
