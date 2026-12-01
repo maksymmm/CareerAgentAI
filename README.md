@@ -1096,3 +1096,8 @@ network provider is used.
 ### Candidate reply execution dashboard
 
 The candidate Messages section now separates approval from execution. After reviewing the exact parent and reply, the candidate records the version-bound approval and then checks a second confirmation before executing through the local SQLite no-network provider. The dashboard reads durable execution status after reload, prevents a second send after delivery, and exposes explicit reconciliation only for ambiguous operations. Positive and negative reconciliation choices are verified against provider evidence; a confirmed no-effect result requires a fresh approval before retry. Chromium coverage verifies one sandbox delivery, zero replays, and restoration of the delivered state after browser reload.
+
+
+### Cross-process candidate reply recovery
+
+The candidate reply workflow is now regression-tested across independent OS processes. A live duplicate observes the durable in-progress operation without invoking the provider, and a process crash immediately after the SQLite sandbox delivery commit is recovered from provider evidence after restart. Both paths assert one intent, one attempt, one delivery, and zero replays. The tests use only synthetic messages and temporary SQLite; they do not send real messages.
