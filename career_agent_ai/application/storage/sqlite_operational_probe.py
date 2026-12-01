@@ -14,7 +14,7 @@ from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 
 
 _DEFAULT_MAX_ITEMS = 100
-_MAX_ITEMS_LIMIT = 500
+_MAX_ITEMS_LIMIT = 100
 
 
 class SQLiteOperationalProbe:
