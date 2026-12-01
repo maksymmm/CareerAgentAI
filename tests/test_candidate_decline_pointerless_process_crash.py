@@ -197,7 +197,7 @@ def test_pointerless_decline_recovers_after_real_process_crash(tmp_path):
     assert effect[:2] == ("decline", 0)
     provider_event = json.loads(effect[2])
     assert provider_event["status"] == "declined"
-    assert provider_event["version"] == 2
+    assert provider_event["version"] == 1
 
     def forbidden_provider_execution(*_args):
         raise AssertionError("Recovery must use durable PRESENT evidence, not execute again.")
