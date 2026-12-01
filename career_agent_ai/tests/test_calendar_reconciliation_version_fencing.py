@@ -90,6 +90,20 @@ def test_valid_provider_evidence_reconciles_exact_source_plus_one_version(tmp_pa
         assert evidence.event is not None
         assert evidence.event.version == 2
 
+        # Reopen the database and rebuild the service: the exact checkpoint
+        # must survive restart without invoking the calendar provider again.
+        database.close()
+        database = SQLiteDatabase(str(tmp_path / "calendar.sqlite"))
+        repository = SQLiteSchedulingRepository(database)
+        operations = SQLiteExternalActionOperationRepository(database)
+        provider = SQLiteSandboxCalendarProvider(database)
+        external = ExternalActionService(
+            operations, SchedulingService.action_adapter(provider, repository)
+        )
+        service = SchedulingService(
+            repository, provider, external, require_provider_evidence=True
+        )
+
         resolved = service.resolve_reconciliation(OPERATION_ID, completed=True)
 
         assert resolved.status == ExternalActionStatus.SUCCEEDED
@@ -151,13 +165,13 @@ def test_later_same_slot_event_version_cannot_complete_old_calendar_action(tmp_p
         assert evidence.event.status == ScheduleStatus.ACCEPTED
         assert evidence.event.version == 2
 
-        # Model a later durable same-slot revision without the provider-ID
-        # attachment checkpoint. Status/slot equality alone must not make the
-        # older operation look applied.
+        # Model a later durable same-slot revision that copied the provider ID
+        # but did not pass through the operation-bound attachment checkpoint.
+        # Matching status, slot, and provider ID alone must not prove provenance.
         database.connection.execute(
             """
             UPDATE scheduling_events
-            SET status = ?, provider_event_id = NULL, version = ?,
+            SET status = ?, provider_event_id = ?, version = ?,
                 active_action_operation_id = NULL,
                 reservation_start_epoch_us = NULL,
                 reservation_end_epoch_us = NULL
@@ -165,6 +179,7 @@ def test_later_same_slot_event_version_cannot_complete_old_calendar_action(tmp_p
             """,
             (
                 evidence.event.status.value,
+                evidence.event.provider_event_id,
                 evidence.event.version + 1,
                 event.event_id,
             ),
