@@ -69,5 +69,18 @@ class SchedulingRepository(Protocol):
         provider_event_id: str,
         *,
         expected_version: int,
+        operation_id: str,
+        source_version: int,
     ) -> ScheduleEvent:
-        """Attach a verified provider identity to an already-completed event."""
+        """Atomically attach a provider identity and record its action checkpoint."""
+
+    def has_provider_id_checkpoint(
+        self,
+        event_id: str,
+        operation_id: str,
+        provider_event_id: str,
+        *,
+        source_version: int,
+        attached_version: int,
+    ) -> bool:
+        """Return whether this exact operation durably attached this provider ID."""
