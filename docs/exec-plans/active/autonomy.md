@@ -1647,3 +1647,18 @@ assertions require one timeout attempt, one effect, and zero replays. ADR 0040
 records the restart boundary and fail-closed recovery contract.
 Next: exact-head full CI with both 90% coverage gates and independent code/security
 review; then continue candidate workflow hardening without waiting on unrelated PR reviews.
+
+
+Candidate reschedule OS-process crash recovery: two spawned Python processes host
+independent authenticated WSGI apps and sandbox calendar providers over one temporary
+file-backed SQLite database. The first process holds a live reschedule after the
+durable IN_PROGRESS claim; a second process observes the duplicate as running without
+calling its provider plan. The first provider commits one effect and an injected
+subclass exits the process with code 73 before the API can write terminal success or
+advance the event. The second process expires only the dead sidecar lease, restores
+the exact pending intent, reconciles PRESENT evidence, and replays the original
+approval. The regression requires one attempt, one effect, zero replays, and one
+source-version-plus-one event transition. ADR 0110 records the same-host process-crash
+boundary; this is not a host/power-loss durability claim.
+Next: exact-head full CI with both 90% coverage gates and independent review, then
+continue candidate workflow hardening without waiting on unrelated PR reviews.
