@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import multiprocessing
 import sqlite3
 from threading import Barrier, Thread
 
@@ -444,4 +445,113 @@ def test_concurrent_conflicting_claims_never_resolve_against_the_evidence(path):
     assert len(errors) == 2 and all(isinstance(e, ReconciliationEvidenceError) for e in errors)
     verifier = Stack(path, evidence=True)
     assert verifier.status() == REQUIRED and len(verifier.provider.ledger_entries()) == 1
+    verifier.close()
+
+
+# ----------------------- cross-process single-winner acceptance -----------------------
+
+
+def _cross_process_submission_worker(
+    path,
+    ready,
+    start,
+    provider_started,
+    release_provider,
+    unexpected_provider_call,
+    result_queue,
+    block_provider,
+):
+    """Run one independent application submission process against a shared SQLite file."""
+    stack = None
+    try:
+        if block_provider:
+            def plan(_operation_id, _attempt):
+                provider_started.set()
+                if not release_provider.wait(timeout=20):
+                    raise TimeoutError("provider release event was not set")
+                return OUTCOME.SUCCESS
+        else:
+            def plan(_operation_id, _attempt):
+                unexpected_provider_call.set()
+                return OUTCOME.SUCCESS
+
+        stack = Stack(path, plan)
+        ready.set()
+        if not start.wait(timeout=15):
+            raise TimeoutError("submission start event was not set")
+        result = stack.service.submit(OP, **_submit_kwargs())
+        result_queue.put(("ok", result, stack.status().value))
+    except BaseException as exc:
+        result_queue.put(("error", type(exc).__name__, str(exc)))
+    finally:
+        if stack is not None:
+            stack.close()
+
+
+def test_concurrent_submission_across_os_processes_keeps_live_claim_and_one_effect(path):
+    """A second process must not steal a live claim or invoke the sandbox provider."""
+    Stack(path).close()
+    context = multiprocessing.get_context("spawn")
+    first_ready, second_ready = context.Event(), context.Event()
+    first_start, second_start = context.Event(), context.Event()
+    provider_started = context.Event()
+    release_provider = context.Event()
+    unexpected_provider_call = context.Event()
+    first_results, second_results = context.Queue(), context.Queue()
+
+    first = context.Process(
+        target=_cross_process_submission_worker,
+        args=(
+            str(path), first_ready, first_start, provider_started, release_provider,
+            unexpected_provider_call, first_results, True,
+        ),
+    )
+    second = context.Process(
+        target=_cross_process_submission_worker,
+        args=(
+            str(path), second_ready, second_start, provider_started, release_provider,
+            unexpected_provider_call, second_results, False,
+        ),
+    )
+    first.start()
+    second.start()
+    try:
+        assert first_ready.wait(timeout=15)
+        assert second_ready.wait(timeout=15)
+
+        first_start.set()
+        assert provider_started.wait(timeout=15)
+        second_start.set()
+        second.join(timeout=15)
+        assert not second.is_alive()
+        assert second.exitcode == 0
+        assert second_results.get(timeout=5) == (
+            "ok", None, ExternalActionStatus.IN_PROGRESS.value
+        )
+        assert not unexpected_provider_call.is_set()
+    finally:
+        first_start.set()
+        second_start.set()
+        release_provider.set()
+        first.join(timeout=20)
+        second.join(timeout=20)
+        if first.is_alive():
+            first.terminate()
+            first.join(timeout=5)
+        if second.is_alive():
+            second.terminate()
+            second.join(timeout=5)
+
+    assert first.exitcode == 0
+    first_result = first_results.get(timeout=5)
+    assert first_result[0] == "ok"
+    assert first_result[1]["provider_submission_id"] == PID
+    assert first_result[2] == ExternalActionStatus.SUCCEEDED.value
+
+    verifier = Stack(path)
+    entries = verifier.provider.ledger_entries()
+    assert verifier.status() == ExternalActionStatus.SUCCEEDED
+    assert len(entries) == 1
+    assert entries[0].replays == 0
+    assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
     verifier.close()

@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Cross-process sandbox application submission acceptance (ADR 0116): two spawned OS
+processes now exercise the same durable application operation against one file-backed
+SQLite database. The first process is held inside the provider after committing the
+external-action in_progress claim; the second process observes the fresh claim and
+returns without invoking its provider plan. After release, the first process succeeds
+and durable evidence contains exactly one provider attempt, one effect and zero
+replays. This closes the gap between thread-level concurrency tests and independent
+process execution without claiming power-loss or remote-provider guarantees.
+Next: continue the owner-scoped candidate interview recovery workflow and version-bound
+reconciliation after the existing sandbox/provider review stacks receive independent review.
