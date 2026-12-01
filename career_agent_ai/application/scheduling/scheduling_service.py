@@ -440,6 +440,10 @@ class SchedulingService:
                         current.event_id,
                         provider_event_id,
                         expected_version=current.version,
+                        operation_id=operation_id,
+                        source_version=_CalendarActionAdapter._prepared_version(
+                            operation.payload
+                        ),
                     )
                 enriched_result = dict(operation.result)
                 enriched_result["event_id"] = current.event_id
@@ -482,6 +486,13 @@ class SchedulingService:
             not completed
             or provider_event_id is None
             or current.provider_event_id != provider_event_id
+            or not self._repository.has_provider_id_checkpoint(
+                event_id,
+                operation_id,
+                provider_event_id,
+                source_version=source_version,
+                attached_version=current.version,
+            )
         ):
             raise CalendarReconciliationEvidenceError(
                 "Calendar event version no longer matches the pending action."
@@ -558,6 +569,8 @@ class SchedulingService:
                 current.event_id,
                 provider_event_id,
                 expected_version=current.version,
+                operation_id=operation_id,
+                source_version=source_version,
             )
 
         return self._external_actions.resolve_reconciliation(
