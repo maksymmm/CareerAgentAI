@@ -576,18 +576,14 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
             assert not page_errors, "; ".join(page_errors)
             page.locator("#token").fill("candidate-token")
             page.locator("#list-schedule-actions").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('1 active action')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="1 active action").wait_for()
             rows = page.locator("#owned-schedule-actions").text_content() or ""
             assert "Sandbox Logistics" in rows
             assert "reconciliation_required" in rows
             action_button = page.locator("#owned-schedule-actions button")
             assert "owned-event" in action_button.get_attribute("aria-label")
             action_button.click()
-            page.wait_for_function(
-                "document.getElementById('schedule-action-detail').textContent.includes('owned-event')"
-            )
+            page.locator("#schedule-action-detail").filter(has_text="owned-event").wait_for()
             detail = page.locator("#schedule-action-detail").text_content() or ""
             assert '"event_id": "owned-event"' in detail
             assert '"action_kind": "reschedule"' in detail
@@ -635,9 +631,7 @@ def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_c
             page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
             page.locator("#token").fill("candidate-token")
             page.locator("#list-schedule-actions").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('25 active actions')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="25 active actions").wait_for()
             assert page.locator("#next-schedule-actions").is_enabled()
 
             database = SQLiteDatabase(str(database_path))
@@ -652,9 +646,7 @@ def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_c
             database.close()
 
             page.locator("#next-schedule-actions").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('Pending actions changed')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="Pending actions changed").wait_for()
             assert page.locator("#owned-schedule-actions").text_content() == ""
             assert page.locator("#next-schedule-actions").is_disabled()
 
