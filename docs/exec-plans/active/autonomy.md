@@ -1590,3 +1590,14 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Calendar reconciliation version fencing (ADR 0121): ambiguous calendar actions
+now require the current event to remain at the prepared source version or its exact
+source+1 target. Provider evidence must itself report source+1; a later provider
+snapshot or a later same-slot local event revision cannot complete the older action.
+SQLite sandbox regressions cover valid completion and both stale-version rejection
+paths while preserving one provider attempt/effect and leaving rejected operations
+pending. Next: expose candidate-attested event-version-bound reconciliation through
+the owner-scoped schedule-action API and browser flow; keep provider verification
+authoritative and never retry during reconciliation.
