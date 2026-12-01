@@ -88,9 +88,12 @@ class SQLiteOperationalProbe:
             WHERE status IN ('failed', 'reconciliation_required')
                OR (
                     status IN ('in_progress', 'prepared')
-                    AND updated_at < ?
+                    AND (
+                        datetime(updated_at) < datetime(?)
+                        OR datetime(updated_at) IS NULL
+                    )
                )
-            ORDER BY updated_at, operation_id
+            ORDER BY julianday(updated_at), operation_id
             LIMIT ?
             """,
             (cutoff.isoformat(), self._max_items + 1),
@@ -144,20 +147,25 @@ class SQLiteOperationalProbe:
                             execution_claim_owner IS NOT NULL
                             AND (
                                 execution_claim_expires_at IS NULL
-                                OR execution_claim_expires_at <= ?
+                                OR datetime(execution_claim_expires_at) IS NULL
+                                OR datetime(execution_claim_expires_at) <= datetime(?)
                             )
                         )
                         OR (
-                            updated_at < ?
+                            (
+                                datetime(updated_at) < datetime(?)
+                                OR datetime(updated_at) IS NULL
+                            )
                             AND (
                                 execution_claim_owner IS NULL
                                 OR execution_claim_expires_at IS NULL
-                                OR execution_claim_expires_at <= ?
+                                OR datetime(execution_claim_expires_at) IS NULL
+                                OR datetime(execution_claim_expires_at) <= datetime(?)
                             )
                         )
                     )
                )
-            ORDER BY updated_at, run_id
+            ORDER BY julianday(updated_at), run_id
             LIMIT ?
             """,
             (now.isoformat(), cutoff.isoformat(), now.isoformat(), self._max_items + 1),
