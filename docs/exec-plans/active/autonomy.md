@@ -1590,3 +1590,14 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate schedule collection pagination is now revision-fenced. Writable scheduling
+schema startup installs owner-scoped revision rows and transactional triggers for
+insert, delete, visible event changes, and owner transfer. The read-only schedule
+projection reads the owner revision and bounded page in one SQLite snapshot. A
+subsequent page with a stale revision returns a sanitized 409
+`schedule_cursor_stale`; the browser clears the old cursor and requires an explicit
+first-page reload. Provider/application identifiers and calendar effects remain outside
+the projection. Next: extend the same snapshot discipline to owner-scoped schedule-action
+recovery discovery and verify mutation behavior across independent processes.
