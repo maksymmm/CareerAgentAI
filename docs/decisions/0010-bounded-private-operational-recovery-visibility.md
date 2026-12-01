@@ -18,9 +18,9 @@ changes workflow state or invokes a provider.
 
 ## Decision
 
-The SQLite operational probe bounds each source query and the combined result to
-at most 100 actionable issues by default. It returns an internal truncation marker
-when either source query or the combined result exceeds the bound. The HTTP response
+The SQLite operational probe bounds the rows returned by each source query and the
+combined result to at most 100 actionable issues by default. It returns an internal
+truncation marker when either source query or the combined result exceeds the bound. The HTTP response
 translates that marker to `truncated: true`; a partial list is never presented as
 complete.
 
@@ -37,7 +37,7 @@ The endpoint remains authenticated, read-only, and `no-store`.
 
 ## Consequences
 
-- Operational scans have a deterministic upper bound and explicitly disclose truncation.
+- Operational result sets have a deterministic upper bound and explicitly disclose truncation.
 - Operators can distinguish expired execution leases from ordinary stale loops.
 - Opaque references remain stable for the same operator credential and change when
   that credential changes.
@@ -49,6 +49,7 @@ The endpoint remains authenticated, read-only, and `no-store`.
 
 The opaque reference is a correlation handle, not an authorization token or a
 recovery capability. The endpoint does not expose a mutation or retry operation.
-The scan is bounded but not paginated; a truncated response requires operational
+The returned result set is bounded but not paginated; SQLite may still inspect more
+rows to satisfy the filtered query. A truncated response requires operational
 follow-up rather than treating the visible items as exhaustive. The HMAC key is
 derived from the configured operator bearer token and is never returned.
