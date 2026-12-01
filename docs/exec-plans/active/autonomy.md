@@ -1639,3 +1639,15 @@ payload identity. Regression coverage includes 1,001 unrelated rows, malformed f
 payload data, 1,001 same-event rows, stale same-slot recovery, and both query plans.
 Next: exact-head full CI/coverage and independent code/security review, then continue
 candidate workflow hardening.
+
+
+Candidate decline pointerless process-crash acceptance: a spawned API process now
+terminates with exit code 73 after the SQLite sandbox provider effect and declined
+event transition commit, but before the external-action terminal write. A fresh runtime
+discovers the immediately preceding source-version operation with the event pointer
+already cleared, rejects a false no-effect attestation, and completes only after
+matching PRESENT provider evidence. The final replay must return the durable winner
+with one intent, one attempt, one effect, and zero replays. The test is isolated under
+the repository-level `tests/` directory so its harness does not reduce application
+package coverage. Next: exact-head full CI/coverage and independent code/security
+review, then continue bounded candidate interview workflow hardening.
