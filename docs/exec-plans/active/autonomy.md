@@ -1590,3 +1590,12 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+External-action ledger JSON integrity: SQLite operation payloads and provider results
+now reject duplicate object keys recursively. Ambiguous durable intent or result records
+fail closed during reads; no row repair, provider call, or retry is performed. Regression
+coverage includes top-level and nested duplicates in both payload and result, plus valid
+nested/null data.
+Next: continue candidate interview recovery hardening with owner-, event-, source-version-
+and provider-evidence-bound discovery; keep pending reads provider-free and preserve the
+90% full-suite coverage gate.
