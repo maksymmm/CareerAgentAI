@@ -19,6 +19,9 @@ from career_agent_ai.application.storage.sqlite_candidate_schedule import (
     SQLiteCandidateSchedule,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.scheduling.scheduling_repository import (
+    ScheduleActionCursorStaleError,
+)
 
 _SOURCE_FIELDS = {
     "event_id",
@@ -59,19 +62,42 @@ class SQLiteCandidateScheduleActions:
         user_id: str,
         limit: int = 25,
         after: str | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]:
-        """Return a bounded keyset page from one read-only SQLite snapshot."""
+        """Return one bounded page fenced to the owner collection revision."""
         owner = validate_schedule_identifier(user_id, "user_id")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100.")
         cursor = "" if after is None else validate_schedule_identifier(after, "after")
         if after is not None and cursor != after:
             raise ValueError("after must be a canonical event identity.")
+        if after is None:
+            if revision is not None:
+                raise ValueError("revision is valid only with an after cursor.")
+            expected_revision = None
+        else:
+            if revision is None:
+                raise ValueError("revision is required with an after cursor.")
+            expected_revision = self._revision_value(revision)
 
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
             connection = database.connection
             connection.execute("BEGIN")
+            revision_row = connection.execute(
+                "SELECT revision FROM candidate_schedule_action_revisions WHERE candidate_id = ?",
+                (owner,),
+            ).fetchone()
+            current_revision = 0 if revision_row is None else revision_row[0]
+            if (
+                type(current_revision) is not int
+                or not 0 <= current_revision <= _MAX_SQLITE_INTEGER
+            ):
+                raise ValueError("Persisted candidate schedule-action revision is malformed.")
+            if expected_revision is not None and expected_revision != current_revision:
+                raise ScheduleActionCursorStaleError(
+                    "Candidate schedule actions changed; reload the first page."
+                )
             rows = connection.execute(
                 """
                 SELECT event_id, candidate_id, employer_name, event_type, location,
@@ -93,6 +119,7 @@ class SQLiteCandidateScheduleActions:
             ]
             return {
                 "schema_version": 1,
+                "revision": str(current_revision),
                 "items": items,
                 "next_after": (
                     items[-1]["event"]["event_id"] if len(rows) > limit else None
@@ -102,6 +129,22 @@ class SQLiteCandidateScheduleActions:
             if database.connection.in_transaction:
                 database.connection.rollback()
             database.close()
+
+    @staticmethod
+    def _revision_value(value: Any) -> int:
+        """Parse one canonical signed-64-bit collection revision."""
+        if (
+            not isinstance(value, str)
+            or not value.isascii()
+            or not value.isdecimal()
+            or len(value) > 19
+            or (len(value) > 1 and value.startswith("0"))
+        ):
+            raise ValueError("revision must be a canonical decimal string.")
+        parsed = int(value)
+        if parsed > _MAX_SQLITE_INTEGER:
+            raise ValueError("revision exceeds SQLite integer range.")
+        return parsed
 
     @classmethod
     def _action_from_row(cls, row: tuple[Any, ...], *, connection: Any) -> dict[str, Any]:
