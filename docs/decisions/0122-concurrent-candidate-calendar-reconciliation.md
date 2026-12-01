@@ -17,7 +17,7 @@ concurrency conflict.
 ## Decision
 
 Treat a failed external-action terminal compare-and-swap as a candidate schedule
-conflict. SchedulingService.resolve_candidate_schedule_action_reconciliation wraps
+conflict. SchedulingService.resolve_candidate_action_reconciliation wraps
 OperationConflictError together with stale identity/version failures in
 SchedulingOperationConflict. The candidate API therefore returns its existing
 sanitized HTTP 409 schedule_action_conflict response. The durable ledger remains the
