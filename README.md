@@ -1041,3 +1041,13 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Cross-process sandbox submission safety
+
+The SQLite sandbox submission provider's application-level uniqueness invariant is
+also exercised across independent spawned processes. Two concurrent provider runtimes
+using different operation IDs for the same application cannot create two effects:
+the SQLite writer reservation serializes the attempts and the durable unique
+`application_id` constraint rejects the losing transaction. This is local sandbox
+evidence only; it does not configure or claim a production submission provider.
