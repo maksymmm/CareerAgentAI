@@ -1047,6 +1047,7 @@ same maximum. Rejected observations leave provider and durable workflow state un
 
 Ambiguous sandbox calendar actions are reconciled only against their exact prepared
 source event version and immediate source+1 target. Provider evidence must contain
-that exact target version; a later same-slot event revision cannot be mistaken for
-the original action. Rejected observations leave the durable operation pending and
-never replay the provider call.
+that exact target version. A source+2 local revision is accepted only as the narrow
+provider-ID attachment checkpoint when the same ID is present in verified evidence;
+other later same-slot revisions cannot complete the original action. Rejected
+observations leave the durable operation pending and never replay the provider call.
