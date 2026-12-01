@@ -238,9 +238,9 @@ def test_candidate_http_returns_409_for_stale_application_cursor(tmp_path):
         cursor = first["next_after"]
         assert len(cursor) <= 1200
         _update_status(path, "app-2", JobApplicationStatus.INTERVIEW)
-        status, _, stale = _request(runtime, query=urlencode({"limit": 1, "after": cursor}))
+        status, stale_headers, stale = _request(runtime, query=urlencode({"limit": 1, "after": cursor}))
         assert status == "409 Conflict"
-        assert headers["Cache-Control"] == "no-store"
+        assert stale_headers["Cache-Control"] == "no-store"
         assert stale == {"error": "application_cursor_stale"}
         status, _, refreshed = _request(runtime, query="limit=1")
         assert status == "200 OK"
