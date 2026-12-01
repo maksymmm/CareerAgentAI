@@ -13,6 +13,9 @@ from career_agent_ai.application.external_actions import (
     ExternalActionService,
     ExternalActionStatus,
 )
+from career_agent_ai.application.external_actions.external_action_repository import (
+    OperationConflictError,
+)
 
 from .calendar_adapter import (
     CalendarAdapter,
@@ -584,7 +587,7 @@ class SchedulingService:
             )
         except CalendarReconciliationEvidenceError:
             raise
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, OperationConflictError, TypeError, ValueError) as exc:
             raise SchedulingOperationConflict(
                 f"Candidate {action_kind} could not be reconciled against the current event."
             ) from exc
