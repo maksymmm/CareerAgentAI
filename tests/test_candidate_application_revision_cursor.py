@@ -236,13 +236,24 @@ def test_candidate_http_returns_409_for_stale_application_cursor(tmp_path):
         assert status == "200 OK"
         assert headers["Cache-Control"] == "no-store"
         cursor = first["next_after"]
+        assert len(cursor) <= 1200
         _update_status(path, "app-2", JobApplicationStatus.INTERVIEW)
         status, _, stale = _request(runtime, query=urlencode({"limit": 1, "after": cursor}))
         assert status == "409 Conflict"
+        assert headers["Cache-Control"] == "no-store"
         assert stale == {"error": "application_cursor_stale"}
         status, _, refreshed = _request(runtime, query="limit=1")
         assert status == "200 OK"
         assert refreshed["items"][0]["application_id"] == "app-1"
+        from career_agent_ai.application.api import candidate_approval_openapi_document
+        contract = candidate_approval_openapi_document()["paths"]["/v1/candidate/applications"]["get"]
+        assert "409" in contract["responses"]
+        after_schema = next(
+            parameter["schema"] for parameter in contract["parameters"]
+            if parameter["name"] == "after"
+        )
+        assert after_schema["maxLength"] == 1200
+        assert contract["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["next_after"]["maxLength"] == 1200
     finally:
         runtime.close()
 
