@@ -227,6 +227,8 @@ def test_crash_after_committed_effect_recovers_without_second_effect(path):
     crashing.close()
 
     recovered = Stack(path, always(OUTCOME.NO_EFFECT), evidence=True)
+    assert recovered.service.submit(OP, **_submit_kwargs()) is None
+    assert recovered.status() == REQUIRED
     recovered.service.resolve_reconciliation(OP, submitted=True, provider_submission_id=PID)
     assert recovered.status() == ExternalActionStatus.SUCCEEDED
     entries = recovered.provider.ledger_entries()
