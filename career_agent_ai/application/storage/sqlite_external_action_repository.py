@@ -119,18 +119,23 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             "calendar.reschedule",
         }:
             raise ValueError("action_type must be calendar.accept or calendar.reschedule.")
+        action_type_sql = (
+            "'calendar.accept'"
+            if action_type == "calendar.accept"
+            else "'calendar.reschedule'"
+        )
         rows = self._database.connection.execute(
-            """
+            f"""
             SELECT operation_id
             FROM external_action_operations
-            WHERE action_type = ?
+            WHERE action_type = {action_type_sql}
               AND status = 'reconciliation_required'
               AND json_valid(payload_json)
               AND json_extract(payload_json, '$.event_id') = ?
               AND json_extract(payload_json, '$.event_version') = ?
             LIMIT 2
             """,
-            (action_type, event_id, source_state_version),
+            (event_id, source_state_version),
         ).fetchall()
         operations = []
         for row in rows:
