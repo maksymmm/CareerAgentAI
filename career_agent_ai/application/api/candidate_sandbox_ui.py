@@ -569,7 +569,7 @@ _HTML = r"""<!doctype html>
           if (typeof value !== 'string' || value.length > 1200) return null;
           const parts = value.split('.', 4);
           if (parts.length !== 4 || parts[0] !== 'v1' ||
-              !/^[0-9a-f]{16}$/.test(parts[1]) ||
+              !/^[0-9a-f]{64}$/.test(parts[1]) ||
               !/^[1-9][0-9]{0,18}$/.test(parts[2]) ||
               !/^[A-Za-z0-9_-]+$/.test(parts[3])) return null;
           try {
