@@ -1037,3 +1037,15 @@ retain their legacy child and operation IDs, including replay after restart.
 Long-run creation also rejects a conflicting pre-existing legacy namespace owner.
 The ownership check includes retained applications, messages and external-action
 records, so deleting a terminal loop snapshot cannot release its child namespace.
+
+
+Candidate reschedule process-crash recovery: a spawned provider process commits the
+SQLite sandbox reschedule effect and exits with code 73 before the candidate API can
+persist the operation's terminal status or advance the event. A second independent
+WSGI/provider process observes a live duplicate without invoking its provider plan,
+then expires only the dead sidecar lease, discovers the exact pending operation,
+reconciles PRESENT provider evidence, and replays the original approval without a
+second attempt or effect. The acceptance requires one intent, one attempt, one effect,
+zero replays, and one source-version-plus-one event transition. It proves the tested
+same-host process-crash boundary, not host/power-loss durability. ADR 0110 records
+the contract; only synthetic events and the no-network SQLite sandbox provider are used.
