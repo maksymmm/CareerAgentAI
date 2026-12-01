@@ -1041,3 +1041,13 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+Candidate schedule pages are fenced by an owner-scoped durable collection revision.
+Each first page reads the revision and bounded rows in one read-only SQLite snapshot;
+subsequent pages must present the exact revision returned by the preceding page.
+Insert, delete, ownership transfer, and visible event changes advance the affected
+owner revisions transactionally. A stale page returns HTTP 409 and the candidate must
+reload from page one, preventing silent omissions or duplicates when schedule status
+or membership changes between requests. The projection remains read-only and performs
+no calendar-provider calls.

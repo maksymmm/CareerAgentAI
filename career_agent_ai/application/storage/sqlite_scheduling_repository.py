@@ -464,6 +464,90 @@ class SQLiteSchedulingRepository:
             """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_reservation
                ON scheduling_events(candidate_id, reservation_start_epoch_us)"""
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS candidate_schedule_revisions (
+                candidate_id TEXT PRIMARY KEY,
+                revision INTEGER NOT NULL
+                    CHECK(typeof(revision) = 'integer' AND revision >= 0)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO candidate_schedule_revisions(candidate_id, revision)
+            SELECT candidate_id, 0
+            FROM scheduling_events
+            GROUP BY candidate_id
+            """
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_candidate_schedule_revision_insert
+            AFTER INSERT ON scheduling_events
+            BEGIN
+                INSERT INTO candidate_schedule_revisions(candidate_id, revision)
+                VALUES (NEW.candidate_id, 1)
+                ON CONFLICT(candidate_id) DO UPDATE SET revision = revision + 1;
+            END
+            """
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_candidate_schedule_revision_delete
+            AFTER DELETE ON scheduling_events
+            BEGIN
+                INSERT INTO candidate_schedule_revisions(candidate_id, revision)
+                VALUES (OLD.candidate_id, 1)
+                ON CONFLICT(candidate_id) DO UPDATE SET revision = revision + 1;
+            END
+            """
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_candidate_schedule_revision_update
+            AFTER UPDATE OF event_id, candidate_id, employer_name, event_type, location,
+                start_at, start_epoch_us, end_at, end_epoch_us, timezone_name,
+                status, version, created_at, updated_at
+            ON scheduling_events
+            WHEN OLD.candidate_id = NEW.candidate_id
+             AND (
+                OLD.event_id IS NOT NEW.event_id
+                OR OLD.employer_name IS NOT NEW.employer_name
+                OR OLD.event_type IS NOT NEW.event_type
+                OR OLD.location IS NOT NEW.location
+                OR OLD.start_at IS NOT NEW.start_at
+                OR OLD.start_epoch_us IS NOT NEW.start_epoch_us
+                OR OLD.end_at IS NOT NEW.end_at
+                OR OLD.end_epoch_us IS NOT NEW.end_epoch_us
+                OR OLD.timezone_name IS NOT NEW.timezone_name
+                OR OLD.status IS NOT NEW.status
+                OR OLD.version IS NOT NEW.version
+                OR OLD.created_at IS NOT NEW.created_at
+                OR OLD.updated_at IS NOT NEW.updated_at
+             )
+            BEGIN
+                INSERT INTO candidate_schedule_revisions(candidate_id, revision)
+                VALUES (NEW.candidate_id, 1)
+                ON CONFLICT(candidate_id) DO UPDATE SET revision = revision + 1;
+            END
+            """
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_candidate_schedule_revision_owner_transfer
+            AFTER UPDATE OF candidate_id ON scheduling_events
+            WHEN OLD.candidate_id <> NEW.candidate_id
+            BEGIN
+                INSERT INTO candidate_schedule_revisions(candidate_id, revision)
+                VALUES (OLD.candidate_id, 1)
+                ON CONFLICT(candidate_id) DO UPDATE SET revision = revision + 1;
+                INSERT INTO candidate_schedule_revisions(candidate_id, revision)
+                VALUES (NEW.candidate_id, 1)
+                ON CONFLICT(candidate_id) DO UPDATE SET revision = revision + 1;
+            END
+            """
+        )
         connection.commit()
 
     @classmethod
