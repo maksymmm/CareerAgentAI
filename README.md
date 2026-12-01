@@ -1054,3 +1054,5 @@ application page in one SQLite snapshot. A stale cursor returns HTTP 409
 reload instead of silently continuing over a changed collection. The cursor is
 not an authorization credential, and every page still derives its owner from bearer
 authentication. The projection performs no writes or provider calls.
+The browser parser also requires exactly four dot-delimited cursor components; extra
+segments are rejected before a page is rendered or another request is enabled.

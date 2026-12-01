@@ -567,7 +567,7 @@ _HTML = r"""<!doctype html>
           Array.from(value).length >= 1 && Array.from(value).length <= 200;
         const parseApplicationCursor = value => {
           if (typeof value !== 'string' || value.length > 1200) return null;
-          const parts = value.split('.', 4);
+          const parts = value.split('.');
           if (parts.length !== 4 || parts[0] !== 'v1' ||
               !/^[0-9a-f]{64}$/.test(parts[1]) ||
               !/^[1-9][0-9]{0,18}$/.test(parts[2]) ||
