@@ -478,6 +478,16 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
             self._connection = connection
             self._interleaved = False
 
+        @property
+        def in_transaction(self):
+            return self._connection.in_transaction
+
+        def commit(self):
+            return self._connection.commit()
+
+        def rollback(self):
+            return self._connection.rollback()
+
         def execute(self, sql, parameters=()):
             cursor = self._connection.execute(sql, parameters)
             if "FROM scheduling_events WHERE candidate_id" not in sql or self._interleaved:
@@ -493,7 +503,7 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
             writer = sqlite3.connect(path, timeout=0)
             try:
                 writer.execute("BEGIN IMMEDIATE")
-                writer.execute(
+                event_update = writer.execute(
                     """
                     UPDATE scheduling_events
                     SET status = 'accepted',
@@ -503,7 +513,7 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
                     """,
                     (event.event_id,),
                 )
-                writer.execute(
+                operation_update = writer.execute(
                     """
                     UPDATE external_action_operations
                     SET status = 'succeeded', result_json = '{}', error = NULL
@@ -512,6 +522,8 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
                     """,
                     ("accept:interview-1",),
                 )
+                assert event_update.rowcount == 1
+                assert operation_update.rowcount == 1
                 with pytest.raises(sqlite3.OperationalError, match="locked"):
                     writer.commit()
             finally:
@@ -549,7 +561,7 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
     writer = sqlite3.connect(path, timeout=5)
     try:
         writer.execute("BEGIN IMMEDIATE")
-        writer.execute(
+        event_update = writer.execute(
             """
             UPDATE scheduling_events
             SET status = 'accepted',
@@ -559,7 +571,7 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
             """,
             (event.event_id,),
         )
-        writer.execute(
+        operation_update = writer.execute(
             """
             UPDATE external_action_operations
             SET status = 'succeeded', result_json = '{}', error = NULL
@@ -568,6 +580,8 @@ def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion
             """,
             ("accept:interview-1",),
         )
+        assert event_update.rowcount == 1
+        assert operation_update.rowcount == 1
         writer.commit()
     finally:
         writer.close()
