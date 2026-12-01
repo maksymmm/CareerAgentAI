@@ -242,6 +242,13 @@ def test_expired_execution_lease_is_distinct_and_live_lease_is_not_reported() ->
         )
         _add_loop(
             database,
+            run_id="missing-expiry-run",
+            owner_id="candidate-missing-expiry",
+            updated_at=old,
+            claim_owner="worker-without-expiry",
+        )
+        _add_loop(
+            database,
             run_id="live-run",
             owner_id="candidate-live",
             updated_at=old,
@@ -254,10 +261,12 @@ def test_expired_execution_lease_is_distinct_and_live_lease_is_not_reported() ->
             stale_after_seconds=60,
         )
 
-        assert [(issue.issue_type, issue.entity_id) for issue in issues] == [
-            ("candidate_execution_lease_expired", "expired-run")
-        ]
-        assert issues[0].details["lease_state"] == "expired"
+        by_id = {issue.entity_id: issue for issue in issues}
+        assert set(by_id) == {"expired-run", "missing-expiry-run"}
+        assert by_id["expired-run"].issue_type == "candidate_execution_lease_expired"
+        assert by_id["expired-run"].details["lease_state"] == "expired"
+        assert by_id["missing-expiry-run"].issue_type == "candidate_execution_lease_expired"
+        assert by_id["missing-expiry-run"].details["lease_state"] == "missing_expiry"
     finally:
         database.close()
 
@@ -406,5 +415,56 @@ def test_stale_detection_normalizes_non_utc_sqlite_timestamps() -> None:
             "career_loop_stuck",
         }
         assert all(issue.updated_at == old_local.astimezone(timezone.utc) for issue in issues)
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize("entity_kind", ["external_action", "candidate_loop"])
+def test_probe_fails_closed_on_malformed_stale_timestamps(entity_kind) -> None:
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(hours=2)
+    database = SQLiteDatabase()
+    try:
+        if entity_kind == "external_action":
+            repository = SQLiteExternalActionOperationRepository(database)
+            repository.create(
+                ExternalActionOperation(
+                    operation_id="malformed-timestamp-operation",
+                    action_type="application.submit",
+                    payload={},
+                    created_at=old,
+                    updated_at=old,
+                )
+            )
+            database.connection.execute(
+                """
+                UPDATE external_action_operations
+                SET status = 'in_progress', updated_at = 'not-a-date'
+                WHERE operation_id = ?
+                """,
+                ("malformed-timestamp-operation",),
+            )
+        else:
+            _add_loop(
+                database,
+                run_id="malformed-timestamp-loop",
+                owner_id="candidate-malformed",
+                updated_at=old,
+            )
+            database.connection.execute(
+                """
+                UPDATE autonomous_career_loops
+                SET updated_at = 'not-a-date'
+                WHERE run_id = ?
+                """,
+                ("malformed-timestamp-loop",),
+            )
+        database.connection.commit()
+
+        with pytest.raises(ValueError, match="timestamp is malformed"):
+            SQLiteOperationalProbe(database).inspect(
+                now=now,
+                stale_after_seconds=60,
+            )
     finally:
         database.close()
