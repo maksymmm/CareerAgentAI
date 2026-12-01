@@ -352,3 +352,50 @@ def test_ci_keeps_the_independent_coverage_threshold() -> None:
         in workflow
     )
     assert "python -m coverage report --precision=2 --fail-under=90" in workflow
+
+
+def test_stale_detection_normalizes_non_utc_sqlite_timestamps() -> None:
+    now = datetime(2026, 11, 30, 11, 30, tzinfo=timezone.utc)
+    old_local = datetime(
+        2026, 11, 30, 12, 0, tzinfo=timezone(timedelta(hours=2))
+    )
+    database = SQLiteDatabase()
+    try:
+        repository = SQLiteExternalActionOperationRepository(database)
+        repository.create(
+            ExternalActionOperation(
+                operation_id="offset-stale-operation",
+                action_type="application.submit",
+                payload={},
+                created_at=old_local,
+                updated_at=old_local,
+            )
+        )
+        database.connection.execute(
+            """
+            UPDATE external_action_operations
+            SET status = 'in_progress', updated_at = ?
+            WHERE operation_id = ?
+            """,
+            (old_local.isoformat(), "offset-stale-operation"),
+        )
+        database.connection.commit()
+        _add_loop(
+            database,
+            run_id="offset-stale-loop",
+            owner_id="offset-candidate",
+            updated_at=old_local,
+        )
+
+        issues = SQLiteOperationalProbe(database).inspect(
+            now=now,
+            stale_after_seconds=3600,
+        )
+
+        assert {issue.issue_type for issue in issues} == {
+            "external_action_stuck_in_progress",
+            "career_loop_stuck",
+        }
+        assert all(issue.updated_at == old_local.astimezone(timezone.utc) for issue in issues)
+    finally:
+        database.close()
