@@ -250,9 +250,20 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             raise ValueError("External-action data must be JSON-serializable.") from exc
 
     @staticmethod
+    def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        """Build a JSON object only when every key occurs exactly once."""
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON object key.")
+            result[key] = value
+        return result
+
+    @staticmethod
     def _load_object(value: str, field: str) -> dict[str, Any]:
         loaded = json.loads(
             value,
+            object_pairs_hook=SQLiteExternalActionOperationRepository._unique_object,
             parse_constant=lambda token: (_ for _ in ()).throw(
                 ValueError(f"Invalid JSON constant: {token}.")
             ),
