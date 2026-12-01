@@ -19,7 +19,9 @@ from career_agent_ai.application.scheduling.models import (
     ScheduleEvent,
     ScheduleEventType,
     ScheduleStatus,
+    normalize_aware_datetime,
     validate_schedule_identifier,
+    validate_timezone_name,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 
@@ -150,6 +152,115 @@ def _is_sha256_hex(value: object) -> bool:
     )
 
 
+_CALENDAR_ACTION_SOURCE_STATUSES = {
+    "accept": frozenset({
+        ScheduleStatus.PROPOSED,
+        ScheduleStatus.RESCHEDULE_REQUESTED,
+    }),
+    "decline": frozenset({
+        ScheduleStatus.PROPOSED,
+        ScheduleStatus.RESCHEDULE_REQUESTED,
+    }),
+    "reschedule": frozenset({
+        ScheduleStatus.PROPOSED,
+        ScheduleStatus.ACCEPTED,
+        ScheduleStatus.RESCHEDULE_REQUESTED,
+    }),
+}
+_CALENDAR_ACTION_RESULT_STATUSES = {
+    "accept": ScheduleStatus.ACCEPTED,
+    "decline": ScheduleStatus.DECLINED,
+    "reschedule": ScheduleStatus.RESCHEDULE_REQUESTED,
+}
+
+
+def _validate_delivery_intent(
+    action: str,
+    source_event: ScheduleEvent,
+    delivered: ScheduleEvent,
+    intent_arguments: tuple[object, ...],
+) -> None:
+    """Reject invalid calendar transitions before the provider opens a write transaction."""
+    if action not in _CALENDAR_ACTION_SOURCE_STATUSES:
+        raise PreCalendarActionError("Sandbox calendar action is unsupported.")
+    if not isinstance(source_event, ScheduleEvent) or not isinstance(delivered, ScheduleEvent):
+        raise PreCalendarActionError("Sandbox calendar event intent is malformed.")
+    if source_event.status not in _CALENDAR_ACTION_SOURCE_STATUSES[action]:
+        raise PreCalendarActionError("Sandbox calendar source state does not allow this action.")
+    if not 1 <= source_event.version < _MAX_SQLITE_INTEGER:
+        raise PreCalendarActionError("Sandbox calendar source version cannot be advanced safely.")
+    if delivered.version != source_event.version:
+        raise PreCalendarActionError("Sandbox calendar provider changed the event version.")
+
+    immutable_source = (
+        source_event.event_id,
+        source_event.candidate_id,
+        source_event.employer_name,
+        source_event.event_type,
+        source_event.location,
+        source_event.application_id,
+        source_event.created_at,
+        source_event.updated_at,
+    )
+    immutable_delivered = (
+        delivered.event_id,
+        delivered.candidate_id,
+        delivered.employer_name,
+        delivered.event_type,
+        delivered.location,
+        delivered.application_id,
+        delivered.created_at,
+        delivered.updated_at,
+    )
+    if immutable_delivered != immutable_source:
+        raise PreCalendarActionError("Sandbox calendar provider changed immutable event intent.")
+
+    expected_provider_id = source_event.provider_event_id or f"fake-{source_event.event_id}"
+    if delivered.provider_event_id != expected_provider_id:
+        raise PreCalendarActionError("Sandbox calendar provider returned an invalid provider identity.")
+    if delivered.status is not _CALENDAR_ACTION_RESULT_STATUSES[action]:
+        raise PreCalendarActionError("Sandbox calendar provider returned an invalid action status.")
+
+    if action != "reschedule":
+        if intent_arguments != ():
+            raise PreCalendarActionError("Sandbox calendar action contains unexpected arguments.")
+        if (
+            delivered.start_at != source_event.start_at
+            or delivered.end_at != source_event.end_at
+            or delivered.timezone_name != source_event.timezone_name
+        ):
+            raise PreCalendarActionError("Sandbox calendar action changed the approved event slot.")
+        return
+
+    if not isinstance(intent_arguments, tuple) or len(intent_arguments) != 3:
+        raise PreCalendarActionError("Sandbox reschedule intent is malformed.")
+    raw_start, raw_end, raw_timezone = intent_arguments
+    if (
+        not isinstance(raw_start, str)
+        or (raw_end is not None and not isinstance(raw_end, str))
+        or not isinstance(raw_timezone, str)
+    ):
+        raise PreCalendarActionError("Sandbox reschedule intent is malformed.")
+    try:
+        target_start = normalize_aware_datetime(
+            datetime.fromisoformat(raw_start), "start_at"
+        )
+        target_end = (
+            None
+            if raw_end is None
+            else normalize_aware_datetime(datetime.fromisoformat(raw_end), "end_at")
+        )
+        target_timezone = validate_timezone_name(raw_timezone)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreCalendarActionError("Sandbox reschedule intent is malformed.") from exc
+    if (
+        delivered.start_at != target_start
+        or delivered.end_at != target_end
+        or delivered.timezone_name != target_timezone
+    ):
+        raise PreCalendarActionError("Sandbox calendar provider changed the requested reschedule slot.")
+
+
 class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
     """SQLite-backed sandbox calendar with durable idempotency and evidence."""
 
@@ -191,9 +302,13 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         source_event: ScheduleEvent | None = None,
         intent_arguments: tuple[object, ...] = (),
     ) -> ScheduleEvent:
-        operation_id = validate_schedule_identifier(operation_id, "operation_id")
+        try:
+            operation_id = validate_schedule_identifier(operation_id, "operation_id")
+        except (TypeError, ValueError) as exc:
+            raise PreCalendarActionError("Sandbox calendar operation identifier is invalid.") from exc
         if source_event is None:
             raise PreCalendarActionError("Sandbox calendar source intent is missing.")
+        _validate_delivery_intent(action, source_event, delivered, intent_arguments)
         event_json = self._encode_event(delivered)
         fingerprint = sha256(
             json.dumps(
