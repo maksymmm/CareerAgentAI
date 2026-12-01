@@ -90,15 +90,7 @@ def test_application_cursor_fails_closed_when_filtered_collection_changes(tmp_pa
         user_id="candidate-1", limit=1, status=JobApplicationStatus.APPLIED
     )
     assert first["items"][0]["application_id"] == "app-1"
-    baseline = path.read_bytes()
-
     _update_status(path, "app-2", JobApplicationStatus.INTERVIEW)
-
-    with pytest.raises(CandidateApplicationCursorStaleError):
-        projection.list_page(
-            user_id="candidate-1", limit=1, after=first["next_after"],
-            status=JobApplicationStatus.APPLIED,
-        )
     after_mutation = path.read_bytes()
     with pytest.raises(CandidateApplicationCursorStaleError):
         projection.list_page(
@@ -113,7 +105,6 @@ def test_foreign_application_mutation_does_not_invalidate_owner_cursor(tmp_path)
     _seed(path, [("app-1", "candidate-1"), ("app-2", "candidate-1"), ("foreign", "candidate-2")])
     projection = SQLiteCandidateApplications(str(path))
     first = projection.list_page(user_id="candidate-1", limit=1)
-    baseline = path.read_bytes()
 
     _update_status(path, "foreign", JobApplicationStatus.INTERVIEW)
     after_mutation = path.read_bytes()
