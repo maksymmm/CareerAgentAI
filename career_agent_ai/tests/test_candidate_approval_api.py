@@ -707,7 +707,9 @@ def test_schedule_http_missing_storage_and_corrupt_owned_event(tmp_path):
     "limit=1&limit=2", "after=a&after=b", "user_id=foreign", "after=", "limit=",
     "limit=1&after=a&extra=b", "after=%20padded", "after=padded%20", "after=" + "a" * 201,
     "after=a%2Fb", "after=%ED%A0%80", "after=%", "after=%2", "after=%GG",
-    "after%GG=a", "limit=%31%", "after=" + "a" * 1001])
+    "after%GG=a", "limit=%31%", "after=" + "a" * 1001,
+    "after=a", "revision=0", "after=a&revision=00",
+    "after=a&revision=9223372036854775808"])
 def test_schedule_collection_invalid_query_before_storage(query):
     assert request(app(object()), path="/v1/candidate/schedule-events", query=query)[0][0] == "400 Bad Request"
 
@@ -720,9 +722,13 @@ def test_schedule_collection_auth_method_and_backend_boundaries(failure):
     assert status == "405 Method Not Allowed" and ("Allow", "GET") in headers
     class Broken:
         def list_schedule_events(self, **kwargs):
-            assert kwargs == {"user_id": "candidate-1", "limit": 2, "after": "a"}
+            assert kwargs == {
+                "user_id": "candidate-1", "limit": 2, "after": "a", "revision": "0"
+            }
             raise failure("private-storage-secret")
-    (status, headers), body = request(app(Broken()), path=route, query="limit=2&after=a")
+    (status, headers), body = request(
+        app(Broken()), path=route, query="limit=2&after=a&revision=0"
+    )
     assert status == "500 Internal Server Error" and body == {"error": "internal_error"}
     assert ("Cache-Control", "no-store") in headers
 
@@ -753,17 +759,31 @@ def test_schedule_http_collection_restart_owner_pagination_and_contract(tmp_path
         assert status == "200 OK" and ("Cache-Control", "no-store") in headers
         assert first["next_after"] == cursor and first["items"][0]["event_id"] == cursor
     with RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: "candidate-1") as runtime:
-        (status, headers), second = request(runtime, path=route, query=urlencode({"after": first["next_after"], "limit": 100}))
+        (status, headers), second = request(
+            runtime, path=route,
+            query=urlencode({
+                "after": first["next_after"], "limit": 100,
+                "revision": first["snapshot_revision"],
+            }),
+        )
         assert status == "200 OK" and ("Cache-Control", "no-store") in headers
-        assert second == runtime.list_schedule_events(user_id="candidate-1", after=cursor, limit=100)
+        assert second == runtime.list_schedule_events(
+            user_id="candidate-1", after=cursor, limit=100,
+            revision=first["snapshot_revision"],
+        )
         assert [item["event_id"] for item in second["items"]] == ["c"] and second["next_after"] is None
         assert second["items"][0]["local_start_time"] == "02:30:00.123456"
-        assert request(runtime, path=route, query="after=c")[1]["items"] == []
+        assert request(
+            runtime, path=route,
+            query="after=c&revision=" + second["snapshot_revision"],
+        )[1]["items"] == []
         assert len(request(runtime, path=route)[1]["items"]) == 2
     assert path.read_bytes() == baseline and "private" not in str(first) + str(second)
     operation = candidate_approval_openapi_document()["paths"][route]["get"]
     assert operation["security"] == [{"bearerAuth": []}]
-    assert {parameter["name"] for parameter in operation["parameters"]} == {"limit", "after", "status"}
+    assert {parameter["name"] for parameter in operation["parameters"]} == {
+        "limit", "after", "revision", "status"
+    }
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert set(first) == set(schema["required"])
     assert set(first["items"][0]) == set(schema["properties"]["items"]["items"]["required"])
@@ -774,10 +794,18 @@ def test_schedule_http_collection_filters_status():
     route = "/v1/candidate/schedule-events"
     class Loop:
         def list_schedule_events(self, **kwargs):
-            assert kwargs == {"user_id": "candidate-1", "limit": 2, "after": "a",
-                              "status": ScheduleStatus.ACCEPTED}
-            return {"schema_version": 1, "items": [], "next_after": None}
-    assert request(app(Loop()), path=route, query="limit=2&after=a&status=accepted")[0][0] == "200 OK"
+            assert kwargs == {
+                "user_id": "candidate-1", "limit": 2, "after": "a",
+                "revision": "0", "status": ScheduleStatus.ACCEPTED,
+            }
+            return {
+                "schema_version": 1, "snapshot_revision": "0",
+                "items": [], "next_after": None,
+            }
+    assert request(
+        app(Loop()), path=route,
+        query="limit=2&after=a&revision=0&status=accepted",
+    )[0][0] == "200 OK"
     for query in ("status=", "status=unknown", "status=accepted&status=proposed"):
         assert request(app(Loop()), path=route, query=query)[0][0] == "400 Bad Request"
 
@@ -3154,3 +3182,52 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+
+def test_schedule_http_cursor_revision_conflict_requires_first_page_reload(tmp_path):
+    from datetime import datetime, timezone
+    from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
+    from career_agent_ai.application.scheduling.models import ScheduleEvent, ScheduleEventType
+    from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+    from career_agent_ai.application.storage.sqlite_scheduling_repository import SQLiteSchedulingRepository
+
+    path = tmp_path / "stale-http-page.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteSchedulingRepository(database)
+    for identifier in ("a", "b", "c"):
+        repository.create(ScheduleEvent(
+            event_id=identifier, candidate_id="candidate-1", employer_name="Employer",
+            event_type=ScheduleEventType.INTERVIEW, location="Location",
+            start_at=datetime(2026, 10, 25, tzinfo=timezone.utc),
+            timezone_name="UTC",
+        ))
+    database.close()
+
+    with RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda token: "candidate-1" if token == "valid" else None
+    ) as runtime:
+        (status, _), first = request(
+            runtime, path="/v1/candidate/schedule-events", query="limit=1"
+        )
+        assert status == "200 OK" and first["next_after"] == "a"
+
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE scheduling_events SET status = 'accepted' WHERE event_id = 'b'"
+    )
+    database.connection.commit()
+    database.close()
+    baseline = path.read_bytes()
+
+    with RuntimeCandidateApp(
+        database_path=str(path), jobs=(), resolve_bearer=lambda token: "candidate-1" if token == "valid" else None
+    ) as runtime:
+        (status, headers), body = request(
+            runtime,
+            path="/v1/candidate/schedule-events",
+            query="limit=1&after=a&revision=" + first["snapshot_revision"],
+        )
+        assert status == "409 Conflict"
+        assert body == {"error": "schedule_cursor_stale"}
+        assert ("Cache-Control", "no-store") in headers
+    assert path.read_bytes() == baseline
