@@ -201,13 +201,17 @@ class SQLiteCareerRunRepository(CareerRunRepository):
     def renew_lease(
         self, run_id: str, owner_id: str, *, ttl_seconds: int
     ) -> None:
-        """Extend one execution lease; file-backed SQLite uses its own connection."""
+        """Extend only an unexpired lease still owned by this worker.
+
+        File-backed SQLite uses an independent connection so a heartbeat thread
+        never shares the worker's connection. A worker cannot resurrect an expired
+        lease after another worker becomes eligible to recover the run.
+        """
         normalized_run = self._normalize_token(run_id, "run_id")
         normalized_owner = self._normalize_token(owner_id, "owner_id")
         self._validate_ttl(ttl_seconds)
-        expires_at = (
-            datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
-        ).isoformat()
+        now = datetime.now(timezone.utc)
+        expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
         if not self.supports_background_lease_renewal:
             connection = self._database.connection
             close_connection = False
@@ -219,9 +223,12 @@ class SQLiteCareerRunRepository(CareerRunRepository):
                 """
                 UPDATE career_runs
                 SET lease_expires_at = ?
-                WHERE run_id = ? AND lease_owner = ?
+                WHERE run_id = ?
+                  AND lease_owner = ?
+                  AND lease_expires_at IS NOT NULL
+                  AND julianday(lease_expires_at) > julianday(?)
                 """,
-                (expires_at, normalized_run, normalized_owner),
+                (expires_at, normalized_run, normalized_owner, now.isoformat()),
             )
             connection.commit()
             if cursor.rowcount != 1:

@@ -249,6 +249,10 @@ metadata and timezone-aware creation timestamps without unsafe deserialization.
 Resumable career-run state continues to use a separate SQLite persistence boundary so
 paused human-gated runs can survive process restarts.
 
+File-backed career-run heartbeats renew only a lease that is still unexpired and owned
+by the worker. An expired lease cannot be resurrected by its former owner; a missing
+terminal run remains a harmless no-op, while a changed owner is a conflict.
+
 ---
 
 ## Crash-Safe External Actions
