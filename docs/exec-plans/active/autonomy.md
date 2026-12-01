@@ -1607,3 +1607,13 @@ calendar resource identities and adds an indexed lookup. CI now has both pytest-
 and an independent coverage report --fail-under=90 gate with a workflow regression.
 Next: add candidate-attested, event-version-bound reconciliation for this discovered
 action; preserve exact-head CI and independent review requirements.
+
+
+Candidate schedule-action discovery snapshot consistency (ADR 0119): the authenticated
+read-only event and pending-operation lookup now runs inside one explicit SQLite read
+transaction. A concurrent terminal writer cannot commit between the two SELECTs and
+turn an older pending snapshot into a false `outcome: none` response. A deterministic
+two-connection regression proves the writer waits until the read projection commits,
+then verifies the terminal event/ledger state and exactly one existing sandbox effect.
+Next: candidate-attested, event-version-bound reconciliation for the discovered action;
+it must verify durable provider evidence and never replay a provider call.

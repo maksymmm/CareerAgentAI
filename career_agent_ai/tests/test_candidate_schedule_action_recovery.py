@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 import sqlite3
+from threading import Event, Thread
 
 import pytest
 
@@ -445,3 +446,144 @@ def test_candidate_schedule_action_http_is_authenticated_read_only_and_documente
     assert {parameter["name"] for parameter in operation["parameters"]} == {"event_id"}
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert len(schema["oneOf"]) == 2
+
+
+
+def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "candidate.sqlite"
+    database, events, operations, provider, service, event = _stack(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    assert service.accept(
+        "accept:interview-1", event.event_id, human_approved=True
+    ) is None
+    pending = operations.get("accept:interview-1")
+    assert pending is not None
+    assert pending.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert provider.effect_count("accept:interview-1") == 1
+    database.close()
+
+    original_open = SQLiteDatabase.open_read_only
+    writer_updated = Event()
+    writer_committed = Event()
+    writer_errors = []
+    writer_thread = None
+
+    class BufferedCursor:
+        def __init__(self, rows):
+            self._rows = iter(rows)
+
+        def fetchone(self):
+            return next(self._rows, None)
+
+    class InterleavingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+            self._interleaved = False
+
+        def execute(self, sql, parameters=()):
+            cursor = self._connection.execute(sql, parameters)
+            if "FROM scheduling_events WHERE candidate_id" not in sql or self._interleaved:
+                return cursor
+
+            self._interleaved = True
+            rows = cursor.fetchall()
+            assert len(rows) == 1
+            assert self._connection.in_transaction
+
+            def finish_action():
+                writer = sqlite3.connect(path, timeout=5)
+                try:
+                    writer.execute("BEGIN IMMEDIATE")
+                    event_update = writer.execute(
+                        """
+                        UPDATE scheduling_events
+                        SET status = 'accepted',
+                            version = 2,
+                            active_action_operation_id = NULL
+                        WHERE event_id = ? AND version = 1
+                        """,
+                        (event.event_id,),
+                    )
+                    operation_update = writer.execute(
+                        """
+                        UPDATE external_action_operations
+                        SET status = 'succeeded', result_json = '{}', error = NULL
+                        WHERE operation_id = ?
+                          AND status = 'reconciliation_required'
+                        """,
+                        ("accept:interview-1",),
+                    )
+                    assert event_update.rowcount == 1
+                    assert operation_update.rowcount == 1
+                    writer_updated.set()
+                    writer.commit()
+                    writer_committed.set()
+                except BaseException as exc:
+                    writer_errors.append(exc)
+                    writer.rollback()
+                finally:
+                    writer.close()
+
+            nonlocal writer_thread
+            writer_thread = Thread(target=finish_action, daemon=True)
+            writer_thread.start()
+            assert writer_updated.wait(3), writer_errors
+            # The concurrent writer has changed both rows, but cannot commit
+            # until this read transaction has finished.
+            assert not writer_committed.wait(0.1)
+            return BufferedCursor(rows)
+
+    class InterleavedDatabase:
+        def __init__(self, database):
+            self._database = database
+            self.connection = InterleavingConnection(database.connection)
+
+        def close(self):
+            self._database.close()
+            if writer_thread is not None:
+                writer_thread.join(timeout=3)
+                assert not writer_thread.is_alive()
+            assert writer_committed.is_set(), writer_errors
+
+    monkeypatch.setattr(
+        SQLiteDatabase,
+        "open_read_only",
+        classmethod(lambda cls, database_path: InterleavedDatabase(
+            original_open(database_path)
+        )),
+    )
+
+    result = SQLiteCandidateSchedule(str(path)).get_pending_action(
+        event.event_id, user_id=event.candidate_id
+    )
+    assert result["outcome"] == "pending"
+    assert result["operation_status"] == "reconciliation_required"
+    assert result["state_relation"] == "source"
+    assert result["source_state_version"] == 1
+    assert result["current_state_version"] == 1
+    assert writer_committed.is_set()
+    assert writer_errors == []
+
+    check = sqlite3.connect(path)
+    try:
+        persisted_event = check.execute(
+            "SELECT status, version, active_action_operation_id "
+            "FROM scheduling_events WHERE event_id = ?",
+            (event.event_id,),
+        ).fetchone()
+        persisted_operation = check.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            ("accept:interview-1",),
+        ).fetchone()
+        effect_count = check.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_effects WHERE operation_id = ?",
+            ("accept:interview-1",),
+        ).fetchone()[0]
+    finally:
+        check.close()
+    assert persisted_event == ("accepted", 2, None)
+    assert persisted_operation == ("succeeded",)
+    assert effect_count == 1
