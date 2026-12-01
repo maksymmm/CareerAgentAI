@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
@@ -19,9 +21,42 @@ class OperationalApiService:
         probe: OperationalProbe,
         *,
         clock: Callable[[], datetime] | None = None,
+        identity_key: bytes | None = None,
     ) -> None:
+        if identity_key is None:
+            identity_key = secrets.token_bytes(32)
+        if not isinstance(identity_key, bytes) or len(identity_key) < 32:
+            raise ValueError("identity_key must contain at least 32 bytes.")
         self._probe = probe
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._identity_key = identity_key
+
+    def _opaque_entity_id(self, issue_type: str, entity_id: str) -> str:
+        """Return a stable per-operator reference without disclosing the durable ID."""
+        value = (issue_type + "\\0" + entity_id).encode("utf-8")
+        digest = hmac.new(self._identity_key, value, hashlib.sha256).hexdigest()[:24]
+        return f"{issue_type}:{digest}"
+
+    @staticmethod
+    def _public_details(issue: Any, *, now: datetime) -> dict[str, Any]:
+        """Expose only bounded operational fields; never return persisted error text."""
+        allowed = (
+            "action_type",
+            "status",
+            "phase",
+            "lease_state",
+            "lease_expires_at",
+        )
+        details = {
+            key: issue.details[key]
+            for key in allowed
+            if key in issue.details
+        }
+        if "error" in issue.details:
+            details["error_present"] = issue.details["error"] is not None
+        updated = issue.updated_at.astimezone(timezone.utc)
+        details["age_seconds"] = max(0, int((now - updated).total_seconds()))
+        return details
 
     def health(self) -> dict[str, Any]:
         """Return a minimal liveness payload without exposing secrets."""
@@ -44,19 +79,28 @@ class OperationalApiService:
             now=now,
             stale_after_seconds=stale_after_seconds,
         )
-        return {
+        truncated = any(
+            issue.issue_type == "operational_scan_truncated" for issue in issues
+        )
+        payload = {
             "generated_at": now.isoformat(),
             "issues": [
                 {
                     "issue_type": issue.issue_type,
-                    "entity_id": issue.entity_id,
+                    "entity_id": self._opaque_entity_id(
+                        issue.issue_type, issue.entity_id
+                    ),
                     "severity": issue.severity.value,
                     "updated_at": issue.updated_at.astimezone(timezone.utc).isoformat(),
-                    "details": dict(issue.details),
+                    "details": self._public_details(issue, now=now),
                 }
                 for issue in issues
+                if issue.issue_type != "operational_scan_truncated"
             ],
         }
+        if truncated:
+            payload["truncated"] = True
+        return payload
 
 
 class OperationalWSGIApp:
@@ -199,10 +243,28 @@ def openapi_document() -> dict[str, Any]:
         "required": ["issue_type", "entity_id", "severity", "updated_at", "details"],
         "properties": {
             "issue_type": {"type": "string"},
-            "entity_id": {"type": "string"},
+            "entity_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]+:[0-9a-f]{24}$",
+            },
             "severity": {"type": "string", "enum": ["warning", "error"]},
             "updated_at": {"type": "string", "format": "date-time"},
-            "details": {"type": "object", "additionalProperties": True},
+            "details": {
+                "type": "object",
+                "properties": {
+                    "action_type": {"type": "string"},
+                    "status": {"type": "string"},
+                    "phase": {"type": "string"},
+                    "lease_state": {
+                        "type": "string",
+                        "enum": ["expired", "missing_expiry"],
+                    },
+                    "lease_expires_at": {"type": "string", "format": "date-time"},
+                    "error_present": {"type": "boolean"},
+                    "age_seconds": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": False,
+            },
         },
         "additionalProperties": False,
     }
@@ -273,8 +335,10 @@ def openapi_document() -> dict[str, Any]:
                                                 "type": "string",
                                                 "format": "date-time",
                                             },
+                                            "truncated": {"type": "boolean"},
                                             "issues": {
                                                 "type": "array",
+                                                "maxItems": 100,
                                                 "items": issue_schema,
                                             },
                                         },
