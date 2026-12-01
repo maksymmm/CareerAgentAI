@@ -10,9 +10,9 @@ import re
 
 MAX_APPLICATION_CURSOR_LENGTH = 1200
 MAX_SQLITE_INTEGER = (1 << 63) - 1
-_CURSOR_REVISION = re.compile(r"[1-9][0-9]{0,18}\\Z")
-_CURSOR_OWNER = re.compile(r"[0-9a-f]{16}\\Z")
-_CURSOR_ID = re.compile(r"[A-Za-z0-9_-]+\\Z")
+_CURSOR_REVISION = re.compile(r"[1-9][0-9]{0,18}\Z")
+_CURSOR_OWNER = re.compile(r"[0-9a-f]{16}\Z")
+_CURSOR_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
 class InvalidCandidateApplicationCursorError(ValueError):
