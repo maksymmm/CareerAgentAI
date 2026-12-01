@@ -96,9 +96,12 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             raise ValueError("Persisted external-action operation is malformed.") from exc
 
     def find_reconciliation_required_for_event(
-        self, event_id: str, source_state_version: int
+        self,
+        event_id: str,
+        source_state_version: int,
+        action_type: str = "calendar.accept",
     ) -> tuple[ExternalActionOperation, ...]:
-        """Return at most two ambiguous accept operations bound to one source snapshot."""
+        """Return at most two ambiguous calendar operations bound to one source snapshot."""
         if (
             not isinstance(event_id, str)
             or not event_id
@@ -111,11 +114,21 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             or not 1 <= source_state_version < (1 << 63)
         ):
             raise ValueError("source_state_version must be a positive SQLite integer.")
+        if not isinstance(action_type, str) or action_type not in {
+            "calendar.accept",
+            "calendar.reschedule",
+        }:
+            raise ValueError("action_type must be calendar.accept or calendar.reschedule.")
+        action_type_sql = (
+            "'calendar.accept'"
+            if action_type == "calendar.accept"
+            else "'calendar.reschedule'"
+        )
         rows = self._database.connection.execute(
-            """
+            f"""
             SELECT operation_id
             FROM external_action_operations
-            WHERE action_type = 'calendar.accept'
+            WHERE action_type = {action_type_sql}
               AND status = 'reconciliation_required'
               AND json_valid(payload_json)
               AND json_extract(payload_json, '$.event_id') = ?
@@ -279,6 +292,16 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                    json_extract(payload_json, '$.event_version')
                )
                WHERE action_type = 'calendar.accept'
+                 AND status = 'reconciliation_required'
+                 AND json_valid(payload_json)"""
+        )
+        connection.execute(
+            """CREATE INDEX IF NOT EXISTS idx_external_actions_reschedule_reconciliation_event_version
+               ON external_action_operations(
+                   json_extract(payload_json, '$.event_id'),
+                   json_extract(payload_json, '$.event_version')
+               )
+               WHERE action_type = 'calendar.reschedule'
                  AND status = 'reconciliation_required'
                  AND json_valid(payload_json)"""
         )

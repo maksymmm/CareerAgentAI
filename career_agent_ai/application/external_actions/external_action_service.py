@@ -63,11 +63,14 @@ class ExternalActionService:
         return self._repository.get(operation_id)
 
     def find_reconciliation_required_for_event(
-        self, event_id: str, source_state_version: int
+        self,
+        event_id: str,
+        source_state_version: int,
+        action_type: str = "calendar.accept",
     ) -> tuple[ExternalActionOperation, ...]:
-        """Find bounded pointerless accept candidates without exposing operation IDs."""
+        """Find bounded pointerless calendar candidates without exposing operation IDs."""
         return self._repository.find_reconciliation_required_for_event(
-            event_id, source_state_version
+            event_id, source_state_version, action_type
         )
 
     def execute(

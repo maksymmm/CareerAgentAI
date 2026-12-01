@@ -1146,3 +1146,6 @@ action and never accepts a client-supplied provider event ID.
 
 This unit covers active-pointer recovery. Pointerless terminal-write recovery remains
 a separate recovery path and is not inferred from a missing active-action pointer.
+
+
+Pointerless candidate reschedule recovery: when the sandbox provider and event transition commit but the terminal operation write fails and clears the active pointer, the recovery inbox can now discover exactly one owner/event/source-version-bound `calendar.reschedule` operation. It reconstructs the original accepted/proposed source snapshot and the exact target slot, then completes only after PRESENT sandbox evidence confirms the target. Duplicate, in-progress, stale-version, mismatched-target, and foreign operations fail closed; reconciliation never replays the provider. A post-evidence event-version and active-pointer recheck prevents a newly claimed action from being mistaken for the pointerless winner.
