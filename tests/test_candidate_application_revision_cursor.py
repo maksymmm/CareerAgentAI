@@ -99,7 +99,13 @@ def test_application_cursor_fails_closed_when_filtered_collection_changes(tmp_pa
             user_id="candidate-1", limit=1, after=first["next_after"],
             status=JobApplicationStatus.APPLIED,
         )
-    assert path.read_bytes() != baseline
+    after_mutation = path.read_bytes()
+    with pytest.raises(CandidateApplicationCursorStaleError):
+        projection.list_page(
+            user_id="candidate-1", limit=1, after=first["next_after"],
+            status=JobApplicationStatus.APPLIED,
+        )
+    assert path.read_bytes() == after_mutation
 
 
 def test_foreign_application_mutation_does_not_invalidate_owner_cursor(tmp_path):
@@ -110,13 +116,14 @@ def test_foreign_application_mutation_does_not_invalidate_owner_cursor(tmp_path)
     baseline = path.read_bytes()
 
     _update_status(path, "foreign", JobApplicationStatus.INTERVIEW)
+    after_mutation = path.read_bytes()
 
     second = projection.list_page(
         user_id="candidate-1", limit=1, after=first["next_after"]
     )
     assert [item["application_id"] for item in second["items"]] == ["app-2"]
     assert second["next_after"] is None
-    assert path.read_bytes() != baseline
+    assert path.read_bytes() == after_mutation
 
 
 def test_owner_transfer_invalidates_both_owner_cursors(tmp_path):
@@ -167,6 +174,36 @@ def test_application_insert_and_delete_invalidate_collection_cursor(tmp_path, mu
 
     with pytest.raises(CandidateApplicationCursorStaleError):
         projection.list_page(user_id="candidate-1", limit=1, after=first["next_after"])
+
+
+
+
+def test_existing_application_database_seeds_revision_metadata_on_repository_upgrade(tmp_path):
+    path = tmp_path / "application-cursor-legacy.sqlite"
+    _seed(path, [("app-1", "candidate-1"), ("app-2", "candidate-1")])
+
+    database = SQLiteDatabase(str(path))
+    for trigger in (
+        "candidate_application_list_revision_insert",
+        "candidate_application_list_revision_update",
+        "candidate_application_list_revision_delete",
+    ):
+        database.connection.execute(f"DROP TRIGGER {trigger}")
+    database.connection.execute("DROP TABLE candidate_application_list_revisions")
+    database.connection.commit()
+    database.close()
+
+    database = SQLiteDatabase(str(path))
+    SQLiteJobApplicationRepository(database)
+    revision = database.connection.execute(
+        "SELECT revision FROM candidate_application_list_revisions WHERE user_id = ?",
+        ("candidate-1",),
+    ).fetchone()[0]
+    assert revision == 1
+    database.close()
+
+    page = SQLiteCandidateApplications(str(path)).list_page(user_id="candidate-1", limit=1)
+    assert decode_candidate_application_cursor(page["next_after"], "candidate-1") == (1, "app-1")
 
 
 def test_application_revision_overflow_rejects_aggregate_update_atomically(tmp_path):
