@@ -9,6 +9,7 @@ import pytest
 from career_agent_ai.application.career.application_submission import EvidenceState
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_sandbox_submission_provider import (
+    SandboxOutcome,
     SQLiteSandboxSubmissionProvider,
 )
 
@@ -142,5 +143,5 @@ def test_provider_normalizes_artifact_and_digests_before_binding_the_intent(sand
     assert evidence.artifact_sha256 == digest
     assert evidence.candidate_snapshot_sha256 == "b" * 64
     assert len(provider.ledger_entries()) == 1
-    assert provider.attempts("application-submit:normalized") == ()
+    assert provider.attempts("application-submit:normalized") == (SandboxOutcome.SUCCESS,)
     database.connection.rollback()
