@@ -49,6 +49,7 @@ def _seed_action(
     operation_status: ExternalActionStatus = ExternalActionStatus.IN_PROGRESS,
     event_status: ScheduleStatus = ScheduleStatus.ACCEPTED,
     target_offset_days: int = 5,
+    source_offset_days: int = 2,
 ):
     database = SQLiteDatabase(str(path))
     scheduling = SQLiteSchedulingRepository(database)
@@ -58,8 +59,8 @@ def _seed_action(
         employer_name="Sandbox Logistics",
         event_type=ScheduleEventType.INTERVIEW,
         location="Karlsruhe",
-        start_at=_NOW + timedelta(days=2),
-        end_at=_NOW + timedelta(days=2, hours=1),
+        start_at=_NOW + timedelta(days=source_offset_days),
+        end_at=_NOW + timedelta(days=source_offset_days, hours=1),
         timezone_name="Europe/Berlin",
         status=event_status,
         provider_event_id=f"private-provider-{event_id}",
@@ -209,7 +210,12 @@ def test_schedule_action_projection_discovers_only_owned_active_actions_and_reda
 def test_schedule_action_projection_keyset_pages_and_runtime_restart(tmp_path):
     path = tmp_path / "pages.sqlite"
     for index, identifier in enumerate(("event-a", "event-b", "event-c")):
-        _seed_action(path, event_id=identifier, target_offset_days=5 + index)
+        _seed_action(
+            path,
+            event_id=identifier,
+            source_offset_days=2 + 3 * index,
+            target_offset_days=100 + 3 * index,
+        )
     baseline = path.read_bytes()
 
     first = SQLiteCandidateScheduleActions(str(path)).list_page(
@@ -409,7 +415,12 @@ def test_schedule_action_openapi_is_explicit_and_contains_no_private_identifiers
 def test_schedule_action_revision_invalidates_cursor_after_operation_status_change(tmp_path):
     path = tmp_path / "revision.sqlite"
     for index, identifier in enumerate(("event-a", "event-b", "event-c")):
-        _seed_action(path, event_id=identifier, target_offset_days=5 + index)
+        _seed_action(
+            path,
+            event_id=identifier,
+            source_offset_days=2 + 3 * index,
+            target_offset_days=100 + 3 * index,
+        )
     projection = SQLiteCandidateScheduleActions(str(path))
     first = projection.list_page(user_id="candidate-1", limit=1)
     assert first["next_after"] == "event-a"
@@ -612,7 +623,10 @@ def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_c
     database_path = tmp_path / "candidate-schedule-revision-ui.sqlite"
     for index in range(26):
         _seed_action(
-            database_path, event_id=f"event-{index:02d}", target_offset_days=5 + index
+            database_path,
+            event_id=f"event-{index:02d}",
+            source_offset_days=2 + 3 * index,
+            target_offset_days=100 + 3 * index,
         )
     runtime = RuntimeCandidateApp(
         database_path=str(database_path),
