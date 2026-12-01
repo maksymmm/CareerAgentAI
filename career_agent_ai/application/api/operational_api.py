@@ -33,7 +33,7 @@ class OperationalApiService:
 
     def _opaque_entity_id(self, issue_type: str, entity_id: str) -> str:
         """Return a stable per-operator reference without disclosing the durable ID."""
-        value = (issue_type + "\\0" + entity_id).encode("utf-8")
+        value = json.dumps([issue_type, entity_id], separators=(",", ":")).encode("utf-8")
         digest = hmac.new(self._identity_key, value, hashlib.sha256).hexdigest()[:24]
         return f"{issue_type}:{digest}"
 
@@ -63,7 +63,7 @@ class OperationalApiService:
         return {"status": "ok"}
 
     def issues(self, *, stale_after_seconds: int) -> dict[str, Any]:
-        """Return failed/ambiguous/stuck work as a JSON-safe document."""
+        """Return bounded, privacy-safe recovery observations as JSON."""
         if (
             not isinstance(stale_after_seconds, int)
             or isinstance(stale_after_seconds, bool)
