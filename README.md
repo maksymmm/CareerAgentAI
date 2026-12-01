@@ -1041,3 +1041,15 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Cross-process sandbox application submission
+
+The durable SQLite application-submission workflow is exercised across independent OS
+processes, not only threads. The acceptance holds the first process inside its sandbox
+provider call after the durable operation has entered in_progress, then starts a
+second process against the same database. The duplicate observes the fresh live claim
+and returns without invoking its provider plan. After the first process completes, the
+database contains exactly one attempt and one effect, with zero provider replays. This
+is a local sandbox concurrency proof, not a claim about distributed production
+providers or power-loss durability.
