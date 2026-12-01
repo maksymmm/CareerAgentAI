@@ -651,11 +651,10 @@ def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_c
             assert page.locator("#next-schedule-actions").is_disabled()
 
             page.locator("#list-schedule-actions").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('25 active actions')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="25 active actions").wait_for()
+            buttons = page.locator("#owned-schedule-actions button")
+            assert "event-00" in (buttons.first.get_attribute("aria-label") or "")
             rows = page.locator("#owned-schedule-actions").text_content() or ""
-            assert "event-00" in rows
             assert "reconciliation_required" in rows
             assert not page_errors, "; ".join(page_errors)
             browser.close()
