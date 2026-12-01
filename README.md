@@ -1045,8 +1045,8 @@ same maximum. Rejected observations leave provider and durable workflow state un
 
 ## Sandbox communication message-level delivery uniqueness
 
-The SQLite sandbox mailbox binds a delivered \`message_id\` to one durable
-\`operation_id\`. Under \`BEGIN IMMEDIATE\`, a new operation checks the existing
+The SQLite sandbox mailbox binds a delivered `message_id` to one durable
+`operation_id`. Under `BEGIN IMMEDIATE`, a new operation checks the existing
 delivery before invoking its outcome plan or recording an attempt. A second operation
 for an already delivered message fails closed without consuming a provider attempt;
 the original operation remains safely replayable. Confirmed no-effect retries continue

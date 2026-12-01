@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import multiprocessing
+from datetime import datetime, timezone
 
 import pytest
-from datetime import datetime, timezone
 
 from career_agent_ai.application.communication import (
     CommunicationMessage,
@@ -209,9 +209,10 @@ def test_different_operation_ids_share_one_message_delivery_across_processes(
     finally:
         release_first.set()
         for process in (first, second):
-            if process.is_alive():
-                process.terminate()
-            process.join()
+            if process.pid is not None:
+                if process.is_alive():
+                    process.terminate()
+                process.join()
         results.close()
         results.join_thread()
 

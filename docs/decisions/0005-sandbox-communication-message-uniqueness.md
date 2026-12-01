@@ -6,7 +6,7 @@
 
 ## Context
 
-The sandbox delivery table already has a unique constraint on \`message_id\`, but a
+The sandbox delivery table already has a unique constraint on `message_id`, but a
 second operation ID for an already delivered message was rejected only when the
 provider attempted to insert the duplicate delivery. By then the provider outcome
 plan had run and an attempt had been recorded inside the transaction. The database
@@ -17,14 +17,14 @@ pre-delivery rejection.
 ## Decision
 
 After handling a replay of the same operation ID, the provider checks for a delivery
-with the same \`message_id\` under a different operation ID. The check executes inside
-the existing \`BEGIN IMMEDIATE\` transaction, before the outcome plan and attempt
+with the same `message_id` under a different operation ID. The check executes inside
+the existing `BEGIN IMMEDIATE` transaction, before the outcome plan and attempt
 recording. If a delivery already exists, the provider raises
-\`PreDeliveryCommunicationError\`; the losing operation's tentative intent is rolled
+`PreDeliveryCommunicationError`; the losing operation's tentative intent is rolled
 back and no provider attempt is consumed.
 
 The original operation remains idempotently replayable. A confirmed no-effect retry
-continues to use the original operation ID. The unique \`message_id\` constraint remains
+continues to use the original operation ID. The unique `message_id` constraint remains
 in place as a final integrity guard.
 
 ## Consequences
