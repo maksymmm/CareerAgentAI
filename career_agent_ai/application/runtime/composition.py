@@ -239,12 +239,13 @@ class RuntimeCandidateApp:
             user_id=user_id, limit=limit, after=after, status=status)
 
     def list_schedule_actions(self, *, user_id: str, limit: int = 25,
-                              after: str | None = None) -> dict[str, Any]:
+                              after: str | None = None,
+                              revision: str | None = None) -> dict[str, Any]:
         """Read active candidate calendar actions without provider I/O or writes."""
         if self._closed:
             raise RuntimeError("Candidate sandbox runtime is closed.")
         return SQLiteCandidateScheduleActions(self._database_path).list_page(
-            user_id=user_id, limit=limit, after=after)
+            user_id=user_id, limit=limit, after=after, revision=revision)
 
     def __enter__(self) -> "RuntimeCandidateApp":
         """Return this open candidate sandbox runtime."""
@@ -282,10 +283,11 @@ class _RequestCandidateLoop:
             user_id=user_id, limit=limit, after=after, status=status)
 
     def list_schedule_actions(self, *, user_id: str, limit: int = 25,
-                              after: str | None = None) -> dict[str, Any]:
+                              after: str | None = None,
+                              revision: str | None = None) -> dict[str, Any]:
         """Read active candidate calendar actions through request-local read-only storage."""
         return SQLiteCandidateScheduleActions(self._database_path).list_page(
-            user_id=user_id, limit=limit, after=after)
+            user_id=user_id, limit=limit, after=after, revision=revision)
 
     def get_application_history(self, application_id: str, *, user_id: str) -> dict[str, Any]:
         """Read authenticated owner's history through request-local read-only storage."""
