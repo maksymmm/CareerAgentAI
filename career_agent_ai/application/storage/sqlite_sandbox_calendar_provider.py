@@ -60,11 +60,19 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         connection.execute(
             """CREATE TABLE IF NOT EXISTS sandbox_calendar_effects (
                 operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
-                action TEXT NOT NULL, event_json TEXT NOT NULL,
+                action TEXT NOT NULL, event_id TEXT NOT NULL,
+                source_version INTEGER NOT NULL CHECK(source_version >= 1),
+                event_json TEXT NOT NULL,
                 replays INTEGER NOT NULL DEFAULT 0
             )"""
         )
-        connection.commit()
+        try:
+            self._ensure_effect_identity_schema(connection)
+            connection.commit()
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
 
     def _deliver(
         self,
@@ -76,7 +84,7 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         intent_arguments: tuple[object, ...] = (),
     ) -> ScheduleEvent:
         operation_id = validate_schedule_identifier(operation_id, "operation_id")
-        if source_event is None:
+        if not isinstance(source_event, ScheduleEvent):
             raise PreCalendarActionError("Sandbox calendar source intent is missing.")
         event_json = self._encode_event(delivered)
         fingerprint = sha256(
@@ -125,6 +133,15 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
                 )
                 connection.commit()
                 return self._decode_event(effect[1])
+            source_effect = connection.execute(
+                "SELECT operation_id FROM sandbox_calendar_effects "
+                "WHERE event_id = ? AND source_version = ?",
+                (source_event.event_id, source_event.version),
+            ).fetchone()
+            if source_effect is not None:
+                raise PreCalendarActionError(
+                    "Sandbox calendar event version already has a committed action effect."
+                )
             attempt = connection.execute(
                 "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
                 (operation_id,),
@@ -149,8 +166,16 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
                 raise PreCalendarActionError("Sandbox provider recorded no calendar effect.")
             connection.execute(
                 "INSERT INTO sandbox_calendar_effects "
-                "(operation_id, fingerprint, action, event_json) VALUES (?, ?, ?, ?)",
-                (operation_id, fingerprint, action, event_json),
+                "(operation_id, fingerprint, action, event_id, source_version, event_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    operation_id,
+                    fingerprint,
+                    action,
+                    source_event.event_id,
+                    source_event.version,
+                    event_json,
+                ),
             )
             connection.commit()
         except Exception:
@@ -186,6 +211,60 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
                 (operation_id,),
             ).fetchone()[0]
         )
+
+    @classmethod
+    def _ensure_effect_identity_schema(cls, connection: sqlite3.Connection) -> None:
+        """Backfill source-event identity before enforcing one effect per event version."""
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(sandbox_calendar_effects)"
+            ).fetchall()
+        }
+        if "event_id" not in columns:
+            connection.execute(
+                "ALTER TABLE sandbox_calendar_effects ADD COLUMN event_id TEXT"
+            )
+        if "source_version" not in columns:
+            connection.execute(
+                "ALTER TABLE sandbox_calendar_effects ADD COLUMN source_version INTEGER"
+            )
+
+        legacy_rows = connection.execute(
+            "SELECT operation_id, event_json, event_id, source_version "
+            "FROM sandbox_calendar_effects "
+            "WHERE event_id IS NULL OR source_version IS NULL"
+        ).fetchall()
+        for operation_id, encoded_event, stored_event_id, stored_version in legacy_rows:
+            try:
+                event = cls._decode_event(encoded_event)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise PreCalendarActionError(
+                    "Persisted sandbox calendar effect cannot be assigned a source identity."
+                ) from exc
+            if stored_event_id is not None and stored_event_id != event.event_id:
+                raise PreCalendarActionError(
+                    "Persisted sandbox calendar event identity conflicts with its evidence."
+                )
+            if stored_version is not None and stored_version != event.version:
+                raise PreCalendarActionError(
+                    "Persisted sandbox calendar source version conflicts with its evidence."
+                )
+            connection.execute(
+                "UPDATE sandbox_calendar_effects SET event_id = ?, source_version = ? "
+                "WHERE operation_id = ?",
+                (event.event_id, event.version, operation_id),
+            )
+
+        try:
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_sandbox_calendar_event_version "
+                "ON sandbox_calendar_effects(event_id, source_version)"
+            )
+        except sqlite3.IntegrityError as exc:
+            raise PreCalendarActionError(
+                "Persisted sandbox calendar effects contain duplicate source event versions."
+            ) from exc
 
     def _begin(self) -> None:
         try:
