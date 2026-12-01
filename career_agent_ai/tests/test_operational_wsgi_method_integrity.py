@@ -16,19 +16,21 @@ from career_agent_ai.application.api.operational_api import (
 
 TOKEN = "operational-test-token-" + ("x" * 24)
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
-_MISSING = object()
 
 
 class _Probe:
     def __init__(self) -> None:
         self.calls = 0
 
-    def inspect(self, *, now: datetime, stale_after_seconds: int) -> tuple[()]:
+    def inspect(self, *, now: datetime, stale_after_seconds: int) -> tuple[object, ...]:
         self.calls += 1
         return ()
 
 
-def _call(app: OperationalWSGIApp, environ: dict[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
+def _call(
+    app: OperationalWSGIApp,
+    environ: dict[str, Any],
+) -> tuple[str, dict[str, str], dict[str, Any]]:
     captured: list[tuple[str, list[tuple[str, str]]]] = []
 
     def start_response(status: str, headers: list[tuple[str, str]]) -> None:
