@@ -23,6 +23,9 @@ from career_agent_ai.application.scheduling.models import (
     ScheduleEventType,
     ScheduleStatus,
 )
+from career_agent_ai.application.scheduling.scheduling_repository import (
+    ScheduleActionCursorStaleError,
+)
 from career_agent_ai.application.storage.sqlite_candidate_schedule_actions import (
     SQLiteCandidateScheduleActions,
 )
@@ -46,6 +49,7 @@ def _seed_action(
     operation_status: ExternalActionStatus = ExternalActionStatus.IN_PROGRESS,
     event_status: ScheduleStatus = ScheduleStatus.ACCEPTED,
     target_offset_days: int = 5,
+    source_offset_days: int = 2,
 ):
     database = SQLiteDatabase(str(path))
     scheduling = SQLiteSchedulingRepository(database)
@@ -55,8 +59,8 @@ def _seed_action(
         employer_name="Sandbox Logistics",
         event_type=ScheduleEventType.INTERVIEW,
         location="Karlsruhe",
-        start_at=_NOW + timedelta(days=2),
-        end_at=_NOW + timedelta(days=2, hours=1),
+        start_at=_NOW + timedelta(days=source_offset_days),
+        end_at=_NOW + timedelta(days=source_offset_days, hours=1),
         timezone_name="Europe/Berlin",
         status=event_status,
         provider_event_id=f"private-provider-{event_id}",
@@ -151,7 +155,7 @@ class _Loop:
 
     def list_schedule_actions(self, **kwargs):
         self.calls.append(kwargs)
-        return {"schema_version": 1, "items": [], "next_after": None}
+        return {"schema_version": 1, "revision": "0", "items": [], "next_after": None}
 
 
 def _wsgi(loop):
@@ -206,7 +210,12 @@ def test_schedule_action_projection_discovers_only_owned_active_actions_and_reda
 def test_schedule_action_projection_keyset_pages_and_runtime_restart(tmp_path):
     path = tmp_path / "pages.sqlite"
     for index, identifier in enumerate(("event-a", "event-b", "event-c")):
-        _seed_action(path, event_id=identifier, target_offset_days=5 + index)
+        _seed_action(
+            path,
+            event_id=identifier,
+            source_offset_days=2 + 3 * index,
+            target_offset_days=100 + 3 * index,
+        )
     baseline = path.read_bytes()
 
     first = SQLiteCandidateScheduleActions(str(path)).list_page(
@@ -216,12 +225,14 @@ def test_schedule_action_projection_keyset_pages_and_runtime_restart(tmp_path):
         "event-a", "event-b"
     ]
     assert first["next_after"] == "event-b"
+    assert first["revision"].isdigit()
 
     with RuntimeCandidateApp(
         database_path=str(path), jobs=(), resolve_bearer=lambda _: None
     ) as runtime:
         second = runtime.list_schedule_actions(
-            user_id="candidate-1", limit=2, after=first["next_after"]
+            user_id="candidate-1", limit=2, after=first["next_after"],
+            revision=first["revision"],
         )
         assert [item["event"]["event_id"] for item in second["items"]] == ["event-c"]
         assert second["next_after"] is None
@@ -346,11 +357,13 @@ def test_schedule_action_query_uses_owner_active_action_index(tmp_path):
 def test_schedule_action_http_route_is_authenticated_bounded_and_get_only():
     loop = _Loop()
     app = _wsgi(loop)
-    status, headers, body = _request(app, query="limit=7&after=event-1")
+    status, headers, body = _request(app, query="limit=7&after=event-1&revision=0")
     assert status == "200 OK"
     assert ("Cache-Control", "no-store") in headers
-    assert body == {"schema_version": 1, "items": [], "next_after": None}
-    assert loop.calls == [{"user_id": "candidate-1", "limit": 7, "after": "event-1"}]
+    assert body == {"schema_version": 1, "revision": "0", "items": [], "next_after": None}
+    assert loop.calls == [{
+        "user_id": "candidate-1", "limit": 7, "after": "event-1", "revision": "0"
+    }]
 
     status, _, body = _request(app, token=None)
     assert status == "401 Unauthorized"
@@ -366,6 +379,8 @@ def test_schedule_action_http_route_is_authenticated_bounded_and_get_only():
 @pytest.mark.parametrize("query", [
     "limit=0", "limit=101", "limit=1.5", "limit=01&limit=2",
     "after=bad%2Fcursor", "unknown=value", "after=%ZZ",
+    "after=event-1", "revision=0", "after=event-1&revision=00",
+    "after=event-1&revision=9223372036854775808",
 ])
 def test_schedule_action_http_rejects_invalid_query_before_projection(query):
     loop = _Loop()
@@ -380,9 +395,11 @@ def test_schedule_action_openapi_is_explicit_and_contains_no_private_identifiers
         "/v1/candidate/schedule-actions"
     ]["get"]
     assert operation["security"] == [{"bearerAuth": []}]
-    assert {item["name"] for item in operation["parameters"]} == {"limit", "after"}
+    assert {item["name"] for item in operation["parameters"]} == {"limit", "after", "revision"}
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"schema_version", "revision", "items", "next_after"}
+    assert "409" in operation["responses"]
     item = schema["properties"]["items"]["items"]
     assert item["additionalProperties"] is False
     assert set(item["required"]) == {
@@ -393,6 +410,134 @@ def test_schedule_action_openapi_is_explicit_and_contains_no_private_identifiers
         "operation_id", "provider_event_id", "application_id", "candidate_id"
     ):
         assert private_name not in serialized
+
+
+def test_schedule_action_revision_invalidates_cursor_after_operation_status_change(tmp_path):
+    path = tmp_path / "revision.sqlite"
+    for index, identifier in enumerate(("event-a", "event-b", "event-c")):
+        _seed_action(
+            path,
+            event_id=identifier,
+            source_offset_days=2 + 3 * index,
+            target_offset_days=100 + 3 * index,
+        )
+    projection = SQLiteCandidateScheduleActions(str(path))
+    first = projection.list_page(user_id="candidate-1", limit=1)
+    assert first["next_after"] == "event-a"
+    old_revision = first["revision"]
+
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE external_action_operations SET status = ? WHERE operation_id = ?",
+        (ExternalActionStatus.RECONCILIATION_REQUIRED.value, "private-operation-event-b"),
+    )
+    database.connection.commit()
+    database.close()
+
+    with pytest.raises(ScheduleActionCursorStaleError):
+        projection.list_page(
+            user_id="candidate-1", limit=1,
+            after=first["next_after"], revision=old_revision,
+        )
+    refreshed = projection.list_page(user_id="candidate-1", limit=1)
+    assert refreshed["revision"] != old_revision
+
+
+def test_schedule_action_revision_overflow_aborts_visible_operation_transition(tmp_path):
+    path = tmp_path / "revision-overflow.sqlite"
+    _seed_action(path, event_id="event-overflow")
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE candidate_schedule_action_revisions SET revision = ? WHERE candidate_id = ?",
+        ((1 << 63) - 1, "candidate-1"),
+    )
+    database.connection.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        database.connection.execute(
+            "UPDATE external_action_operations SET status = ? WHERE operation_id = ?",
+            (ExternalActionStatus.RECONCILIATION_REQUIRED.value, "private-operation-event-overflow"),
+        )
+    database.connection.rollback()
+    status = database.connection.execute(
+        "SELECT status FROM external_action_operations WHERE operation_id = ?",
+        ("private-operation-event-overflow",),
+    ).fetchone()[0]
+    revision = database.connection.execute(
+        "SELECT revision FROM candidate_schedule_action_revisions WHERE candidate_id = ?",
+        ("candidate-1",),
+    ).fetchone()[0]
+    assert status == ExternalActionStatus.IN_PROGRESS.value
+    assert revision == (1 << 63) - 1
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"after": "event-1"},
+        {"revision": "0"},
+        {"after": "event-1", "revision": "00"},
+        {"after": "event-1", "revision": "9223372036854775808"},
+    ],
+)
+def test_schedule_action_revision_pair_validation_precedes_missing_storage(tmp_path, options):
+    path = tmp_path / "missing-revision.sqlite"
+    with pytest.raises(ValueError):
+        SQLiteCandidateScheduleActions(str(path)).list_page(
+            user_id="candidate-1", **options
+        )
+    assert not path.exists()
+
+
+def test_legacy_schedule_action_revision_backfill_is_writable_only(tmp_path):
+    path = tmp_path / "legacy-revision.sqlite"
+    _seed_action(path, event_id="legacy-event")
+    database = SQLiteDatabase(str(path))
+    trigger_names = [
+        row[0]
+        for row in database.connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+            "AND name LIKE 'trg_candidate_schedule_action_revision_%'"
+        ).fetchall()
+    ]
+    for name in trigger_names:
+        database.connection.execute(f'DROP TRIGGER "{name}"')
+    database.connection.execute("DROP TABLE candidate_schedule_action_revisions")
+    database.connection.commit()
+    database.close()
+
+    before = path.read_bytes()
+    with pytest.raises(sqlite3.OperationalError):
+        SQLiteCandidateScheduleActions(str(path)).list_page(user_id="candidate-1")
+    assert path.read_bytes() == before
+
+    database = SQLiteDatabase(str(path))
+    SQLiteExternalActionOperationRepository(database)
+    SQLiteSchedulingRepository(database)
+    database.close()
+    page = SQLiteCandidateScheduleActions(str(path)).list_page(user_id="candidate-1")
+    assert page["revision"] == "1"
+    assert [item["event"]["event_id"] for item in page["items"]] == ["legacy-event"]
+
+
+class _StaleLoop(_Loop):
+    def list_schedule_actions(self, **kwargs):
+        self.calls.append(kwargs)
+        raise ScheduleActionCursorStaleError("stale")
+
+
+def test_schedule_action_http_maps_stale_revision_to_conflict():
+    loop = _StaleLoop()
+    status, _, body = _request(
+        _wsgi(loop), query="after=event-1&revision=1"
+    )
+    assert status == "409 Conflict"
+    assert body == {"error": "schedule_action_cursor_stale"}
+    assert loop.calls == [{
+        "user_id": "candidate-1", "limit": 25,
+        "after": "event-1", "revision": "1",
+    }]
 
 
 class _QuietScheduleUIHandler(WSGIRequestHandler):
@@ -442,18 +587,14 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
             assert not page_errors, "; ".join(page_errors)
             page.locator("#token").fill("candidate-token")
             page.locator("#list-schedule-actions").click()
-            page.wait_for_function(
-                "document.getElementById('schedule-actions-state').textContent.includes('1 active action')"
-            )
+            page.locator("#schedule-actions-state").filter(has_text="1 active action").wait_for()
             rows = page.locator("#owned-schedule-actions").text_content() or ""
             assert "Sandbox Logistics" in rows
             assert "reconciliation_required" in rows
             action_button = page.locator("#owned-schedule-actions button")
             assert "owned-event" in action_button.get_attribute("aria-label")
             action_button.click()
-            page.wait_for_function(
-                "document.getElementById('schedule-action-detail').textContent.includes('owned-event')"
-            )
+            page.locator("#schedule-action-detail").filter(has_text="owned-event").wait_for()
             detail = page.locator("#schedule-action-detail").text_content() or ""
             assert '"event_id": "owned-event"' in detail
             assert '"action_kind": "reschedule"' in detail
@@ -474,3 +615,65 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
         server.server_close()
         runtime.close()
     assert database_path.read_bytes() == baseline
+
+
+
+def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_change(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    database_path = tmp_path / "candidate-schedule-revision-ui.sqlite"
+    for index in range(26):
+        _seed_action(
+            database_path,
+            event_id=f"event-{index:02d}",
+            source_offset_days=2 + 3 * index,
+            target_offset_days=100 + 3 * index,
+        )
+    runtime = RuntimeCandidateApp(
+        database_path=str(database_path),
+        jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "candidate-token" else None,
+    )
+    server = make_server("127.0.0.1", 0, runtime, handler_class=_QuietScheduleUIHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("candidate-token")
+            page.locator("#list-schedule-actions").click()
+            page.locator("#schedule-actions-state").filter(has_text="25 active actions").wait_for()
+            assert page.locator("#next-schedule-actions").is_enabled()
+
+            database = SQLiteDatabase(str(database_path))
+            database.connection.execute(
+                "UPDATE external_action_operations SET status = ? WHERE operation_id = ?",
+                (
+                    ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+                    "private-operation-event-00",
+                ),
+            )
+            database.connection.commit()
+            database.close()
+
+            page.locator("#next-schedule-actions").click()
+            page.locator("#schedule-actions-state").filter(has_text="Pending actions changed").wait_for()
+            assert page.locator("#owned-schedule-actions").text_content() == ""
+            assert page.locator("#next-schedule-actions").is_disabled()
+
+            page.locator("#list-schedule-actions").click()
+            page.locator("#schedule-actions-state").filter(has_text="25 active actions").wait_for()
+            buttons = page.locator("#owned-schedule-actions button")
+            assert "event-00" in (buttons.first.get_attribute("aria-label") or "")
+            rows = page.locator("#owned-schedule-actions").text_content() or ""
+            assert "reconciliation_required" in rows
+            assert not page_errors, "; ".join(page_errors)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        runtime.close()

@@ -19,6 +19,9 @@ from career_agent_ai.application.scheduling.scheduling_repository import (
     SchedulingOperationConflict,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_candidate_schedule_action_revisions import (
+    initialize_candidate_schedule_action_revisions,
+)
 
 
 class SQLiteSchedulingRepository:
@@ -469,6 +472,7 @@ class SQLiteSchedulingRepository:
             """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_reservation
                ON scheduling_events(candidate_id, reservation_start_epoch_us)"""
         )
+        initialize_candidate_schedule_action_revisions(connection)
         connection.commit()
 
     @classmethod

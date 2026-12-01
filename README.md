@@ -1110,3 +1110,12 @@ application IDs remain private. The endpoint performs no provider I/O, writes, o
 calendar changes; version-bound reconciliation remains a separate explicit workflow.
 
 The candidate dashboard exposes this projection as a separate read-only recovery inbox. It validates the exact action/event snapshot and target slot, supports bounded keyset pagination, clears all selected recovery state when the bearer token changes, and never invokes a calendar provider or offers a blind retry. Chromium regression coverage verifies owner isolation, private-identifier redaction, and unchanged SQLite bytes.
+
+
+Candidate schedule-action pagination is fenced to a durable owner-scoped revision.
+The revision advances when an active action is claimed, its event's candidate-visible
+snapshot changes, ownership transfers, or the operation's action/status/payload changes.
+Every continuation page must send the exact revision returned by the first page.
+A stale continuation receives HTTP 409 and the dashboard requires a first-page reload;
+a transient request failure preserves the cursor/revision pair for a safe retry. The
+revision projection is read-only and exposes no operation or provider identifiers.

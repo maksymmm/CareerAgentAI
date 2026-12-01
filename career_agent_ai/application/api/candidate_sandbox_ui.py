@@ -475,6 +475,7 @@ _HTML = r"""<!doctype html>
     byId('token').addEventListener('input', clearEvents);
     let scheduleActionsGeneration = 0;
     let nextScheduleActionCursor = null;
+    let scheduleActionRevision = null;
     let selectedScheduleAction = null;
     function clearScheduleActionDetail() {
       selectedScheduleAction = null;
@@ -485,6 +486,7 @@ _HTML = r"""<!doctype html>
     function clearScheduleActions() {
       scheduleActionsGeneration += 1;
       nextScheduleActionCursor = null;
+      scheduleActionRevision = null;
       clearScheduleActionDetail();
       byId('list-schedule-actions').disabled = false;
       byId('owned-schedule-actions').replaceChildren();
@@ -540,7 +542,15 @@ _HTML = r"""<!doctype html>
         },
       };
     }
+    const scheduleActionRevisionValue = value =>
+      typeof value === 'string' &&
+      /^(0|[1-9][0-9]{0,18})$/.test(value) &&
+      BigInt(value) <= 9223372036854775807n;
     async function loadScheduleActions(after = null) {
+      const requestedRevision = after === null ? null : scheduleActionRevision;
+      if (after !== null && !scheduleActionRevisionValue(requestedRevision)) {
+        throw new Error('Reload the first pending-action page before continuing.');
+      }
       clearScheduleActions();
       const generation = scheduleActionsGeneration;
       byId('list-schedule-actions').disabled = true;
@@ -549,11 +559,13 @@ _HTML = r"""<!doctype html>
       byId('schedule-actions-state').textContent = 'Loading pending calendar actions…';
       try {
         const page = await call('/v1/candidate/schedule-actions?limit=25' +
-          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          (after === null ? '' : '&after=' + encodeURIComponent(after) +
+            '&revision=' + encodeURIComponent(requestedRevision)), {},
           'Pending calendar action request failed.', true);
         if (generation !== scheduleActionsGeneration) return;
-        if (!page || page.schema_version !== 1 || !Array.isArray(page.items) ||
-            page.items.length > 25 ||
+        if (!page || page.schema_version !== 1 || !scheduleActionRevisionValue(page.revision) ||
+            (requestedRevision !== null && page.revision !== requestedRevision) ||
+            !Array.isArray(page.items) || page.items.length > 25 ||
             !(page.next_after === null || eventId(page.next_after))) {
           throw new Error('Invalid pending calendar action page.');
         }
@@ -594,6 +606,7 @@ _HTML = r"""<!doctype html>
           row.append(button);
           byId('owned-schedule-actions').append(row);
         }
+        scheduleActionRevision = page.revision;
         nextScheduleActionCursor = page.next_after;
         byId('next-schedule-actions').disabled = nextScheduleActionCursor === null;
         byId('schedule-actions-state').textContent = pageSummary(
@@ -602,9 +615,16 @@ _HTML = r"""<!doctype html>
       } catch (error) {
         if (generation === scheduleActionsGeneration) {
           clearScheduleActions();
-          nextScheduleActionCursor = after;
-          byId('next-schedule-actions').disabled = after === null;
-          byId('schedule-actions-state').textContent = 'Load or retry the pending action page.';
+          if (error.status === 409 && error.code === 'schedule_action_cursor_stale') {
+            byId('schedule-actions-state').textContent =
+              'Pending actions changed. Reload the first page.';
+          } else {
+            nextScheduleActionCursor = after;
+            scheduleActionRevision = requestedRevision;
+            byId('next-schedule-actions').disabled = after === null;
+            byId('schedule-actions-state').textContent =
+              'Load or retry the pending action page.';
+          }
         }
         throw error;
       } finally {
