@@ -193,10 +193,11 @@ def test_schedule_page_corruption_is_bounded_to_returned_rows(tmp_path):
     database.close()
     baseline = path.read_bytes()
     with RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: None) as runtime:
-        assert runtime.list_schedule_events(user_id="owner", limit=1)["next_after"] == "a"
+        first = runtime.list_schedule_events(user_id="owner", limit=1)
+        assert first["next_after"] == "a"
         with pytest.raises(ValueError, match="Persisted scheduling event is malformed"):
             runtime.list_schedule_events(
-                user_id="owner", after="a", revision="2"
+                user_id="owner", after="a", revision=first["snapshot_revision"]
             )
     assert path.read_bytes() == baseline
 
@@ -338,6 +339,7 @@ def test_candidate_schedule_browser_sends_revision_with_next_page_and_reloads_on
     assert "'&revision=' + encodeURIComponent(expectedRevision)" in html
     assert "schedule_cursor_stale" in html
     assert "Reload the first page." in html
+    assert "eventCollectionRevision = expectedRevision;" in html
 
 
 def test_schedule_revision_schema_backfills_existing_owners_on_writable_startup(tmp_path):
