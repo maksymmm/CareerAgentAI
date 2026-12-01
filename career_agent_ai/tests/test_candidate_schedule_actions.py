@@ -408,8 +408,8 @@ def test_schedule_action_openapi_is_explicit_and_contains_no_private_identifiers
 
 def test_schedule_action_revision_invalidates_cursor_after_operation_status_change(tmp_path):
     path = tmp_path / "revision.sqlite"
-    for identifier in ("event-a", "event-b", "event-c"):
-        _seed_action(path, event_id=identifier)
+    for index, identifier in enumerate(("event-a", "event-b", "event-c")):
+        _seed_action(path, event_id=identifier, target_offset_days=5 + index)
     projection = SQLiteCandidateScheduleActions(str(path))
     first = projection.list_page(user_id="candidate-1", limit=1)
     assert first["next_after"] == "event-a"
@@ -615,7 +615,9 @@ def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_c
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     database_path = tmp_path / "candidate-schedule-revision-ui.sqlite"
     for index in range(26):
-        _seed_action(database_path, event_id=f"event-{index:02d}")
+        _seed_action(
+            database_path, event_id=f"event-{index:02d}", target_offset_days=5 + index
+        )
     runtime = RuntimeCandidateApp(
         database_path=str(database_path),
         jobs=(),
