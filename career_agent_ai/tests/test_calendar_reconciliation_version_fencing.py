@@ -90,8 +90,8 @@ def test_valid_provider_evidence_reconciles_exact_source_plus_one_version(tmp_pa
         assert evidence.event is not None
         assert evidence.event.version == 2
 
-        # Reopen the database and rebuild the service: the exact checkpoint
-        # must survive restart without invoking the calendar provider again.
+        # Reopen the database to prove provider evidence survives restart
+        # before reconciliation, without invoking the calendar provider again.
         database.close()
         database = SQLiteDatabase(str(tmp_path / "calendar.sqlite"))
         repository = SQLiteSchedulingRepository(database)
@@ -185,6 +185,13 @@ def test_later_same_slot_event_version_cannot_complete_old_calendar_action(tmp_p
             ),
         )
         database.connection.commit()
+        assert not repository.has_provider_id_checkpoint(
+            event.event_id,
+            OPERATION_ID,
+            evidence.event.provider_event_id,
+            source_version=event.version,
+            attached_version=evidence.event.version + 1,
+        )
 
         with pytest.raises(
             CalendarReconciliationEvidenceError, match="version no longer matches"
@@ -243,6 +250,33 @@ def test_reconciliation_retry_accepts_verified_provider_id_attachment_checkpoint
         assert checkpoint.version == 3
         assert checkpoint.provider_event_id == evidence.event.provider_event_id
         assert operations.get(OPERATION_ID).status == ExternalActionStatus.RECONCILIATION_REQUIRED
+        assert repository.has_provider_id_checkpoint(
+            event.event_id,
+            OPERATION_ID,
+            evidence.event.provider_event_id,
+            source_version=event.version,
+            attached_version=checkpoint.version,
+        )
+        assert not repository.has_provider_id_checkpoint(
+            event.event_id,
+            "accept:other-operation",
+            evidence.event.provider_event_id,
+            source_version=event.version,
+            attached_version=checkpoint.version,
+        )
+
+        # The marker and event attachment must commit together and survive restart.
+        database.close()
+        database = SQLiteDatabase(str(tmp_path / "calendar.sqlite"))
+        repository = SQLiteSchedulingRepository(database)
+        operations = SQLiteExternalActionOperationRepository(database)
+        provider = SQLiteSandboxCalendarProvider(database)
+        external = ExternalActionService(
+            operations, SchedulingService.action_adapter(provider, repository)
+        )
+        service = SchedulingService(
+            repository, provider, external, require_provider_evidence=True
+        )
 
         resolved = service.resolve_reconciliation(OPERATION_ID, completed=True)
 
