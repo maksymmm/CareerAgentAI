@@ -1610,3 +1610,12 @@ the workflow is cancelled.
 
 Next: extend revision-bound pagination only to other candidate collections whose
 multi-table projection can change membership or ordering between pages.
+
+
+Candidate application cursor canonicality: the dashboard now rejects a cursor with
+extra dot-delimited segments instead of accepting a valid four-component prefix.
+A Chromium regression proves the malformed page is discarded, no application row is
+rendered, and pagination remains disabled. The API continues to enforce canonical
+base64url and UTF-8 independently; browser validation is defense in depth.
+Next: exact-head full CI/coverage and independent code/security review, then continue
+candidate workflow recovery hardening.
