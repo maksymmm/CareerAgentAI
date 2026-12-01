@@ -713,7 +713,7 @@ def test_candidate_dashboard_discovers_pending_schedule_action_after_browser_res
     assert final_counts == baseline
 
 
-def test_candidate_dashboard_rejects_private_or_stale_schedule_action_projection(
+def test_candidate_dashboard_rejects_private_and_stale_schedule_action_projections(
     tmp_path,
 ):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
@@ -746,30 +746,45 @@ def test_candidate_dashboard_rejects_private_or_stale_schedule_action_projection
             page.locator("#list-events").click()
             page.get_by_role("button", name="View event 1: interview-1").click()
 
-            def private_projection(route):
+            mode = {"value": "private"}
+
+            def invalid_projection(route):
+                projection = {
+                    "schema_version": 1,
+                    "outcome": "pending",
+                    "event_id": event.event_id,
+                    "action": "accept",
+                    "operation_status": "reconciliation_required",
+                    "source_state_version": 1,
+                    "current_state_version": 1,
+                    "event_status": "proposed",
+                    "state_relation": "source",
+                    "target": None,
+                }
+                if mode["value"] == "private":
+                    projection["operation_id"] = "must-not-render"
+                else:
+                    projection["current_state_version"] = 2
+                    projection["event_status"] = "accepted"
+                    projection["state_relation"] = "applied"
                 route.fulfill(
                     status=200,
                     content_type="application/json",
-                    body=json.dumps({
-                        "schema_version": 1,
-                        "outcome": "pending",
-                        "event_id": event.event_id,
-                        "action": "accept",
-                        "operation_status": "reconciliation_required",
-                        "source_state_version": 1,
-                        "current_state_version": 1,
-                        "event_status": "proposed",
-                        "state_relation": "source",
-                        "target": None,
-                        "operation_id": "must-not-render",
-                    }),
+                    body=json.dumps(projection),
                 )
 
-            page.route("**/v1/candidate/schedule-action*", private_projection)
+            page.route("**/v1/candidate/schedule-action*", invalid_projection)
             page.locator("#load-pending-schedule-action").click()
             page.get_by_text("Pending calendar action unavailable", exact=False).wait_for()
             assert page.locator("#pending-schedule-action").text_content() == ""
             assert "must-not-render" not in page.locator("body").text_content()
+
+            # An internally consistent version+1 provider-applied projection is
+            # still stale relative to the event snapshot selected in this browser.
+            mode["value"] = "stale"
+            page.locator("#load-pending-schedule-action").click()
+            page.get_by_text("Pending calendar action unavailable", exact=False).wait_for()
+            assert page.locator("#pending-schedule-action").text_content() == ""
             browser.close()
     finally:
         server.shutdown()
