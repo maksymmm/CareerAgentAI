@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import sqlite3
 from datetime import datetime
@@ -78,7 +79,16 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         operation_id = validate_schedule_identifier(operation_id, "operation_id")
         if source_event is None:
             raise PreCalendarActionError("Sandbox calendar source intent is missing.")
-        event_json = self._encode_event(delivered)
+        if delivered.version != source_event.version:
+            raise PreCalendarActionError(
+                "Sandbox calendar outcome does not preserve the prepared source version."
+            )
+
+        # A provider-side calendar mutation creates exactly one new provider version.
+        # FakeCalendarAdapter intentionally leaves versioning to its caller, so the
+        # durable sandbox evidence must materialize that provider revision here.
+        provider_event = replace(delivered, version=source_event.version + 1)
+        event_json = self._encode_event(provider_event)
         fingerprint = sha256(
             json.dumps(
                 [
@@ -159,7 +169,7 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
             raise
         if outcome == SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT:
             raise TimeoutError("Sandbox calendar timed out after recording the effect.")
-        return delivered
+        return provider_event
 
     def verify_calendar_action(self, operation_id: str) -> CalendarEvidence:
         operation_id = validate_schedule_identifier(operation_id, "operation_id")
