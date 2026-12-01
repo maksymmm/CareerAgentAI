@@ -25,8 +25,8 @@ class OperationalApiService:
     ) -> None:
         if identity_key is None:
             identity_key = secrets.token_bytes(32)
-        if not isinstance(identity_key, bytes) or len(identity_key) < 32:
-            raise ValueError("identity_key must contain at least 32 bytes.")
+        if not isinstance(identity_key, bytes) or not 32 <= len(identity_key) <= 4096:
+            raise ValueError("identity_key must contain 32 to 4096 bytes.")
         self._probe = probe
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._identity_key = identity_key
