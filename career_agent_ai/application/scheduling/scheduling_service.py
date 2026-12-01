@@ -464,13 +464,28 @@ class SchedulingService:
         )
         current = self.get_event(event_id)
         source_version = _CalendarActionAdapter._prepared_version(operation.payload)
-        if current.version not in {source_version, source_version + 1}:
+        if current.version not in {
+            source_version, source_version + 1, source_version + 2
+        }:
             raise CalendarReconciliationEvidenceError(
                 "Calendar event version no longer matches the pending action."
             )
         provider_event_id = self._verify_provider_evidence(
             operation, current, completed, provider_event_id
         )
+        # A previous reconciliation may have attached the verified provider ID
+        # (which advances the local version once) before its ledger transition
+        # failed. Accept that checkpoint only when the same provider evidence
+        # proves the attachment; a later same-slot event revision without it
+        # must not complete the older operation.
+        if current.version == source_version + 2 and (
+            not completed
+            or provider_event_id is None
+            or current.provider_event_id != provider_event_id
+        ):
+            raise CalendarReconciliationEvidenceError(
+                "Calendar event version no longer matches the pending action."
+            )
         if not completed:
             if provider_event_id is not None:
                 raise ValueError(
