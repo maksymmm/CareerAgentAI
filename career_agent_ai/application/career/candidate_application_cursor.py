@@ -11,7 +11,7 @@ import re
 MAX_APPLICATION_CURSOR_LENGTH = 1200
 MAX_SQLITE_INTEGER = (1 << 63) - 1
 _CURSOR_REVISION = re.compile(r"[1-9][0-9]{0,18}\Z")
-_CURSOR_OWNER = re.compile(r"[0-9a-f]{16}\Z")
+_CURSOR_OWNER = re.compile(r"[0-9a-f]{64}\Z")
 _CURSOR_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
@@ -75,7 +75,7 @@ def decode_candidate_application_cursor(
 
 
 def _owner_digest(owner_id: str) -> str:
-    return hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(owner_id.encode("utf-8")).hexdigest()
 
 
 def _identifier(value: str, name: str) -> str:
