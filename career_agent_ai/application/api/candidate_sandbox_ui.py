@@ -214,9 +214,11 @@ _HTML = r"""<!doctype html>
     let eventDetailGeneration = 0;
     let eventDetailTrigger = null;
     let nextEventCursor = null;
+    let eventCollectionRevision = null;
     let selectedEventId = null;
     let selectedEventVersion = null;
     const eventId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
+    const scheduleRevision = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value);
     const calendarDate = value => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
       const [year, month, day] = value.split('-').map(Number);
@@ -307,6 +309,7 @@ _HTML = r"""<!doctype html>
     }
     function clearEvents() {
       clearEventDetail(); eventsGeneration += 1; nextEventCursor = null;
+      eventCollectionRevision = null;
       selectedEventId = null; selectedEventVersion = null;
       eventVersionFloorId = null; eventVersionFloor = null;
       byId('list-events').disabled = false;
@@ -349,7 +352,7 @@ _HTML = r"""<!doctype html>
         }
       }
     }
-    async function loadEvents(after = null) {
+    async function loadEvents(after = null, expectedRevision = null) {
       clearEvents();
       const generation = eventsGeneration;
       const selectedStatus = byId('event-status').value;
@@ -357,12 +360,18 @@ _HTML = r"""<!doctype html>
       byId('owned-events').setAttribute('aria-busy', 'true');
       byId('events-state').textContent = 'Loading events…';
       try {
+        if (after !== null && !scheduleRevision(expectedRevision)) {
+          throw new Error('Invalid schedule page revision.');
+        }
         const page = await call('/v1/candidate/schedule-events?limit=25' +
           (selectedStatus === '' ? '' : '&status=' + encodeURIComponent(selectedStatus)) +
-          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          (after === null ? '' : '&after=' + encodeURIComponent(after) +
+            '&revision=' + encodeURIComponent(expectedRevision)), {},
           'Schedule events request failed.', true);
         if (generation !== eventsGeneration) return;
         if (!page || page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+            !scheduleRevision(page.snapshot_revision) ||
+            (after === null ? expectedRevision !== null : page.snapshot_revision !== expectedRevision) ||
             !(page.next_after === null || eventId(page.next_after))) throw new Error('Invalid event page.');
         const items = page.items.map(eventSnapshot);
         if (!items.every(item => selectedStatus === '' || item.status === selectedStatus)) throw new Error('Invalid event status filter.');
@@ -381,13 +390,16 @@ _HTML = r"""<!doctype html>
           });
           row.append(button); byId('owned-events').append(row);
         }
+        eventCollectionRevision = page.snapshot_revision;
         nextEventCursor = page.next_after; byId('next-events').disabled = nextEventCursor === null;
         byId('events-state').textContent = pageSummary(
           items.length, 'event', 'events', nextEventCursor !== null, 'Read-only snapshots.');
       } catch (error) {
         if (generation === eventsGeneration) {
           clearEvents(); nextEventCursor = after; byId('next-events').disabled = after === null;
-          byId('events-state').textContent = 'Load or retry the event page.';
+          byId('events-state').textContent = error.code === 'schedule_cursor_stale'
+            ? 'The schedule changed while paging. Reload the first page.'
+            : 'Load or retry the event page.';
         }
         throw error;
       } finally {
@@ -400,7 +412,7 @@ _HTML = r"""<!doctype html>
     byId('list-events').addEventListener('click', () => guarded(() => loadEvents(), true));
     byId('event-status').addEventListener('change', clearEvents);
     byId('next-events').addEventListener('click', () => guarded(() => {
-      if (nextEventCursor !== null) return loadEvents(nextEventCursor);
+      if (nextEventCursor !== null) return loadEvents(nextEventCursor, eventCollectionRevision);
     }, true));
     byId('token').addEventListener('input', clearEvents);
     const clearOverview = () => { byId('run-overview').textContent = 'Refresh status to load a snapshot.'; };
