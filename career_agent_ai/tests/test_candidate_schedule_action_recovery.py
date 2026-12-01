@@ -371,6 +371,7 @@ def test_calendar_resource_identity_migration_backfills_and_indexes_legacy_rows(
         "INSERT INTO external_action_operations VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)",
         ("accept:interview-1", "calendar.accept", payload, "reconciliation_required", timestamp, timestamp),
     )
+    database.connection.commit()
     database.close()
 
     database = SQLiteDatabase(str(path))
