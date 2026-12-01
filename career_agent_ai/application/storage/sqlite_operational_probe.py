@@ -1,4 +1,4 @@
-"""SQLite read-only operational probe for failed and stuck durable work."""
+"""SQLite read-only operational probe for bounded failed and stuck durable work."""
 
 from __future__ import annotations
 
@@ -13,16 +13,32 @@ from career_agent_ai.application.observability.structured_logging import redact_
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 
 
-class SQLiteOperationalProbe:
-    """Inspect durable SQLite state without changing workflow or action status."""
+_DEFAULT_MAX_ITEMS = 100
+_MAX_ITEMS_LIMIT = 500
 
-    def __init__(self, database: SQLiteDatabase) -> None:
+
+class SQLiteOperationalProbe:
+    """Inspect bounded SQLite state without changing workflow or action status."""
+
+    def __init__(
+        self,
+        database: SQLiteDatabase,
+        *,
+        max_items: int = _DEFAULT_MAX_ITEMS,
+    ) -> None:
+        if (
+            not isinstance(max_items, int)
+            or isinstance(max_items, bool)
+            or not 1 <= max_items <= _MAX_ITEMS_LIMIT
+        ):
+            raise ValueError(f"max_items must be between 1 and {_MAX_ITEMS_LIMIT}.")
         self._database = database
+        self._max_items = max_items
 
     def inspect(
         self, *, now: datetime, stale_after_seconds: int
     ) -> tuple[OperationalIssue, ...]:
-        """Return deterministic failed, ambiguous, and stale-work observations."""
+        """Return deterministic issues and an internal truncation marker."""
         if not isinstance(now, datetime):
             raise TypeError("now must be a datetime.")
         if now.tzinfo is None or now.utcoffset() is None:
@@ -35,35 +51,53 @@ class SQLiteOperationalProbe:
             raise ValueError("stale_after_seconds must be a positive integer.")
         now_utc = now.astimezone(timezone.utc)
         cutoff = now_utc - timedelta(seconds=stale_after_seconds)
-        issues = [
-            *self._external_action_issues(cutoff),
-            *self._career_loop_issues(cutoff, now_utc),
-        ]
-        return tuple(
-            sorted(
-                issues,
-                key=lambda item: (
-                    item.severity.value,
-                    item.issue_type,
-                    item.updated_at,
-                    item.entity_id,
-                ),
+        action_issues, action_truncated = self._external_action_issues(cutoff)
+        loop_issues, loop_truncated = self._career_loop_issues(cutoff, now_utc)
+        issues = [*action_issues, *loop_issues]
+        issues.sort(
+            key=lambda item: (
+                item.severity.value,
+                item.issue_type,
+                item.updated_at,
+                item.entity_id,
             )
         )
+        truncated = action_truncated or loop_truncated or len(issues) > self._max_items
+        visible = issues[: self._max_items]
+        if truncated:
+            visible.append(
+                OperationalIssue(
+                    issue_type="operational_scan_truncated",
+                    entity_id="scan",
+                    severity=OperationalSeverity.WARNING,
+                    updated_at=now_utc,
+                    details={"limit": self._max_items},
+                )
+            )
+        return tuple(visible)
 
-    def _external_action_issues(self, cutoff: datetime) -> list[OperationalIssue]:
+    def _external_action_issues(
+        self, cutoff: datetime
+    ) -> tuple[list[OperationalIssue], bool]:
         if not self._table_exists("external_action_operations"):
-            return []
+            return [], False
         rows = self._database.connection.execute(
             """
             SELECT operation_id, action_type, status, error, updated_at
             FROM external_action_operations
-            WHERE status IN ('failed', 'reconciliation_required', 'in_progress', 'prepared')
+            WHERE status IN ('failed', 'reconciliation_required')
+               OR (
+                    status IN ('in_progress', 'prepared')
+                    AND updated_at < ?
+               )
             ORDER BY updated_at, operation_id
-            """
+            LIMIT ?
+            """,
+            (cutoff.isoformat(), self._max_items + 1),
         ).fetchall()
+        truncated = len(rows) > self._max_items
         issues: list[OperationalIssue] = []
-        for operation_id, action_type, status, error, raw_updated in rows:
+        for operation_id, action_type, status, error, raw_updated in rows[: self._max_items]:
             updated = self._parse_timestamp(raw_updated, "external action")
             if status == "reconciliation_required":
                 issue_type = "external_action_reconciliation_required"
@@ -71,19 +105,12 @@ class SQLiteOperationalProbe:
             elif status == "failed":
                 issue_type = "external_action_failed"
                 severity = OperationalSeverity.ERROR
-            elif updated < cutoff:
-                issue_type = (
-                    "external_action_stuck_in_progress"
-                    if status == "in_progress"
-                    else "external_action_stale_prepared"
-                )
-                severity = (
-                    OperationalSeverity.ERROR
-                    if status == "in_progress"
-                    else OperationalSeverity.WARNING
-                )
+            elif status == "in_progress":
+                issue_type = "external_action_stuck_in_progress"
+                severity = OperationalSeverity.ERROR
             else:
-                continue
+                issue_type = "external_action_stale_prepared"
+                severity = OperationalSeverity.WARNING
             issues.append(
                 OperationalIssue(
                     issue_type=issue_type,
@@ -97,43 +124,84 @@ class SQLiteOperationalProbe:
                     },
                 )
             )
-        return issues
+        return issues, truncated
 
     def _career_loop_issues(
         self, cutoff: datetime, now: datetime
-    ) -> list[OperationalIssue]:
+    ) -> tuple[list[OperationalIssue], bool]:
         if not self._table_exists("autonomous_career_loops"):
-            return []
+            return [], False
         rows = self._database.connection.execute(
             """
             SELECT run_id, payload_json, updated_at,
                    execution_claim_owner, execution_claim_expires_at
             FROM autonomous_career_loops
+            WHERE phase = 'failed'
+               OR (
+                    phase != 'complete'
+                    AND (
+                        (
+                            execution_claim_owner IS NOT NULL
+                            AND (
+                                execution_claim_expires_at IS NULL
+                                OR execution_claim_expires_at <= ?
+                            )
+                        )
+                        OR (
+                            updated_at < ?
+                            AND (
+                                execution_claim_owner IS NULL
+                                OR execution_claim_expires_at IS NULL
+                                OR execution_claim_expires_at <= ?
+                            )
+                        )
+                    )
+               )
             ORDER BY updated_at, run_id
-            """
+            LIMIT ?
+            """,
+            (now.isoformat(), cutoff.isoformat(), now.isoformat(), self._max_items + 1),
         ).fetchall()
+        truncated = len(rows) > self._max_items
         issues: list[OperationalIssue] = []
-        for run_id, raw_payload, raw_updated, claim_owner, raw_claim_expiry in rows:
+        for (
+            run_id,
+            raw_payload,
+            raw_updated,
+            claim_owner,
+            raw_claim_expiry,
+        ) in rows[: self._max_items]:
             updated = self._parse_timestamp(raw_updated, "career loop")
             claim_expiry = (
                 None
                 if raw_claim_expiry is None
-                else self._parse_timestamp(raw_claim_expiry, "career loop execution lease")
+                else self._parse_timestamp(
+                    raw_claim_expiry, "career loop execution lease"
+                )
             )
             active_claim = (
                 claim_owner is not None
                 and claim_expiry is not None
                 and claim_expiry > now
             )
+            expired_claim = claim_owner is not None and (
+                claim_expiry is None or claim_expiry <= now
+            )
             try:
                 payload = json.loads(raw_payload)
             except (TypeError, json.JSONDecodeError) as exc:
-                raise ValueError("Persisted autonomous-loop observability data is malformed.") from exc
+                raise ValueError(
+                    "Persisted autonomous-loop observability data is malformed."
+                ) from exc
             if not isinstance(payload, dict):
-                raise ValueError("Persisted autonomous-loop observability payload must be an object.")
+                raise ValueError(
+                    "Persisted autonomous-loop observability payload must be an object."
+                )
             phase = payload.get("phase")
             if not isinstance(phase, str):
-                raise ValueError("Persisted autonomous-loop observability phase is malformed.")
+                raise ValueError(
+                    "Persisted autonomous-loop observability phase is malformed."
+                )
             pending = payload.get("pending_human_action")
             if phase == "failed":
                 issues.append(
@@ -152,6 +220,24 @@ class SQLiteOperationalProbe:
                         },
                     )
                 )
+            elif expired_claim:
+                details: dict[str, object] = {
+                    "phase": phase,
+                    "lease_state": (
+                        "missing_expiry" if claim_expiry is None else "expired"
+                    ),
+                }
+                if claim_expiry is not None:
+                    details["lease_expires_at"] = claim_expiry.isoformat()
+                issues.append(
+                    OperationalIssue(
+                        issue_type="candidate_execution_lease_expired",
+                        entity_id=str(run_id),
+                        severity=OperationalSeverity.ERROR,
+                        updated_at=updated,
+                        details=details,
+                    )
+                )
             elif (
                 phase != "complete"
                 and pending is None
@@ -167,7 +253,7 @@ class SQLiteOperationalProbe:
                         details={"phase": phase},
                     )
                 )
-        return issues
+        return issues, truncated
 
     def _table_exists(self, table: str) -> bool:
         row = self._database.connection.execute(
