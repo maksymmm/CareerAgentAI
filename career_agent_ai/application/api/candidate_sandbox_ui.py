@@ -625,7 +625,7 @@ _HTML = r"""<!doctype html>
                (previousCursor !== null &&
                 (nextCursor.ownerDigest !== previousCursor.ownerDigest ||
                  nextCursor.revision !== previousCursor.revision ||
-                 compareIdentifiers(nextCursor.applicationId, previousCursor.applicationId) <= 0)))) {
+                 compareIdentifiers(nextCursor.applicationId, previousCursor.applicationId) <= 0))))) {
           throw new Error('Invalid application cursor.');
         }
         for (const [index, item] of page.items.entries()) {
