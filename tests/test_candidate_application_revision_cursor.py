@@ -97,7 +97,7 @@ def test_application_cursor_rejects_overflow_invalid_base64_and_invalid_identifi
         )
     with pytest.raises(InvalidCandidateApplicationCursorError):
         decode_candidate_application_cursor(f"v1.{digest}.1.A", owner)
-    invalid_utf8 = base64.urlsafe_b64encode(b"\\xff").decode("ascii").rstrip("=")
+    invalid_utf8 = base64.urlsafe_b64encode(bytes([0xFF])).decode("ascii").rstrip("=")
     with pytest.raises(InvalidCandidateApplicationCursorError):
         decode_candidate_application_cursor(f"v1.{digest}.1.{invalid_utf8}", owner)
     with pytest.raises(ValueError):
