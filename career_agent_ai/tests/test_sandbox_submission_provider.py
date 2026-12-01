@@ -203,10 +203,16 @@ def test_same_key_with_different_intent_is_rejected_without_effect(path):
 @pytest.mark.parametrize(
     "changed",
     [
-        ("job-2", "application-1", DIGEST, SNAPSHOT),
-        ("job-1", "application-2", DIGEST, SNAPSHOT),
-        ("job-1", "application-1", "c" * 64, SNAPSHOT),
-        ("job-1", "application-1", DIGEST, "d" * 64),
+        ("job-2", "application-1", CONTENT, DIGEST, SNAPSHOT),
+        ("job-1", "application-2", CONTENT, DIGEST, SNAPSHOT),
+        (
+            "job-1",
+            "application-1",
+            "Different approved artifact",
+            sha256("Different approved artifact".encode()).hexdigest(),
+            SNAPSHOT,
+        ),
+        ("job-1", "application-1", CONTENT, DIGEST, "d" * 64),
     ],
 )
 def test_no_effect_attempt_binds_key_to_intent_across_restart(path, outcome, changed):
@@ -219,7 +225,7 @@ def test_no_effect_attempt_binds_key_to_intent_across_restart(path, outcome, cha
 
     restarted = Stack(path)
     with pytest.raises(PreSubmissionError, match="different submission intent"):
-        restarted.provider.submit(OP, *changed[:2], CONTENT, *changed[2:])
+        restarted.provider.submit(OP, *changed)
     assert restarted.provider.attempts(OP) == (outcome,)
     assert restarted.provider.ledger_entries() == ()
     result = restarted.provider.submit(
@@ -234,14 +240,14 @@ def test_intent_fingerprint_encoding_rejects_separator_collision_across_restart(
     first = Stack(path, always(OUTCOME.NO_EFFECT))
     with pytest.raises(PreSubmissionError):
         first.provider.submit(
-            OP, "job\x1fpart", "app", CONTENT, DIGEST, SNAPSHOT
+            OP, "job\u2028part", "app", CONTENT, DIGEST, SNAPSHOT
         )
     first.close()
 
     restarted = Stack(path)
     with pytest.raises(PreSubmissionError, match="different submission intent"):
         restarted.provider.submit(
-            OP, "job", "part\x1fapp", CONTENT, DIGEST, SNAPSHOT
+            OP, "job", "part\u2028app", CONTENT, DIGEST, SNAPSHOT
         )
     assert restarted.provider.attempts(OP) == (OUTCOME.NO_EFFECT,)
     assert restarted.provider.ledger_entries() == ()
