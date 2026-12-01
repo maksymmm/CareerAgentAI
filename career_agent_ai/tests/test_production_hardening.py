@@ -2232,6 +2232,30 @@ def test_candidate_sandbox_browser_uses_durable_safe_composition(tmp_path):
             assert seen_pages == [None, [opaque_cursor]]
             assert page.locator("#next-applications").is_disabled()
             page.unroute("**/v1/candidate/applications?*")
+            # A dot is not part of the base64url cursor alphabet. The browser must
+            # reject extra dot-delimited segments instead of silently truncating them.
+            malformed_cursor = (
+                encode_candidate_application_cursor("browser-user", 1, "application-c") + ".suffix"
+            )
+            malformed_pages = []
+            def malformed_application_page(route):
+                query = parse_qs(urlsplit(route.request.url).query)
+                malformed_pages.append(query.get("after"))
+                payload = route.fetch(
+                    url=route.request.url.split("?")[0] + "?limit=25"
+                ).json()
+                payload["items"][0]["application_id"] = "application-c"
+                payload["next_after"] = malformed_cursor
+                route.fulfill(status=200, json=payload)
+            page.route("**/v1/candidate/applications?*", malformed_application_page)
+            page.locator("#list-applications").click()
+            page.locator("#applications-state").get_by_text(
+                "Load or retry the application page.", exact=True
+            ).wait_for()
+            assert malformed_pages == [None]
+            assert page.locator("#owned-applications li").count() == 0
+            assert page.locator("#next-applications").is_disabled()
+            page.unroute("**/v1/candidate/applications?*")
             rollback_cursor = encode_candidate_application_cursor("browser-user", 1, "application-b")
             rollback_pages = []
             def rollback_application_page(route):
