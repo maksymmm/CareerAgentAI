@@ -1041,3 +1041,9 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+Durable external-action ledger integrity: persisted intent payloads and provider results
+are decoded with duplicate JSON object keys rejected recursively. Malformed records fail
+closed instead of silently adopting JSON's last-key-wins interpretation. Reads do not
+repair rows or trigger provider retries; regression tests cover corrupted payload/result
+objects and valid nested values with explicit nulls.
