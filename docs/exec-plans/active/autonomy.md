@@ -1595,7 +1595,8 @@ owner-scoped intent discovery after browser reload and version-bound reconciliat
 Candidate interview action discovery after browser/runtime restart: the authenticated
 GET /v1/candidate/schedule-action?event_id=... projection discovers at most one
 owner-scoped prepared or ambiguous calendar operation using a durable indexed resource
-identity. It validates the complete source snapshot (including explicit nullable end
+identity plus a SHA-256 fingerprint binding operation ID, action type, event ID and
+source version. It validates the complete source snapshot (including explicit nullable end
 time), operation identity, active pointer, event version and exact version+1 target
 before returning a minimal action summary. Pointerless provider-applied actions are
 surfaced only when the event matches the exact persisted target. Multiple, stale,

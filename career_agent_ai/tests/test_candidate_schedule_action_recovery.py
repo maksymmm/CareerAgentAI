@@ -173,6 +173,35 @@ def test_pointerless_provider_applied_interview_action_is_discovered(tmp_path):
     assert result["event_status"] == "accepted"
 
 
+def test_pointerless_operation_id_rewrite_is_rejected_by_durable_fingerprint(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    database, events, operations, provider, service, event = _stack(path)
+    original_transition = operations.transition
+    failed = False
+
+    def fail_terminal_success(operation_id, expected_status, status, **kwargs):
+        nonlocal failed
+        if status == ExternalActionStatus.SUCCEEDED and not failed:
+            failed = True
+            raise sqlite3.OperationalError("synthetic terminal ledger write failure")
+        return original_transition(operation_id, expected_status, status, **kwargs)
+
+    operations.transition = fail_terminal_success
+    assert service.accept("accept:interview-1", event.event_id, human_approved=True) is None
+    database.connection.execute(
+        "UPDATE external_action_operations SET operation_id = ? WHERE operation_id = ?",
+        ("accept:rewritten", "accept:interview-1"),
+    )
+    database.connection.commit()
+    assert events.get(event.event_id).status == ScheduleStatus.ACCEPTED
+    database.close()
+
+    with pytest.raises(ValueError, match="Persisted candidate schedule action is malformed"):
+        SQLiteCandidateSchedule(str(path)).get_pending_action(
+            event.event_id, user_id=event.candidate_id
+        )
+
+
 def test_prepared_reschedule_intent_is_discovered_without_execution(tmp_path):
     path = tmp_path / "candidate.sqlite"
     database, events, operations, provider, service, event = _stack(path)
@@ -318,10 +347,11 @@ def test_calendar_resource_identity_migration_backfills_and_indexes_legacy_rows(
     database = SQLiteDatabase(str(path))
     SQLiteExternalActionOperationRepository(database)
     row = database.connection.execute(
-        "SELECT resource_id FROM external_action_operations WHERE operation_id = ?",
+        "SELECT resource_id, identity_fingerprint FROM external_action_operations WHERE operation_id = ?",
         ("accept:interview-1",),
     ).fetchone()
     assert row[0] == "interview-1"
+    assert len(row[1]) == 64
     plan = database.connection.execute(
         "EXPLAIN QUERY PLAN SELECT operation_id FROM external_action_operations "
         "WHERE resource_id = ? AND action_type IN ('calendar.accept','calendar.decline','calendar.reschedule') "

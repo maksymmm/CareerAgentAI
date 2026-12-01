@@ -13,6 +13,9 @@ from career_agent_ai.application.scheduling.models import (
     validate_timezone_name,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_external_action_repository import (
+    SQLiteExternalActionOperationRepository,
+)
 from career_agent_ai.application.storage.sqlite_scheduling_repository import SQLiteSchedulingRepository
 
 _VISIBLE_COLUMNS = (
@@ -71,7 +74,8 @@ class SQLiteCandidateSchedule:
                 operations = database.connection.execute(
                     """
                     SELECT operation_id, action_type, payload_json, status,
-                           result_json, created_at, updated_at, resource_id
+                           result_json, created_at, updated_at, resource_id,
+                           identity_fingerprint
                     FROM external_action_operations
                     WHERE resource_id = ?
                       AND action_type IN (
@@ -99,6 +103,7 @@ class SQLiteCandidateSchedule:
                     created_at,
                     updated_at,
                     resource_id,
+                    identity_fingerprint,
                 ) = operations[0]
                 operation_id = validate_schedule_identifier(operation_id, "operation_id")
                 if resource_id != identifier or (
@@ -111,6 +116,14 @@ class SQLiteCandidateSchedule:
                     raise ValueError("Pending schedule action lifecycle is malformed.")
 
                 payload = self._load_unique_object(payload_json)
+                expected_fingerprint = SQLiteExternalActionOperationRepository._identity_fingerprint(
+                    operation_id, action_type, payload
+                )
+                if (
+                    expected_fingerprint is None
+                    or identity_fingerprint != expected_fingerprint
+                ):
+                    raise ValueError("Pending schedule action fingerprint is inconsistent.")
                 base_keys = {
                     "event_id", "event_version", "event_start_at", "event_end_at",
                     "event_timezone_name", "event_status",
