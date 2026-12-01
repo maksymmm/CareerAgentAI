@@ -2203,13 +2203,18 @@ def test_candidate_sandbox_browser_uses_durable_safe_composition(tmp_path):
             assert page.locator("#application-history").text_content() == ""
             assert page.locator("#load-application-history").is_disabled()
             from urllib.parse import parse_qs, urlsplit
-            opaque_cursor = "\ufeff" + "😀" * 198 + "\ufeff"
+            from career_agent_ai.application.career.candidate_application_cursor import encode_candidate_application_cursor
+            opaque_application_id = "\ufeff" + "😀" * 198 + "\ufeff"
+            next_application_id = "😀" * 200
+            opaque_cursor = encode_candidate_application_cursor("browser-user", 1, opaque_application_id)
             seen_pages = []
             def application_page(route):
                 payload = route.fetch(url=route.request.url.split("?")[0] + "?limit=25").json()
                 query = parse_qs(urlsplit(route.request.url).query)
                 seen_pages.append(query.get("after"))
-                payload["items"][0]["application_id"] = opaque_cursor
+                payload["items"][0]["application_id"] = (
+                    opaque_application_id if len(seen_pages) == 1 else next_application_id
+                )
                 payload["next_after"] = opaque_cursor if len(seen_pages) == 1 else None
                 route.fulfill(status=200, json=payload)
             page.route("**/v1/candidate/applications?*", application_page)
@@ -2227,17 +2232,18 @@ def test_candidate_sandbox_browser_uses_durable_safe_composition(tmp_path):
             assert seen_pages == [None, [opaque_cursor]]
             assert page.locator("#next-applications").is_disabled()
             page.unroute("**/v1/candidate/applications?*")
+            rollback_cursor = encode_candidate_application_cursor("browser-user", 1, "application-b")
             rollback_pages = []
             def rollback_application_page(route):
                 query = parse_qs(urlsplit(route.request.url).query)
                 rollback_pages.append(query.get("after"))
-                identifier = "application-b" if len(rollback_pages) == 1 else "application-a"
+                identifier = "application-b"
                 route.fulfill(status=200, json={
                     "schema_version": 1,
                     "items": [{"application_id": identifier, "job_id": "job-rollback",
                                "job_title": "Rollback", "company_id": "company",
                                "status": "saved", "state_version": 1}],
-                    "next_after": "application-b" if len(rollback_pages) == 1 else None,
+                    "next_after": rollback_cursor if len(rollback_pages) == 1 else None,
                 })
             page.route("**/v1/candidate/applications?*", rollback_application_page)
             page.locator("#list-applications").click()
@@ -2248,7 +2254,7 @@ def test_candidate_sandbox_browser_uses_durable_safe_composition(tmp_path):
             page.locator("#applications-state").get_by_text(
                 "Load or retry the application page.", exact=True
             ).wait_for()
-            assert rollback_pages == [None, ["application-b"]]
+            assert rollback_pages == [None, [rollback_cursor]]
             assert page.locator("#owned-applications li").count() == 0
             page.locator("#token").fill("changed")
             assert page.locator("#owned-applications li").count() == 0

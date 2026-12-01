@@ -97,13 +97,13 @@ def test_application_cursor_rejects_overflow_invalid_base64_and_invalid_identifi
         )
     with pytest.raises(InvalidCandidateApplicationCursorError):
         decode_candidate_application_cursor(f"v1.{digest}.1.A", owner)
-    invalid_utf8 = base64.urlsafe_b64encode(b"\\xff").decode("ascii").rstrip("=")
+    invalid_utf8 = base64.urlsafe_b64encode(bytes([0xFF])).decode("ascii").rstrip("=")
     with pytest.raises(InvalidCandidateApplicationCursorError):
         decode_candidate_application_cursor(f"v1.{digest}.1.{invalid_utf8}", owner)
     with pytest.raises(ValueError):
         encode_candidate_application_cursor(owner, True, "app-1")
     with pytest.raises(ValueError):
-        encode_candidate_application_cursor(owner, 1, "\\ud800")
+        encode_candidate_application_cursor(owner, 1, chr(0xD800))
 
 
 def test_empty_owner_application_page_is_read_only_without_revision_row(tmp_path):

@@ -2212,7 +2212,7 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert "compareIdentifiers(identifier, applicationIds[index - 1]) <= 0" in application_loader
     assert "parseApplicationCursor(page.next_after)" in application_loader
     assert "parseApplicationCursor(after)" in application_loader
-    assert "cursorFloor < 0" in application_loader
+    assert "cursorFloor <= 0" in application_loader
     assert "nextCursor.applicationId !== page.items.at(-1).application_id" in application_loader
     assert "nextCursor.revision !== previousCursor.revision" in application_loader
     assert "error.code === 'application_cursor_stale'" in application_loader

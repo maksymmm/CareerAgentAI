@@ -577,7 +577,7 @@ _HTML = r"""<!doctype html>
               '='.repeat((4 - parts[3].length % 4) % 4);
             const binary = atob(padded);
             const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
-            const applicationId = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+            const applicationId = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
             const canonical = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
               .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
             if (canonical !== parts[3] || !identifier(applicationId)) return null;
@@ -618,14 +618,13 @@ _HTML = r"""<!doctype html>
             new Set(applicationIds).size !== applicationIds.length ||
             applicationIds.some((identifier, index) =>
               index > 0 && compareIdentifiers(identifier, applicationIds[index - 1]) <= 0) ||
-            (cursorFloor !== null && (cursorFloor < 0 ||
-              (nextCursor !== null && cursorFloor === 0))) ||
+            (cursorFloor !== null && cursorFloor <= 0) ||
             (nextCursor !== null &&
               (nextCursor.applicationId !== page.items.at(-1).application_id ||
                (previousCursor !== null &&
                 (nextCursor.ownerDigest !== previousCursor.ownerDigest ||
                  nextCursor.revision !== previousCursor.revision ||
-                 compareIdentifiers(nextCursor.applicationId, previousCursor.applicationId) <= 0)))) {
+                 compareIdentifiers(nextCursor.applicationId, previousCursor.applicationId) <= 0))))) {
           throw new Error('Invalid application cursor.');
         }
         for (const [index, item] of page.items.entries()) {

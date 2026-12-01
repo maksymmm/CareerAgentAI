@@ -10,6 +10,7 @@ from career_agent_ai.application.jobs.job_application_status import JobApplicati
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_job_application_repository import SQLiteJobApplicationRepository
 from career_agent_ai.application.storage.sqlite_candidate_applications import SQLiteCandidateApplications
+from career_agent_ai.application.career.candidate_application_cursor import decode_candidate_application_cursor
 
 
 def test_owned_pages_survive_restart_without_loading_private_children(tmp_path):
@@ -28,9 +29,10 @@ def test_owned_pages_survive_restart_without_loading_private_children(tmp_path):
     baseline = path.read_bytes()
     first = SQLiteCandidateApplications(str(path)).list_page(user_id="owner", limit=2)
     assert [item["application_id"] for item in first["items"]] == ["a", "c"]
-    assert first["next_after"] == "c"
+    cursor = first["next_after"]
+    assert decode_candidate_application_cursor(cursor, "owner")[1] == "c"
     assert set(first["items"][0]) == {"application_id", "job_id", "company_id", "job_title", "status", "state_version", "created_at", "updated_at"}
-    second = SQLiteCandidateApplications(str(path)).list_page(user_id="owner", limit=2, after="c")
+    second = SQLiteCandidateApplications(str(path)).list_page(user_id="owner", limit=2, after=cursor)
     assert [item["application_id"] for item in second["items"]] == ["d"]
     assert second["next_after"] is None
     assert SQLiteCandidateApplications(str(path)).list_page(user_id="missing")["items"] == []
@@ -67,9 +69,10 @@ def test_status_filter_is_owner_scoped_paged_and_restart_safe(tmp_path):
         user_id="owner", limit=2, status=JobApplicationStatus.APPLIED
     )
     assert [item["application_id"] for item in first["items"]] == ["a", "d"]
-    assert first["next_after"] == "d"
+    cursor = first["next_after"]
+    assert decode_candidate_application_cursor(cursor, "owner")[1] == "d"
     second = projection.list_page(
-        user_id="owner", limit=2, after="d", status=JobApplicationStatus.APPLIED
+        user_id="owner", limit=2, after=cursor, status=JobApplicationStatus.APPLIED
     )
     assert [item["application_id"] for item in second["items"]] == ["e"]
     assert second["next_after"] is None
