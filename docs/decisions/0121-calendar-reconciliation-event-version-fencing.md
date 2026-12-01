@@ -23,8 +23,12 @@ immutable prepared payload. Reconciliation accepts the current persisted event a
 the exact source version or immediate target version (source + 1). A narrowly
 defined source + 2 checkpoint is also accepted only when completed provider evidence
 proves that the same provider event ID was already attached by a previous
-reconciliation attempt before its terminal ledger write failed. This preserves that
-restart-recovery path without accepting an unrelated later revision.
+reconciliation attempt before its terminal ledger write failed. The provenance is
+not inferred from event fields: `attach_provider_event_id` atomically advances the
+event and inserts an immutable `scheduling_provider_id_checkpoints` row bound to
+event ID, operation ID, provider ID, source version, and attached version. This
+preserves restart recovery without accepting a later revision that merely copies
+the same visible status, slot, and provider ID.
 
 When provider evidence reports a completed action, its persisted event snapshot must
 be exactly source + 1. A later or earlier provider snapshot is rejected before the
