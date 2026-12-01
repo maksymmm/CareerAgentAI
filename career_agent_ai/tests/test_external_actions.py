@@ -236,28 +236,39 @@ def test_adapter_failure_is_persisted_and_not_retried():
     assert len(adapter.calls) == 1
 
 
+def _execute_operation_in_thread(path, adapter, outcomes):
+    """Open the SQLite connection in its owning worker thread and execute once."""
+    database = SQLiteDatabase(path)
+    try:
+        service, _ = make_service(database, adapter)
+        outcomes.append(service.execute("operation-live", human_approved=True))
+    except Exception as exc:
+        outcomes.append(exc)
+    finally:
+        database.close()
+
+
 def test_live_in_progress_operation_is_not_reconciled_by_concurrent_duplicate(tmp_path):
     path = str(tmp_path / "live-actions.sqlite")
-    first_database = SQLiteDatabase(path)
-    second_database = SQLiteDatabase(path)
-    blocking_adapter = BlockingAdapter()
-    second_adapter = RecordingAdapter()
-    first_service, _ = make_service(first_database, blocking_adapter)
-    second_service, second_repository = make_service(second_database, second_adapter)
-    first_service.prepare("operation-live", "application", {"job_id": "1"})
+    preparer_database = SQLiteDatabase(path)
+    preparer, _ = make_service(preparer_database, RecordingAdapter())
+    preparer.prepare("operation-live", "application", {"job_id": "1"})
+    preparer_database.close()
 
+    second_database = SQLiteDatabase(path)
+    second_adapter = RecordingAdapter()
+    second_service, second_repository = make_service(second_database, second_adapter)
+    blocking_adapter = BlockingAdapter()
     outcomes = []
     worker = Thread(
-        target=lambda: outcomes.append(
-            first_service.execute("operation-live", human_approved=True)
-        )
+        target=_execute_operation_in_thread,
+        args=(path, blocking_adapter, outcomes),
     )
     worker.start()
+    final_status = None
     try:
         assert blocking_adapter.started.wait(timeout=5)
-        observed = second_service.execute(
-            "operation-live", human_approved=True
-        )
+        observed = second_service.execute("operation-live", human_approved=True)
         assert observed.status == ExternalActionStatus.IN_PROGRESS
         assert (
             second_repository.get("operation-live").status
@@ -267,12 +278,13 @@ def test_live_in_progress_operation_is_not_reconciled_by_concurrent_duplicate(tm
     finally:
         blocking_adapter.release.set()
         worker.join(timeout=10)
-        first_database.close()
+        final_status = second_repository.get("operation-live").status
         second_database.close()
 
     assert not worker.is_alive()
     assert len(outcomes) == 1
     assert outcomes[0].status == ExternalActionStatus.SUCCEEDED
+    assert final_status == ExternalActionStatus.SUCCEEDED
     assert len(blocking_adapter.calls) == 1
 
 
