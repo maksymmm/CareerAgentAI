@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import multiprocessing
 import sqlite3
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -580,3 +581,150 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
     assert methods == {"post"}
     assert "409" in paths[route]["post"]["responses"]
     assert not [p for p in paths if "ledger" in p or "provider" in p or "sandbox-" in p]
+
+
+
+def _cross_process_submission_provider_worker(
+    path,
+    operation_id,
+    ready,
+    start,
+    provider_started,
+    release_provider,
+    second_begin_attempted,
+    results,
+    hold_provider,
+):
+    """Run one provider instance in an independent spawned process."""
+    database = None
+    try:
+        database = SQLiteDatabase(path)
+        if hold_provider:
+            def plan(_key, _attempt):
+                provider_started.set()
+                if not release_provider.wait(timeout=20):
+                    raise TimeoutError("The test did not release the first provider.")
+                return OUTCOME.SUCCESS
+        else:
+            plan = always(OUTCOME.SUCCESS)
+
+        provider = SQLiteSandboxSubmissionProvider(database, plan)
+        if not hold_provider:
+            def trace(statement):
+                if statement.strip().upper() == "BEGIN IMMEDIATE":
+                    second_begin_attempted.set()
+
+            database.connection.set_trace_callback(trace)
+
+        ready.set()
+        if not start.wait(timeout=20):
+            raise TimeoutError("The test did not start the provider worker.")
+        try:
+            result = provider.submit(
+                operation_id, "job-1", "application-1", CONTENT, DIGEST, SNAPSHOT
+            )
+        except Exception as exc:
+            results.put(("error", type(exc).__name__))
+        else:
+            results.put(("success", dict(result)))
+    except BaseException as exc:
+        results.put(("worker_error", type(exc).__name__, str(exc)))
+    finally:
+        if database is not None:
+            database.close()
+
+
+def test_distinct_operation_ids_cannot_race_two_effects_for_one_application_across_processes(
+    path,
+):
+    """The provider's unique application claim must hold across OS processes."""
+    context = multiprocessing.get_context("spawn")
+    first_operation = "application-submit:process-winner"
+    second_operation = "application-submit:process-loser"
+    first_ready, second_ready = context.Event(), context.Event()
+    first_start, second_start = context.Event(), context.Event()
+    provider_started, release_provider = context.Event(), context.Event()
+    second_begin_attempted = context.Event()
+    first_results, second_results = context.Queue(), context.Queue()
+
+    first = context.Process(
+        target=_cross_process_submission_provider_worker,
+        args=(
+            str(path),
+            first_operation,
+            first_ready,
+            first_start,
+            provider_started,
+            release_provider,
+            second_begin_attempted,
+            first_results,
+            True,
+        ),
+    )
+    second = context.Process(
+        target=_cross_process_submission_provider_worker,
+        args=(
+            str(path),
+            second_operation,
+            second_ready,
+            second_start,
+            provider_started,
+            release_provider,
+            second_begin_attempted,
+            second_results,
+            False,
+        ),
+    )
+    first.start()
+    second.start()
+    try:
+        assert first_ready.wait(timeout=15)
+        assert second_ready.wait(timeout=15)
+
+        first_start.set()
+        assert provider_started.wait(timeout=15)
+        second_start.set()
+        # The second process has reached BEGIN IMMEDIATE while the first process
+        # still holds the SQLite writer reservation inside its outcome plan.
+        assert second_begin_attempted.wait(timeout=15)
+    finally:
+        first_start.set()
+        second_start.set()
+        release_provider.set()
+        first.join(timeout=20)
+        second.join(timeout=20)
+        if first.is_alive():
+            first.terminate()
+            first.join(timeout=5)
+        if second.is_alive():
+            second.terminate()
+            second.join(timeout=5)
+
+    assert first.exitcode == 0
+    assert second.exitcode == 0
+    assert first_results.get(timeout=5) == (
+        "success",
+        {
+            "job_id": "job-1",
+            "application_id": "application-1",
+            "provider_submission_id": "fake:application-1",
+            "artifact_sha256": DIGEST,
+            "candidate_snapshot_sha256": SNAPSHOT,
+        },
+    )
+    assert second_results.get(timeout=5) == ("error", "PreSubmissionError")
+
+    verifier = Stack(path)
+    entries = verifier.provider.ledger_entries()
+    assert len(entries) == 1
+    assert entries[0].idempotency_key == first_operation
+    assert entries[0].application_id == "application-1"
+    assert entries[0].replays == 0
+    assert verifier.provider.attempts(first_operation) == (OUTCOME.SUCCESS,)
+    assert verifier.provider.attempts(second_operation) == ()
+    assert verifier.provider.observe(second_operation) is None
+    intent_count = verifier.database.connection.execute(
+        "SELECT COUNT(*) FROM sandbox_submission_intents"
+    ).fetchone()[0]
+    assert intent_count == 1
+    verifier.close()
