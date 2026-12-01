@@ -27,6 +27,11 @@ from career_agent_ai.application.career.autonomous_loop_models import (
 from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
+from career_agent_ai.application.career.candidate_application_cursor import (
+    CandidateApplicationCursorStaleError,
+    MAX_APPLICATION_CURSOR_LENGTH,
+    decode_candidate_application_cursor,
+)
 
 
 _STRICT_START_TEXT_PATTERN = (
@@ -234,9 +239,10 @@ class CandidateApprovalWSGIApp:
                     after = values.get("after")
                     if after is not None:
                         if is_applications:
-                            if not after or len(after) > 200 or after != after.strip():
+                            if (not after or len(after) > MAX_APPLICATION_CURSOR_LENGTH
+                                    or after != after.strip()):
                                 raise ValueError("invalid cursor")
-                            after.encode("utf-8", errors="strict")
+                            decode_candidate_application_cursor(after, user_id)
                         elif is_schedule_list:
                             if validate_schedule_identifier(after, "after") != after:
                                 raise ValueError("invalid cursor")
@@ -261,7 +267,14 @@ class CandidateApprovalWSGIApp:
                     arguments["status"] = status
                 elif not is_schedule_list and phase is not None:
                     arguments["phase"] = phase
-                return self._respond(start_response, "200 OK", collection(**arguments))
+                try:
+                    page = collection(**arguments)
+                except CandidateApplicationCursorStaleError:
+                    return self._respond(
+                        start_response, "409 Conflict",
+                        {"error": "application_cursor_stale"},
+                    )
+                return self._respond(start_response, "200 OK", page)
             if is_start:
                 if method != "POST":
                     return self._respond(
@@ -976,7 +989,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "security": [{"bearerAuth": []}],
                     "parameters": [
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
-                        {"name": "after", "in": "query", "description": "Exclusive application-ID cursor, not an ownership credential", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                        {"name": "after", "in": "query", "description": "Opaque owner- and collection-revision-bound cursor; not an ownership credential", "schema": {"type": "string", "minLength": 1, "maxLength": 1200}},
                         {"name": "status", "in": "query", "description": "Optional lifecycle-status filter retained across keyset pages", "schema": {"type": "string", "enum": ["saved", "applied", "interview", "offer", "rejected", "withdrawn"]}},
                     ],
                     "responses": {
@@ -985,7 +998,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                             "content": content({"type": "object", "additionalProperties": False,
                                 "required": ["schema_version", "items", "next_after"], "properties": {
                                     "schema_version": {"const": 1},
-                                    "next_after": {"type": ["string", "null"]},
+                                    "next_after": {"type": ["string", "null"], "maxLength": 1200},
                                     "items": {"type": "array", "maxItems": 100, "items": {
                                         "type": "object", "additionalProperties": False,
                                         "required": ["application_id", "job_id", "company_id", "job_title", "status", "state_version", "created_at", "updated_at"],
@@ -1000,6 +1013,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                             "updated_at": {"type": "string", "format": "date-time"},
                                         }}},
                                 }})},
+                        "409": {"description": "The owner application collection changed between pages; reload from the first page", "content": content(error_schema)},
                         **common_responses,
                         "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": content(error_schema)},
                     },

@@ -1590,3 +1590,23 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+## Candidate application collection snapshot consistency
+
+The candidate application tracker now binds its keyset cursor to the authenticated
+owner and a durable per-owner revision. Write-side SQLite triggers advance the
+revision on application insert, update, delete and owner transfer. The read-only
+projection pins the revision and page rows to one SQLite transaction; a changed
+collection returns a sanitized HTTP 409 and the browser requires a first-page
+reload. Regression coverage includes status-filter membership changes, owner
+transfer invalidation for both owners, insert/delete invalidation, foreign-owner
+isolation, signed-64-bit revision overflow, HTTP conflict mapping, and Chromium
+recovery after a stale page.
+
+ADR 0082 records the cursor contract. The independent two-decimal coverage CLI gate
+is retained after the full pytest coverage run, including when pytest fails unless
+the workflow is cancelled.
+
+Next: extend revision-bound pagination only to other candidate collections whose
+multi-table projection can change membership or ordering between pages.

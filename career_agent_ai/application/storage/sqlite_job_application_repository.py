@@ -516,6 +516,51 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
                ON job_applications(submission_claim_operation_id)
                WHERE submission_claim_operation_id IS NOT NULL"""
         )
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS candidate_application_list_revisions (
+                user_id TEXT PRIMARY KEY,
+                revision INTEGER NOT NULL
+                    CHECK(typeof(revision) = 'integer' AND revision BETWEEN 1 AND 9223372036854775807)
+            );
+
+            CREATE TRIGGER IF NOT EXISTS candidate_application_list_revision_insert
+            AFTER INSERT ON job_applications
+            BEGIN
+                UPDATE candidate_application_list_revisions
+                   SET revision = revision + 1 WHERE user_id = NEW.user_id;
+                INSERT OR IGNORE INTO candidate_application_list_revisions(user_id, revision)
+                VALUES (NEW.user_id, 1);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS candidate_application_list_revision_update
+            AFTER UPDATE ON job_applications
+            BEGIN
+                UPDATE candidate_application_list_revisions
+                   SET revision = revision + 1 WHERE user_id = OLD.user_id;
+                INSERT OR IGNORE INTO candidate_application_list_revisions(user_id, revision)
+                VALUES (OLD.user_id, 1);
+                UPDATE candidate_application_list_revisions
+                   SET revision = revision + 1
+                 WHERE user_id = NEW.user_id AND NEW.user_id <> OLD.user_id;
+                INSERT OR IGNORE INTO candidate_application_list_revisions(user_id, revision)
+                SELECT NEW.user_id, 1 WHERE NEW.user_id <> OLD.user_id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS candidate_application_list_revision_delete
+            AFTER DELETE ON job_applications
+            BEGIN
+                UPDATE candidate_application_list_revisions
+                   SET revision = revision + 1 WHERE user_id = OLD.user_id;
+                INSERT OR IGNORE INTO candidate_application_list_revisions(user_id, revision)
+                VALUES (OLD.user_id, 1);
+            END;
+            """
+        )
+        connection.execute(
+            """INSERT OR IGNORE INTO candidate_application_list_revisions(user_id, revision)
+               SELECT DISTINCT user_id, 1 FROM job_applications"""
+        )
 
         columns = {
             row[1]

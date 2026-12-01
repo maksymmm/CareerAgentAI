@@ -8,6 +8,12 @@ from career_agent_ai.application.jobs.job_application import (
 
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.career.candidate_application_cursor import (
+    CandidateApplicationCursorStaleError,
+    MAX_SQLITE_INTEGER,
+    decode_candidate_application_cursor,
+    encode_candidate_application_cursor,
+)
 
 
 class SQLiteCandidateApplications:
@@ -91,15 +97,41 @@ class SQLiteCandidateApplications:
     def list_page(self, *, user_id: str, limit: int = 25,
                   after: str | None = None,
                   status: JobApplicationStatus | None = None) -> dict[str, Any]:
-        """Return ID-ordered snapshots without children, claims, writes or execution."""
+        """Return one owner/revision-consistent page without writes or provider calls."""
         owner = self._identifier(user_id)
-        cursor = "" if after is None else self._identifier(after)
+        cursor = "" if after is None else after
+        cursor_revision: int | None = None
+        if after is not None:
+            cursor_revision, cursor = decode_candidate_application_cursor(after, owner)
         if status is not None and not isinstance(status, JobApplicationStatus):
             raise ValueError("status must be a supported application status")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
+            # Pin the owner revision and page rows to one read snapshot.
+            database.connection.execute("BEGIN")
+            revision_row = database.connection.execute(
+                "SELECT revision FROM candidate_application_list_revisions WHERE user_id = ?",
+                (owner,),
+            ).fetchone()
+            if revision_row is None:
+                existing = database.connection.execute(
+                    "SELECT 1 FROM job_applications WHERE user_id = ? LIMIT 1",
+                    (owner,),
+                ).fetchone()
+                if existing is not None:
+                    raise ValueError("Candidate application collection revision is missing.")
+                revision = 1
+            else:
+                revision = revision_row[0]
+                if type(revision) is not int or not 1 <= revision <= MAX_SQLITE_INTEGER:
+                    raise ValueError("Candidate application collection revision is malformed.")
+            if cursor_revision is not None and cursor_revision != revision:
+                raise CandidateApplicationCursorStaleError(
+                    "Candidate application collection changed between pages."
+                )
+
             # Bound and scope in SQL before loading any candidate-visible fields.
             columns = (
                 "SELECT application_id, job_id, company_id, job_title, status, "
@@ -114,8 +146,11 @@ class SQLiteCandidateApplications:
                 parameters = (owner, cursor, status.value, limit + 1)
             rows = database.connection.execute(query, parameters).fetchall()
             items = [self._snapshot(row) for row in rows[:limit]]
-            return {"schema_version": 1, "items": items,
-                    "next_after": items[-1]["application_id"] if len(rows) > limit else None}
+            next_after = (
+                encode_candidate_application_cursor(owner, revision, items[-1]["application_id"])
+                if len(rows) > limit else None
+            )
+            return {"schema_version": 1, "items": items, "next_after": next_after}
         finally:
             database.close()
 

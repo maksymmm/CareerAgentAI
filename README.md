@@ -1041,3 +1041,16 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate application pagination consistency
+
+The authenticated candidate application list now uses an opaque cursor bound to the
+authenticated owner and a durable per-owner collection revision. SQLite insert,
+update and delete triggers advance the revision, including both owners when an
+application changes owner. The read-only projection reads the revision and bounded
+application page in one SQLite snapshot. A stale cursor returns HTTP 409
+`application_cursor_stale`; the dashboard discards it and requires a first-page
+reload instead of silently continuing over a changed collection. The cursor is
+not an authorization credential, and every page still derives its owner from bearer
+authentication. The projection performs no writes or provider calls.
