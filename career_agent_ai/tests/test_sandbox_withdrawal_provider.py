@@ -479,3 +479,107 @@ def test_withdrawal_evidence_rejects_corrupt_effect_intent_binding(tmp_path):
         provider.verify_withdrawal("withdraw:corrupt")
     assert not database.connection.in_transaction
     database.close()
+
+
+
+def test_withdrawal_evidence_rejects_corrupt_effect_fingerprint(tmp_path):
+    database, provider, submission_id = _provider(
+        tmp_path / "corrupt-effect-fingerprint.sqlite", "application-effect-fingerprint"
+    )
+    provider.withdraw(
+        "withdraw:effect-fingerprint",
+        "application-effect-fingerprint",
+        submission_id,
+    )
+    database.connection.execute(
+        "UPDATE sandbox_application_withdrawal_effects "
+        "SET fingerprint = ? WHERE operation_id = ?",
+        ("f" * 64, "withdraw:effect-fingerprint"),
+    )
+    database.connection.commit()
+
+    with pytest.raises(
+        PreApplicationWithdrawalError,
+        match="effect does not match its durable intent",
+    ):
+        provider.verify_withdrawal(
+            "withdraw:effect-fingerprint",
+            application_id="application-effect-fingerprint",
+            provider_submission_id=submission_id,
+        )
+    assert provider.effect_count("withdraw:effect-fingerprint") == 1
+    assert not database.connection.in_transaction
+    database.close()
+
+
+def test_withdrawal_evidence_rejects_corrupt_intent_fingerprint_for_absence(tmp_path):
+    plan = scripted_withdrawal_outcomes(
+        {
+            "withdraw:intent-fingerprint": (
+                SandboxApplicationWithdrawalOutcome.NO_EFFECT,
+            )
+        }
+    )
+    database, provider, submission_id = _provider(
+        tmp_path / "corrupt-intent-fingerprint.sqlite",
+        "application-intent-fingerprint",
+        plan,
+    )
+    with pytest.raises(
+        PreApplicationWithdrawalError,
+        match="recorded no withdrawal effect",
+    ):
+        provider.withdraw(
+            "withdraw:intent-fingerprint",
+            "application-intent-fingerprint",
+            submission_id,
+        )
+    database.connection.execute(
+        "UPDATE sandbox_application_withdrawal_intents "
+        "SET fingerprint = ? WHERE operation_id = ?",
+        ("e" * 64, "withdraw:intent-fingerprint"),
+    )
+    database.connection.commit()
+
+    with pytest.raises(
+        PreApplicationWithdrawalError,
+        match="intent fingerprint is invalid",
+    ):
+        provider.verify_withdrawal(
+            "withdraw:intent-fingerprint",
+            application_id="application-intent-fingerprint",
+            provider_submission_id=submission_id,
+        )
+    assert provider.effect_count("withdraw:intent-fingerprint") == 0
+    assert not database.connection.in_transaction
+    database.close()
+
+
+def test_withdrawal_evidence_rejects_substituted_provider_withdrawal_id(tmp_path):
+    database, provider, submission_id = _provider(
+        tmp_path / "substituted-provider-id.sqlite", "application-provider-id"
+    )
+    provider.withdraw(
+        "withdraw:provider-id",
+        "application-provider-id",
+        submission_id,
+    )
+    database.connection.execute(
+        "UPDATE sandbox_application_withdrawal_effects "
+        "SET provider_withdrawal_id = ? WHERE operation_id = ?",
+        ("sandbox-withdrawal:another-application", "withdraw:provider-id"),
+    )
+    database.connection.commit()
+
+    with pytest.raises(
+        PreApplicationWithdrawalError,
+        match="identity does not match its application",
+    ):
+        provider.verify_withdrawal(
+            "withdraw:provider-id",
+            application_id="application-provider-id",
+            provider_submission_id=submission_id,
+        )
+    assert provider.effect_count("withdraw:provider-id") == 1
+    assert not database.connection.in_transaction
+    database.close()
