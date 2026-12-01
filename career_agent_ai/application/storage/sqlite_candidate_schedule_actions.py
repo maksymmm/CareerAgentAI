@@ -134,18 +134,63 @@ class SQLiteCandidateScheduleActions:
                             AND json_extract(payload_json, '$.event_version') = e.version - 1
                           LIMIT 1
                       )
+                    UNION ALL
+                    SELECT e.event_id, e.candidate_id, e.employer_name, e.event_type,
+                           e.location, e.start_at, e.start_epoch_us, e.end_at,
+                           e.end_epoch_us, e.timezone_name, e.status, NULL, NULL,
+                           e.version, e.created_at, e.updated_at,
+                           (
+                               SELECT operation_id
+                               FROM external_action_operations
+                               WHERE action_type = 'calendar.reschedule'
+                                 AND status = 'reconciliation_required'
+                                 AND json_valid(payload_json)
+                                 AND json_extract(payload_json, '$.event_id') = e.event_id
+                                 AND json_extract(payload_json, '$.event_version') = e.version - 1
+                               LIMIT 1
+                           ) AS operation_id,
+                           2 AS pointerless,
+                           (
+                               SELECT COUNT(*)
+                               FROM (
+                                   SELECT 1
+                                   FROM external_action_operations
+                                   WHERE action_type = 'calendar.reschedule'
+                                     AND status = 'reconciliation_required'
+                                     AND json_valid(payload_json)
+                                     AND json_extract(payload_json, '$.event_id') = e.event_id
+                                     AND json_extract(payload_json, '$.event_version') = e.version - 1
+                                   LIMIT 2
+                               )
+                           ) AS operation_match_count
+                    FROM scheduling_events AS e INDEXED BY idx_scheduling_candidate_pointerless_reschedule
+                    WHERE e.candidate_id = ?
+                      AND e.event_id > ?
+                      AND e.active_action_operation_id IS NULL
+                      AND e.status = 'reschedule_requested'
+                      AND e.version > 1
+                      AND EXISTS (
+                          SELECT 1
+                          FROM external_action_operations
+                          WHERE action_type = 'calendar.reschedule'
+                            AND status = 'reconciliation_required'
+                            AND json_valid(payload_json)
+                            AND json_extract(payload_json, '$.event_id') = e.event_id
+                            AND json_extract(payload_json, '$.event_version') = e.version - 1
+                          LIMIT 1
+                      )
                 )
                 ORDER BY event_id
                 LIMIT ?
                 """,
-                (owner, cursor, owner, cursor, limit + 1),
+                (owner, cursor, owner, cursor, owner, cursor, limit + 1),
             ).fetchall()
             items = []
             for row in rows[:limit]:
-                pointerless = row[17] == 1
+                pointerless = row[17] in {1, 2}
                 if pointerless and row[18] != 1:
                     raise ValueError(
-                        "Pointerless candidate acceptance is not uniquely bound."
+                        "Pointerless candidate calendar action is not uniquely bound."
                     )
                 items.append(
                     self._action_from_row(
@@ -192,35 +237,77 @@ class SQLiteCandidateScheduleActions:
             payload = cls._json_object(encoded_payload)
             if pointerless:
                 if (
-                    action_type != "calendar.accept"
+                    action_type not in {"calendar.accept", "calendar.reschedule"}
                     or operation_status != ExternalActionStatus.RECONCILIATION_REQUIRED.value
-                    or set(payload) != _SOURCE_FIELDS
                 ):
-                    raise ValueError("pointerless acceptance lifecycle is not recoverable")
+                    raise ValueError("pointerless calendar action lifecycle is not recoverable")
+                expected_fields = _SOURCE_FIELDS | (
+                    _TARGET_FIELDS if action_type == "calendar.reschedule" else set()
+                )
+                if set(payload) != expected_fields:
+                    raise ValueError("pointerless calendar action payload has unexpected fields")
                 source_version = payload["event_version"]
                 source_status = payload["event_status"]
+                source_start = payload["event_start_at"]
+                source_end = payload["event_end_at"]
+                source_timezone = payload["event_timezone_name"]
                 if (
                     type(source_version) is not int
                     or not 1 <= source_version < _MAX_SQLITE_INTEGER
                     or source_version + 1 != event["state_version"]
-                    or source_status not in _ALLOWED_ACTIONS["calendar.accept"]
-                    or event["status"] != ScheduleStatus.ACCEPTED.value
+                    or source_status not in _ALLOWED_ACTIONS[action_type]
                     or payload["event_id"] != event["event_id"]
-                    or payload["event_start_at"] != event["start_at"]
-                    or payload["event_end_at"] != event["end_at"]
-                    or payload["event_timezone_name"] != event["timezone_name"]
+                    or not isinstance(source_start, str)
+                    or not isinstance(source_timezone, str)
+                    or (source_end is not None and not isinstance(source_end, str))
                 ):
-                    raise ValueError("pointerless acceptance does not match the exact target event")
+                    raise ValueError("pointerless calendar action source snapshot is malformed")
+                normalized_source_start = normalize_aware_datetime(
+                    datetime.fromisoformat(source_start), "event_start_at"
+                )
+                normalized_source_end = (
+                    None
+                    if source_end is None
+                    else normalize_aware_datetime(
+                        datetime.fromisoformat(source_end), "event_end_at"
+                    )
+                )
+                normalized_source_timezone = validate_timezone_name(source_timezone)
+                if (
+                    normalized_source_start.isoformat() != source_start
+                    or (
+                        None
+                        if normalized_source_end is None
+                        else normalized_source_end.isoformat()
+                    ) != source_end
+                    or normalized_source_timezone != source_timezone
+                ):
+                    raise ValueError("pointerless calendar action source snapshot is not canonical")
+                if action_type == "calendar.accept":
+                    target_status = ScheduleStatus.ACCEPTED
+                    target = {
+                        "start_at": source_start,
+                        "end_at": source_end,
+                        "timezone_name": source_timezone,
+                    }
+                else:
+                    target_status = ScheduleStatus.RESCHEDULE_REQUESTED
+                    target = cls._reschedule_target(payload)
+                if (
+                    event["status"] != target_status.value
+                    or event["start_at"] != target["start_at"]
+                    or event["end_at"] != target["end_at"]
+                    or event["timezone_name"] != target["timezone_name"]
+                ):
+                    raise ValueError("pointerless calendar action does not match the exact target event")
                 source_event = dict(event)
                 source_event["state_version"] = source_version
                 source_event["status"] = source_status
-                target = {
-                    "start_at": event["start_at"],
-                    "end_at": event["end_at"],
-                    "timezone_name": event["timezone_name"],
-                }
+                source_event["start_at"] = source_start
+                source_event["end_at"] = source_end
+                source_event["timezone_name"] = source_timezone
                 return {
-                    "action_kind": "accept",
+                    "action_kind": action_type.removeprefix("calendar."),
                     "operation_status": operation_status,
                     "source_state_version": source_version,
                     "action_fingerprint": calendar_action_fingerprint(

@@ -483,6 +483,13 @@ class SQLiteSchedulingRepository:
                  AND version > 1"""
         )
         connection.execute(
+            """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_pointerless_reschedule
+               ON scheduling_events(candidate_id, event_id, version)
+               WHERE active_action_operation_id IS NULL
+                 AND status = 'reschedule_requested'
+                 AND version > 1"""
+        )
+        connection.execute(
             """CREATE INDEX IF NOT EXISTS idx_scheduling_candidate_status
                ON scheduling_events(candidate_id, status)"""
         )

@@ -1684,3 +1684,7 @@ and foreign cases remain rejected. HTTP/runtime/SQLite and Chromium regressions 
 the restart path, read-only discovery, no-replay effect counts, index plans, and a
 concurrent event-version advance. Next: exact-head full CI, both coverage gates, and
 independent code/security review.
+
+
+Pointerless candidate reschedule recovery (ADR 0114): the read-only schedule-action projection now discovers a unique `calendar.reschedule` operation after the provider effect and target event transition have committed but the terminal operation write failed and cleared the active pointer. It reconstructs the exact source snapshot and target slot, binds the recovery to owner, event, source version, action type and fingerprint, and requires PRESENT SQLite sandbox evidence. Duplicate, in-progress, stale-version, mismatched-target and foreign cases fail closed. Reconciliation rechecks the event version and absence of a new active action after evidence lookup; it does not replay the provider.
+Next: exact-head full CI with both 90% coverage gates and independent code/security review; then continue candidate workflow recovery hardening.

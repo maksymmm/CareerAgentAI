@@ -22,9 +22,12 @@ class ExternalActionOperationRepository(ABC):
         """Return an operation by its stable identifier."""
 
     def find_reconciliation_required_for_event(
-        self, event_id: str, source_state_version: int
+        self,
+        event_id: str,
+        source_state_version: int,
+        action_type: str = "calendar.accept",
     ) -> tuple[ExternalActionOperation, ...]:
-        """Find at most two ambiguous accept operations for one event source version."""
+        """Find at most two ambiguous calendar operations for one event source version."""
         return ()
 
     @abstractmethod
