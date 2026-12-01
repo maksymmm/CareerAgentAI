@@ -274,11 +274,12 @@ class SQLiteSandboxApplicationWithdrawalProvider:
         application_id: str | None = None,
         provider_submission_id: str | None = None,
     ) -> SandboxApplicationWithdrawalEvidence:
-        """Read evidence bound to the immutable intent under the SQLite writer lock.
+        """Read evidence bound to the complete immutable intent under the writer lock.
 
         Callers reconciling a candidate action must supply both expected identity
-        fields. A missing or differently bound intent is not evidence of absence for
-        that candidate. A busy or caller-owned transaction always raises.
+        fields. The provider verifies the persisted fingerprint and deterministic
+        withdrawal identity before reporting either presence or confirmed absence.
+        A busy or caller-owned transaction always raises.
         """
         operation_id = _identifier(operation_id, "operation_id")
         if (application_id is None) != (provider_submission_id is None):
@@ -294,29 +295,53 @@ class SQLiteSandboxApplicationWithdrawalProvider:
         self._begin(connection)
         try:
             intent = connection.execute(
-                "SELECT application_id, provider_submission_id "
+                "SELECT fingerprint, application_id, provider_submission_id "
                 "FROM sandbox_application_withdrawal_intents WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
             row = connection.execute(
-                "SELECT application_id, provider_submission_id, provider_withdrawal_id "
+                "SELECT fingerprint, application_id, provider_submission_id, "
+                "provider_withdrawal_id "
                 "FROM sandbox_application_withdrawal_effects WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
         finally:
             connection.rollback()
 
-        if row is not None and (intent is None or tuple(row[:2]) != tuple(intent)):
+        if row is not None and (intent is None or tuple(row[:3]) != tuple(intent)):
             raise PreApplicationWithdrawalError(
                 "Sandbox withdrawal effect does not match its durable intent."
             )
+        if intent is not None:
+            try:
+                persisted_application_id = _identifier(intent[1], "application_id")
+                persisted_submission_id = _identifier(
+                    intent[2], "provider_submission_id", maximum=1_000
+                )
+            except (TypeError, ValueError) as exc:
+                raise PreApplicationWithdrawalError(
+                    "Sandbox withdrawal intent contains a malformed identity."
+                ) from exc
+            expected_fingerprint = _fingerprint(
+                operation_id, persisted_application_id, persisted_submission_id
+            )
+            if intent[0] != expected_fingerprint:
+                raise PreApplicationWithdrawalError(
+                    "Sandbox withdrawal intent fingerprint is invalid."
+                )
+        if row is not None:
+            expected_withdrawal_id = f"sandbox-withdrawal:{row[1]}"
+            if row[3] != expected_withdrawal_id:
+                raise PreApplicationWithdrawalError(
+                    "Sandbox provider withdrawal identity does not match its application."
+                )
         if application_id is not None:
             expected = (application_id, provider_submission_id)
-            if intent is None or tuple(intent) != expected:
+            if intent is None or tuple(intent[1:3]) != expected:
                 raise PreApplicationWithdrawalError(
                     "Sandbox withdrawal evidence is not bound to the expected application submission."
                 )
-            if row is not None and tuple(row[:2]) != expected:
+            if row is not None and tuple(row[1:3]) != expected:
                 raise PreApplicationWithdrawalError(
                     "Sandbox withdrawal effect is not bound to the expected application submission."
                 )
@@ -326,9 +351,9 @@ class SQLiteSandboxApplicationWithdrawalProvider:
             )
         return SandboxApplicationWithdrawalEvidence(
             WithdrawalEvidenceState.PRESENT,
-            application_id=row[0],
-            provider_submission_id=row[1],
-            provider_withdrawal_id=row[2],
+            application_id=row[1],
+            provider_submission_id=row[2],
+            provider_withdrawal_id=row[3],
         )
 
     def attempts(

@@ -1659,3 +1659,26 @@ Next: add the candidate dashboard's separate employer-withdrawal confirmation an
 status presentation, preserving the existing tracker-only withdrawal as a distinct
 action. Then verify browser restart/reload behavior against the same durable
 operation and provider evidence.
+
+
+
+## Sandbox withdrawal evidence integrity
+
+Hardened `SQLiteSandboxApplicationWithdrawalProvider.verify_withdrawal` so
+reconciliation validates the complete durable identity, not only the application
+and submission columns. Under `BEGIN IMMEDIATE`, the provider now requires the
+effect fingerprint and identities to match the intent, recomputes the expected
+fingerprint from the operation ID and persisted application/submission IDs, and
+checks the deterministic `sandbox-withdrawal:{application_id}` provider identity.
+Malformed or tampered evidence fails closed and cannot be returned as either
+`PRESENT` or `ABSENT_CONFIRMED`.
+
+Direct provider regressions corrupt the effect fingerprint, corrupt an intent
+fingerprint on a confirmed-no-effect attempt, and substitute the provider withdrawal
+ID. Each case must raise without leaving an open transaction or changing the
+durable effect count.
+
+Next: add the candidate dashboard's separate employer-withdrawal confirmation and
+status presentation, preserving tracker-only withdrawal as a distinct action; then
+verify browser reload and recovery against the same durable operation and provider
+evidence.

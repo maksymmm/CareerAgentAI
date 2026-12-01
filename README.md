@@ -1041,3 +1041,17 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+
+## Sandbox withdrawal evidence integrity
+
+The SQLite sandbox application-withdrawal provider treats ledger evidence as
+authoritative only when the complete persisted intent and effect agree. Under the
+SQLite writer lock, evidence verification compares the effect fingerprint and
+application/submission identity with the immutable intent, recomputes the fingerprint
+from the operation key and persisted identities, and requires the deterministic
+sandbox withdrawal ID for that application. Corrupt fingerprints, substituted
+provider IDs, or malformed persisted identities fail closed; they are never reported
+as confirmed presence or confirmed absence. This remains a local no-network sandbox,
+not a real employer withdrawal.
