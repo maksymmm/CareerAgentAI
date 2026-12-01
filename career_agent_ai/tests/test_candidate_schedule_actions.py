@@ -608,3 +608,65 @@ def test_candidate_dashboard_discovers_owned_schedule_actions_without_provider_o
         server.server_close()
         runtime.close()
     assert database_path.read_bytes() == baseline
+
+
+
+def test_candidate_schedule_action_dashboard_reloads_after_concurrent_revision_change(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    database_path = tmp_path / "candidate-schedule-revision-ui.sqlite"
+    for index in range(26):
+        _seed_action(database_path, event_id=f"event-{index:02d}")
+    runtime = RuntimeCandidateApp(
+        database_path=str(database_path),
+        jobs=(),
+        resolve_bearer=lambda token: "candidate-1" if token == "candidate-token" else None,
+    )
+    server = make_server("127.0.0.1", 0, runtime, handler_class=_QuietScheduleUIHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("candidate-token")
+            page.locator("#list-schedule-actions").click()
+            page.wait_for_function(
+                "document.getElementById('schedule-actions-state').textContent.includes('25 active actions')"
+            )
+            assert page.locator("#next-schedule-actions").is_enabled()
+
+            database = SQLiteDatabase(str(database_path))
+            database.connection.execute(
+                "UPDATE external_action_operations SET status = ? WHERE operation_id = ?",
+                (
+                    ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+                    "private-operation-event-00",
+                ),
+            )
+            database.connection.commit()
+            database.close()
+
+            page.locator("#next-schedule-actions").click()
+            page.wait_for_function(
+                "document.getElementById('schedule-actions-state').textContent.includes('Pending actions changed')"
+            )
+            assert page.locator("#owned-schedule-actions").text_content() == ""
+            assert page.locator("#next-schedule-actions").is_disabled()
+
+            page.locator("#list-schedule-actions").click()
+            page.wait_for_function(
+                "document.getElementById('schedule-actions-state').textContent.includes('25 active actions')"
+            )
+            rows = page.locator("#owned-schedule-actions").text_content() or ""
+            assert "event-00" in rows
+            assert "reconciliation_required" in rows
+            assert not page_errors, "; ".join(page_errors)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        runtime.close()
