@@ -310,17 +310,25 @@ def test_operational_probe_bounds_database_reads_and_reports_truncation() -> Non
 
 @pytest.mark.parametrize("max_items", [0, -1, True, 101, 1.5])
 def test_operational_probe_rejects_unbounded_or_invalid_limits(max_items) -> None:
-    with pytest.raises(ValueError, match="max_items"):
-        SQLiteOperationalProbe(SQLiteDatabase(), max_items=max_items)
+    database = SQLiteDatabase()
+    try:
+        with pytest.raises(ValueError, match="max_items"):
+            SQLiteOperationalProbe(database, max_items=max_items)
+    finally:
+        database.close()
 
 
 @pytest.mark.parametrize("identity_key", [b"short", b"x" * 4097])
 def test_operational_api_requires_a_bounded_opaque_reference_key(identity_key) -> None:
-    with pytest.raises(ValueError, match="identity_key"):
-        OperationalApiService(
-            SQLiteOperationalProbe(SQLiteDatabase()),
-            identity_key=identity_key,
-        )
+    database = SQLiteDatabase()
+    try:
+        with pytest.raises(ValueError, match="identity_key"):
+            OperationalApiService(
+                SQLiteOperationalProbe(database),
+                identity_key=identity_key,
+            )
+    finally:
+        database.close()
 
 
 def test_operational_openapi_documents_opaque_bounded_recovery_issues() -> None:
