@@ -19,15 +19,20 @@ immediate result.
 ## Decision
 
 For every ambiguous calendar action, the source event version is read from the
-immutable prepared payload. Reconciliation accepts the current persisted event only
-at the exact source version or the immediate target version (source + 1).
+immutable prepared payload. Reconciliation accepts the current persisted event at
+the exact source version or immediate target version (source + 1). A narrowly
+defined source + 2 checkpoint is also accepted only when completed provider evidence
+proves that the same provider event ID was already attached by a previous
+reconciliation attempt before its terminal ledger write failed. This preserves that
+restart-recovery path without accepting an unrelated later revision.
 
 When provider evidence reports a completed action, its persisted event snapshot must
-also be exactly source + 1. A later or earlier provider snapshot is rejected before
-the local event or external-action ledger is advanced.
+be exactly source + 1. A later or earlier provider snapshot is rejected before the
+local event or external-action ledger is advanced.
 
-A current event revision later than source + 1 is rejected even if its status, slot,
-and provider event ID still match the old action. The operation remains
+Any later current event revision is rejected unless it is the exact provider-ID
+attachment checkpoint described above, and the current provider ID must match the
+verified evidence. Status/slot equality alone is insufficient. The operation remains
 `reconciliation_required` for explicit investigation; reconciliation never replays
 the provider call.
 
