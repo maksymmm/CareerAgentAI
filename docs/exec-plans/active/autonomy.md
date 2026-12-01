@@ -1590,3 +1590,23 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+## Career-run heartbeat lease fencing
+
+The SQLite career-run repository now renews a lease only when the durable row still
+names the requesting worker and the stored expiry is valid and later than the
+heartbeat's captured UTC time. The predicate uses SQLite `julianday()` so equivalent
+ISO-8601 timestamps with different UTC offsets compare by instant; malformed or
+missing expiry values fail closed. An expired worker cannot resurrect its lease,
+including after a pause that exceeds the TTL. Missing terminal rows remain harmless
+for late heartbeat cleanup, while a different owner remains a conflict.
+
+Regression coverage exercises the file-backed independent-connection path and the
+in-memory connection path, active renewal, expired-owner rejection, owner takeover,
+malformed expiry, and deletion of a terminal run during heartbeat cleanup. No sleeps
+or real provider actions are required.
+
+Next: complete owner-scoped candidate interview intent discovery after browser reload
+and version-bound reconciliation, then verify the candidate HTTP workflow against
+the durable SQLite sandbox calendar evidence contract.
