@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import sqlite3
 from io import BytesIO
@@ -14,6 +16,7 @@ from career_agent_ai.application.career.candidate_application_cursor import (
     InvalidCandidateApplicationCursorError,
     MAX_SQLITE_INTEGER,
     decode_candidate_application_cursor,
+    encode_candidate_application_cursor,
 )
 from career_agent_ai.application.jobs.job_application import JobApplication
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
@@ -80,6 +83,50 @@ def test_application_cursor_rejects_foreign_owner_and_noncanonical_payload(tmp_p
         )
     with pytest.raises(InvalidCandidateApplicationCursorError):
         decode_candidate_application_cursor(cursor + "=", "candidate-1")
+
+
+
+
+def test_application_cursor_rejects_overflow_invalid_base64_and_invalid_identifiers():
+    owner = "candidate-1"
+    digest = hashlib.sha256(owner.encode("utf-8")).hexdigest()
+    valid_id = base64.urlsafe_b64encode(b"app-1").decode("ascii").rstrip("=")
+    with pytest.raises(InvalidCandidateApplicationCursorError):
+        decode_candidate_application_cursor(
+            f"v1.{digest}.9223372036854775808.{valid_id}", owner
+        )
+    with pytest.raises(InvalidCandidateApplicationCursorError):
+        decode_candidate_application_cursor(f"v1.{digest}.1.A", owner)
+    invalid_utf8 = base64.urlsafe_b64encode(b"\\xff").decode("ascii").rstrip("=")
+    with pytest.raises(InvalidCandidateApplicationCursorError):
+        decode_candidate_application_cursor(f"v1.{digest}.1.{invalid_utf8}", owner)
+    with pytest.raises(ValueError):
+        encode_candidate_application_cursor(owner, True, "app-1")
+    with pytest.raises(ValueError):
+        encode_candidate_application_cursor(owner, 1, "\\ud800")
+
+
+def test_empty_owner_application_page_is_read_only_without_revision_row(tmp_path):
+    path = tmp_path / "application-cursor-empty-owner.sqlite"
+    _seed(path, [("app-1", "candidate-1")])
+    baseline = path.read_bytes()
+    page = SQLiteCandidateApplications(str(path)).list_page(user_id="candidate-2")
+    assert page == {"schema_version": 1, "items": [], "next_after": None}
+    assert path.read_bytes() == baseline
+
+
+def test_missing_revision_for_existing_owner_fails_closed(tmp_path):
+    path = tmp_path / "application-cursor-missing-revision.sqlite"
+    _seed(path, [("app-1", "candidate-1")])
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "DELETE FROM candidate_application_list_revisions WHERE user_id = ?",
+        ("candidate-1",),
+    )
+    database.connection.commit()
+    database.close()
+    with pytest.raises(ValueError, match="revision is missing"):
+        SQLiteCandidateApplications(str(path)).list_page(user_id="candidate-1")
 
 
 def test_application_cursor_fails_closed_when_filtered_collection_changes(tmp_path):
