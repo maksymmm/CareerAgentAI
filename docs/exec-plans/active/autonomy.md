@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Sandbox communication message-level delivery uniqueness (ADR 0005): the SQLite
+sandbox provider now checks the unique delivered \`message_id\` inside the same
+\`BEGIN IMMEDIATE\` transaction before invoking the outcome plan or recording an
+attempt. A distinct operation ID cannot consume a provider attempt or create a second
+delivery for a message that already has durable delivery evidence. The original
+operation remains replayable, and confirmed no-effect retries retain their same-key
+contract. Sequential and spawned-process regressions prove one intent, one attempt,
+one delivery, zero losing-operation attempts, and zero provider-plan replays.
+Next: add a candidate-reply parent-snapshot mutation race across independent processes,
+proving stale parent state is rejected before the sandbox delivery boundary.
