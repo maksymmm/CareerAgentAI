@@ -1054,3 +1054,12 @@ current and immediately preceding source versions. The indexed scan is capped at
 ambiguous rows for that event, not globally across candidates. Unrelated or malformed
 foreign-candidate rows cannot consume another candidate's recovery budget; stale
 pointerless operations for the same event remain visible and fail closed.
+
+
+Candidate interview decline now also has a spawned-process crash acceptance for the
+pointerless terminal-write window: the sandbox provider effect and declined event
+commit, the process exits before the external-action terminal write, and a fresh
+runtime recovers the immediately preceding source-version operation using durable
+PRESENT evidence. A false no-effect attestation is rejected, and replay returns the
+durable result without another provider attempt or effect. This is a same-host local
+SQLite process-crash test, not a power-loss or multi-host durability claim.
