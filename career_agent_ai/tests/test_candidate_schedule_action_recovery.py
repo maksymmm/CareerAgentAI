@@ -445,3 +445,164 @@ def test_candidate_schedule_action_http_is_authenticated_read_only_and_documente
     assert {parameter["name"] for parameter in operation["parameters"]} == {"event_id"}
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert len(schema["oneOf"]) == 2
+
+
+
+def test_pending_action_discovery_uses_one_snapshot_during_concurrent_completion(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "candidate.sqlite"
+    database, _events, operations, provider, service, event = _stack(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    assert service.accept(
+        "accept:interview-1", event.event_id, human_approved=True
+    ) is None
+    pending = operations.get("accept:interview-1")
+    assert pending is not None
+    assert pending.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert provider.effect_count("accept:interview-1") == 1
+    database.close()
+
+    original_open = SQLiteDatabase.open_read_only
+
+    class BufferedCursor:
+        def __init__(self, rows):
+            self._rows = iter(rows)
+
+        def fetchone(self):
+            return next(self._rows, None)
+
+    class InterleavingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+            self._interleaved = False
+
+        @property
+        def in_transaction(self):
+            return self._connection.in_transaction
+
+        def commit(self):
+            return self._connection.commit()
+
+        def rollback(self):
+            return self._connection.rollback()
+
+        def execute(self, sql, parameters=()):
+            cursor = self._connection.execute(sql, parameters)
+            if "FROM scheduling_events WHERE candidate_id" not in sql or self._interleaved:
+                return cursor
+
+            self._interleaved = True
+            rows = cursor.fetchall()
+            assert len(rows) == 1
+            assert self._connection.in_transaction
+
+            # Complete both durable rows between the event SELECT and operation
+            # SELECT. The commit must be rejected while the read snapshot is held.
+            writer = sqlite3.connect(path, timeout=0)
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+                event_update = writer.execute(
+                    """
+                    UPDATE scheduling_events
+                    SET status = 'accepted',
+                        version = 2,
+                        active_action_operation_id = NULL
+                    WHERE event_id = ? AND version = 1
+                    """,
+                    (event.event_id,),
+                )
+                operation_update = writer.execute(
+                    """
+                    UPDATE external_action_operations
+                    SET status = 'succeeded', result_json = '{}', error = NULL
+                    WHERE operation_id = ?
+                      AND status = 'reconciliation_required'
+                    """,
+                    ("accept:interview-1",),
+                )
+                assert event_update.rowcount == 1
+                assert operation_update.rowcount == 1
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    writer.commit()
+            finally:
+                writer.rollback()
+                writer.close()
+            return BufferedCursor(rows)
+
+    class InterleavedDatabase:
+        def __init__(self, database):
+            self._database = database
+            self.connection = InterleavingConnection(database.connection)
+
+        def close(self):
+            self._database.close()
+
+    monkeypatch.setattr(
+        SQLiteDatabase,
+        "open_read_only",
+        classmethod(lambda cls, database_path: InterleavedDatabase(
+            original_open(database_path)
+        )),
+    )
+
+    result = SQLiteCandidateSchedule(str(path)).get_pending_action(
+        event.event_id, user_id=event.candidate_id
+    )
+    assert result["outcome"] == "pending"
+    assert result["operation_status"] == "reconciliation_required"
+    assert result["state_relation"] == "source"
+    assert result["source_state_version"] == 1
+    assert result["current_state_version"] == 1
+
+    # Once discovery commits and closes its read snapshot, the same writer
+    # transaction can complete normally.
+    writer = sqlite3.connect(path, timeout=5)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        event_update = writer.execute(
+            """
+            UPDATE scheduling_events
+            SET status = 'accepted',
+                version = 2,
+                active_action_operation_id = NULL
+            WHERE event_id = ? AND version = 1
+            """,
+            (event.event_id,),
+        )
+        operation_update = writer.execute(
+            """
+            UPDATE external_action_operations
+            SET status = 'succeeded', result_json = '{}', error = NULL
+            WHERE operation_id = ?
+              AND status = 'reconciliation_required'
+            """,
+            ("accept:interview-1",),
+        )
+        assert event_update.rowcount == 1
+        assert operation_update.rowcount == 1
+        writer.commit()
+    finally:
+        writer.close()
+
+    check = sqlite3.connect(path)
+    try:
+        persisted_event = check.execute(
+            "SELECT status, version, active_action_operation_id "
+            "FROM scheduling_events WHERE event_id = ?",
+            (event.event_id,),
+        ).fetchone()
+        persisted_operation = check.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            ("accept:interview-1",),
+        ).fetchone()
+        effect_count = check.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_effects WHERE operation_id = ?",
+            ("accept:interview-1",),
+        ).fetchone()[0]
+    finally:
+        check.close()
+    assert persisted_event == ("accepted", 2, None)
+    assert persisted_operation == ("succeeded",)
+    assert effect_count == 1

@@ -55,8 +55,13 @@ class SQLiteCandidateSchedule:
         owner = validate_schedule_identifier(user_id, "user_id")
         identifier = validate_schedule_identifier(event_id, "event_id")
         database = SQLiteDatabase.open_read_only(self._database_path)
+        connection = database.connection
         try:
-            row = database.connection.execute(
+            # Both SELECTs must observe one SQLite snapshot. Without an explicit
+            # read transaction a concurrent terminal write can commit between the
+            # event and operation lookups, producing a false outcome="none".
+            connection.execute("BEGIN")
+            row = connection.execute(
                 "SELECT " + _VISIBLE_COLUMNS + ", active_action_operation_id "
                 "FROM scheduling_events WHERE candidate_id = ? AND event_id = ?",
                 (owner, identifier),
@@ -71,7 +76,7 @@ class SQLiteCandidateSchedule:
                     active_pointer = validate_schedule_identifier(
                         active_pointer, "active_action_operation_id"
                     )
-                operations = database.connection.execute(
+                operations = connection.execute(
                     """
                     SELECT operation_id, action_type, payload_json, status,
                            result_json, created_at, updated_at, resource_id,
@@ -92,7 +97,9 @@ class SQLiteCandidateSchedule:
                 if not operations:
                     if active_pointer is not None:
                         raise ValueError("Active schedule action pointer has no pending operation.")
-                    return {"schema_version": 1, "outcome": "none"}
+                    result = {"schema_version": 1, "outcome": "none"}
+                    connection.commit()
+                    return result
 
                 (
                     operation_id,
@@ -222,7 +229,7 @@ class SQLiteCandidateSchedule:
                 else:
                     raise ValueError("Pending schedule action does not match the event version.")
 
-                return {
+                result = {
                     "schema_version": 1,
                     "outcome": "pending",
                     "event_id": identifier,
@@ -236,6 +243,12 @@ class SQLiteCandidateSchedule:
                 }
             except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 raise ValueError("Persisted candidate schedule action is malformed.") from exc
+            connection.commit()
+            return result
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
         finally:
             database.close()
 
