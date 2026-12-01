@@ -396,10 +396,16 @@ _HTML = r"""<!doctype html>
           items.length, 'event', 'events', nextEventCursor !== null, 'Read-only snapshots.');
       } catch (error) {
         if (generation === eventsGeneration) {
-          clearEvents(); nextEventCursor = after; byId('next-events').disabled = after === null;
-          byId('events-state').textContent = error.code === 'schedule_cursor_stale'
-            ? 'The schedule changed while paging. Reload the first page.'
-            : 'Load or retry the event page.';
+          clearEvents();
+          if (error.code === 'schedule_cursor_stale') {
+            byId('events-state').textContent = 'The schedule changed while paging. Reload the first page.';
+          } else {
+            // Preserve the exact cursor/revision pair after a transient request failure.
+            nextEventCursor = after;
+            eventCollectionRevision = expectedRevision;
+            byId('next-events').disabled = after === null;
+            byId('events-state').textContent = 'Load or retry the event page.';
+          }
         }
         throw error;
       } finally {
