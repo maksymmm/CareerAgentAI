@@ -34,9 +34,11 @@ When provider evidence reports a completed action, its persisted event snapshot 
 be exactly source + 1. A later or earlier provider snapshot is rejected before the
 local event or external-action ledger is advanced.
 
-Any later current event revision is rejected unless it is the exact provider-ID
-attachment checkpoint described above, and the current provider ID must match the
-verified evidence. Status/slot equality alone is insufficient. The operation remains
+Any later current event revision is rejected unless the exact immutable checkpoint
+row matches the operation, event, provider ID, source version, and attached version,
+and the current provider ID matches the verified evidence. Status/slot/provider-ID
+equality alone is insufficient. The checkpoint row is written in the same SQLite
+transaction as the provider-ID attachment and is immutable. The operation remains
 `reconciliation_required` for explicit investigation; reconciliation never replays
 the provider call.
 
