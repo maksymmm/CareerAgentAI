@@ -1041,3 +1041,12 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Calendar reconciliation event-version fencing
+
+Ambiguous sandbox calendar actions are reconciled only against their exact prepared
+source event version and immediate source+1 target. Provider evidence must contain
+that exact target version; a later same-slot event revision cannot be mistaken for
+the original action. Rejected observations leave the durable operation pending and
+never replay the provider call.
