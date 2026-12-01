@@ -1590,3 +1590,27 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+
+## Bounded privacy-preserving operational recovery visibility
+
+The read-only operational probe now caps the rows returned from each SQLite source
+query and the combined issue response at 100 items by default. If either source or the combined result
+exceeds the bound, the API emits `truncated: true` so an incomplete list cannot be
+mistaken for a complete recovery inventory. Expired non-terminal candidate execution
+leases are reported separately from generic stale loops, while
+`reconciliation_required` external actions remain visible. Operational issue
+references are HMAC-derived per operator credential; the HTTP projection omits raw
+candidate/run/operation identifiers and persisted exception text, exposing only
+allowlisted action, status, phase, lease, error-presence and age fields. Inspection
+remains authenticated, read-only, provider-free and `no-store`.
+
+ADR 0010 records the bounded scan, opaque-reference and privacy contract. Regression
+coverage verifies expired versus live leases, HMAC stability and credential scoping,
+identifier/error omission, SQL row bounds, truncation signalling, OpenAPI shape and
+the independent CI coverage threshold.
+
+Next: exact-head full CI and independent code/security review; do not treat a
+truncated operational inventory as exhaustive or use opaque references as mutation
+capabilities.

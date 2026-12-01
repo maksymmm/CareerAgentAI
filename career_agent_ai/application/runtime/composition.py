@@ -92,7 +92,9 @@ class RuntimeOperationalApp:
 
     def __init__(self, *, database_path: str, bearer_token: str) -> None:
         probe = _RequestSQLiteOperationalProbe(database_path)
-        service = OperationalApiService(probe)
+        service = OperationalApiService(
+            probe, identity_key=bearer_token.encode("ascii")
+        )
         self._app = OperationalWSGIApp(service, bearer_token=bearer_token)
         self._closed = False
 
