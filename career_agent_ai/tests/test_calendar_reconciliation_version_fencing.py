@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import sqlite3
 
 import pytest
 
@@ -264,6 +265,25 @@ def test_reconciliation_retry_accepts_verified_provider_id_attachment_checkpoint
             source_version=event.version,
             attached_version=checkpoint.version,
         )
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            database.connection.execute(
+                """
+                UPDATE scheduling_provider_id_checkpoints
+                SET provider_event_id = ?
+                WHERE event_id = ? AND operation_id = ?
+                """,
+                ("provider-forged", event.event_id, OPERATION_ID),
+            )
+        database.connection.rollback()
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            database.connection.execute(
+                """
+                DELETE FROM scheduling_provider_id_checkpoints
+                WHERE event_id = ? AND operation_id = ?
+                """,
+                (event.event_id, OPERATION_ID),
+            )
+        database.connection.rollback()
 
         # The marker and event attachment must commit together and survive restart.
         database.close()
