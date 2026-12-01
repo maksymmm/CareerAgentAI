@@ -87,10 +87,11 @@ class OperationalWSGIApp:
         environ: Mapping[str, Any],
         start_response: Callable[[str, list[tuple[str, str]]], Any],
     ) -> Iterable[bytes]:
-        method = str(environ.get("REQUEST_METHOD", "GET")).upper()
+        raw_method = environ.get("REQUEST_METHOD")
+        method_is_get = isinstance(raw_method, str) and raw_method == "GET"
         path = str(environ.get("PATH_INFO", ""))
         try:
-            if method != "GET":
+            if not method_is_get:
                 return self._respond(
                     start_response,
                     "405 Method Not Allowed",
