@@ -6,16 +6,17 @@ Status: accepted (candidate sandbox). Scope: read-only discovery of pending cale
 
 The candidate API exposes one event-scoped, authenticated read that discovers at most
 one pending calendar operation after a browser or service restart. The lookup is backed
-by a durable resource_id and a SHA-256 identity fingerprint over operation ID, action
-type, event ID, and source version, plus an index over resource and operation identity.
+by a durable resource_id and a SHA-256 identity fingerprint over the operation ID,
+action type, and complete canonical payload, plus an index over resource and operation
+identity.
 Existing calendar rows are backfilled during writable repository initialization;
 malformed or conflicting legacy identities fail closed.
 
 The projection accepts only a complete source snapshot bound to the exact event ID and
 version. It recognizes either the unchanged source event or the exact version+1 target
 already applied by the provider. A live active-action pointer must match the discovered
-operation and source version; the persisted fingerprint detects operation-ID or
-source-identity rewrites before pointerless recovery is surfaced. Multiple operations, missing pointers, malformed JSON,
+operation and source version; the persisted fingerprint detects operation-ID, source
+snapshot, or target rewrites before pointerless recovery is surfaced. Multiple operations, missing pointers, malformed JSON,
 missing nullable source fields, stale versions, and inconsistent event transitions
 return a conflict instead of outcome none.
 

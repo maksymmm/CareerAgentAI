@@ -153,11 +153,14 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         expected_json = self._dump(expected_payload)
         payload_json = self._dump(payload)
         action_row = self._database.connection.execute(
-            "SELECT action_type FROM external_action_operations "
+            "SELECT action_type, resource_id, identity_fingerprint "
+            "FROM external_action_operations "
             "WHERE operation_id = ? AND status = ?",
             (operation_id, ExternalActionStatus.PREPARED.value),
         ).fetchone()
         action_type = "" if action_row is None else action_row[0]
+        stored_resource_id = None if action_row is None else action_row[1]
+        stored_fingerprint = None if action_row is None else action_row[2]
         expected_resource_id = self._resource_id(action_type, expected_payload)
         resource_id = self._resource_id(action_type, payload)
         expected_fingerprint = self._identity_fingerprint(
@@ -166,13 +169,19 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         identity_fingerprint = self._identity_fingerprint(
             operation_id, action_type, payload
         )
-        if expected_resource_id != resource_id or expected_fingerprint != identity_fingerprint:
-            raise ValueError("A prepared calendar operation cannot change event/version identity.")
+        if (
+            expected_resource_id != resource_id
+            or expected_fingerprint != identity_fingerprint
+            or stored_resource_id != expected_resource_id
+            or stored_fingerprint != expected_fingerprint
+        ):
+            raise ValueError("A prepared calendar operation identity is inconsistent or changed.")
         cursor = self._database.connection.execute(
             """
             UPDATE external_action_operations
             SET payload_json = ?, resource_id = ?, identity_fingerprint = ?, updated_at = ?
             WHERE operation_id = ? AND status = ? AND payload_json = ?
+              AND resource_id IS ? AND identity_fingerprint IS ?
             """,
             (
                 payload_json,
@@ -182,6 +191,8 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 operation_id,
                 ExternalActionStatus.PREPARED.value,
                 expected_json,
+                expected_resource_id,
+                expected_fingerprint,
             ),
         )
         try:
@@ -306,6 +317,18 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             """CREATE INDEX IF NOT EXISTS idx_external_actions_resource_type_status
                ON external_action_operations(resource_id, operation_id, action_type, status)"""
         )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_external_action_identity_immutable
+            BEFORE UPDATE OF resource_id, identity_fingerprint
+            ON external_action_operations
+            WHEN OLD.resource_id IS NOT NEW.resource_id
+              OR OLD.identity_fingerprint IS NOT NEW.identity_fingerprint
+            BEGIN
+                SELECT RAISE(ABORT, 'external-action identity is immutable');
+            END
+            """
+        )
         connection.commit()
 
     @staticmethod
@@ -322,7 +345,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
     def _identity_fingerprint(
         operation_id: str, action_type: str, payload: Mapping[str, Any]
     ) -> str | None:
-        """Bind a calendar ledger row to its operation, event, action, and source version."""
+        """Bind a calendar ledger row to its operation and complete action intent."""
         if not action_type.startswith("calendar."):
             return None
         operation = validate_schedule_identifier(operation_id, "operation_id")
@@ -333,9 +356,15 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
             raise ValueError("Calendar action requires a positive event_version.")
         canonical = json.dumps(
-            [operation, action_type, resource_id, version],
+            {
+                "operation_id": operation,
+                "action_type": action_type,
+                "payload": dict(payload),
+            },
             ensure_ascii=True,
+            sort_keys=True,
             separators=(",", ":"),
+            allow_nan=False,
         )
         return sha256(canonical.encode("utf-8")).hexdigest()
 

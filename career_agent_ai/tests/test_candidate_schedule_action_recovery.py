@@ -290,7 +290,10 @@ def test_active_pointer_must_match_the_indexed_pending_operation(tmp_path):
         )
 
 
-@pytest.mark.parametrize("corruption", ["missing_nullable_end", "duplicate_event_id"])
+@pytest.mark.parametrize(
+    "corruption",
+    ["missing_nullable_end", "duplicate_event_id", "source_snapshot_rewrite"],
+)
 def test_malformed_pending_payload_never_becomes_no_action(tmp_path, corruption):
     path = tmp_path / f"{corruption}.sqlite"
     database, _events, operations, _provider, service, event = _stack(
@@ -305,6 +308,11 @@ def test_malformed_pending_payload_never_becomes_no_action(tmp_path, corruption)
     if corruption == "missing_nullable_end":
         payload.pop("event_end_at")
         encoded = json.dumps(payload)
+    elif corruption == "source_snapshot_rewrite":
+        payload["event_start_at"] = (
+            datetime.fromisoformat(payload["event_start_at"]) + timedelta(hours=1)
+        ).isoformat()
+        encoded = json.dumps(payload)
     else:
         encoded = row[0].replace('"event_id":"interview-1"', '"event_id":"interview-1","event_id":"other"')
     database.connection.execute(
@@ -317,6 +325,28 @@ def test_malformed_pending_payload_never_becomes_no_action(tmp_path, corruption)
         SQLiteCandidateSchedule(str(path)).get_pending_action(
             event.event_id, user_id=event.candidate_id
         )
+
+
+def test_calendar_resource_identity_columns_are_immutable(tmp_path):
+    path = tmp_path / "candidate.sqlite"
+    database, _events, operations, _provider, _service, event = _stack(path)
+    operations.create(ExternalActionOperation(
+        operation_id="accept:interview-1",
+        action_type="calendar.accept",
+        payload=_prepared_payload(event),
+    ))
+    with pytest.raises(sqlite3.IntegrityError, match="external-action identity is immutable"):
+        database.connection.execute(
+            "UPDATE external_action_operations SET resource_id = ? WHERE operation_id = ?",
+            ("other-event", "accept:interview-1"),
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="external-action identity is immutable"):
+        database.connection.execute(
+            "UPDATE external_action_operations SET identity_fingerprint = ? WHERE operation_id = ?",
+            ("0" * 64, "accept:interview-1"),
+        )
+    database.connection.rollback()
+    database.close()
 
 
 def test_calendar_resource_identity_migration_backfills_and_indexes_legacy_rows(tmp_path):
