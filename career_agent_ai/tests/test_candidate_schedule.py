@@ -5,6 +5,10 @@ import sqlite3
 import pytest
 
 from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
+from career_agent_ai.application.storage.sqlite_candidate_schedule import (
+    CandidateScheduleSnapshotStaleError,
+    SQLiteCandidateSchedule,
+)
 from career_agent_ai.application.scheduling.models import ScheduleEvent, ScheduleEventType, ScheduleStatus
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_scheduling_repository import SQLiteSchedulingRepository
@@ -108,12 +112,16 @@ def test_schedule_pages_restart_isolation_and_read_only(tmp_path):
         assert first["items"][0] == runtime.get_schedule_event("event-000", user_id="owner")["event"]
         assert runtime.list_schedule_events(user_id="absent") == {"schema_version": 1, "items": [], "next_after": None}
     with RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: None) as runtime:
-        second = runtime.list_schedule_events(user_id="owner", after=first["next_after"])
+        second = runtime.list_schedule_events(
+            user_id="owner", after=first["next_after"], revision=first["snapshot_revision"]
+        )
         assert [item["event_id"] for item in first["items"] + second["items"]] == [f"event-{i:03}" for i in range(27)]
         assert second["next_after"] is None
         assert len(runtime.list_schedule_events(user_id="owner", limit=100)["items"]) == 27
         # Arbitrary, missing and foreign cursors are range boundaries, not credentials.
-        assert runtime.list_schedule_events(user_id="owner", after="event-027")["items"] == []
+        assert runtime.list_schedule_events(
+            user_id="owner", after="event-027", revision=first["snapshot_revision"]
+        )["items"] == []
         assert runtime.list_schedule_events(user_id="owner", after="event-025x")["items"][0]["event_id"] == "event-026"
         assert runtime.list_schedule_events(user_id="owner", limit=1)["next_after"] == "event-000"
     with pytest.raises(RuntimeError, match="closed"):
@@ -135,8 +143,10 @@ def test_schedule_pages_filter_status_in_sql_and_preserve_cursor(tmp_path):
     baseline = path.read_bytes()
     with RuntimeCandidateApp(database_path=str(path), jobs=(), resolve_bearer=lambda _: None) as runtime:
         first = runtime.list_schedule_events(user_id="owner", status=ScheduleStatus.PROPOSED, limit=2)
-        second = runtime.list_schedule_events(user_id="owner", status=ScheduleStatus.PROPOSED,
-                                              after=first["next_after"], limit=2)
+        second = runtime.list_schedule_events(
+            user_id="owner", status=ScheduleStatus.PROPOSED,
+            after=first["next_after"], revision=first["snapshot_revision"], limit=2
+        )
         assert [item["event_id"] for item in first["items"]] == ["a", "c"]
         assert first["next_after"] == "c"
         assert [item["event_id"] for item in second["items"]] == ["d"]
@@ -202,3 +212,123 @@ def test_schedule_page_index_backfilled_by_writable_startup_only(tmp_path):
     assert "SEARCH" in str(plan) and "idx_scheduling_candidate_event" in str(plan)
     assert "TEMP B-TREE" not in str(plan)
     database.close()
+
+
+def _revision(database, owner):
+    row = database.connection.execute(
+        "SELECT revision FROM candidate_schedule_revisions WHERE candidate_id = ?",
+        (owner,),
+    ).fetchone()
+    return 0 if row is None else row[0]
+
+
+def test_schedule_collection_revision_tracks_visible_mutations_and_owner_transfer(tmp_path):
+    path = tmp_path / "revisions.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteSchedulingRepository(database)
+    repository.create(ScheduleEvent(
+        event_id="event-a", candidate_id="owner-a", employer_name="Employer",
+        event_type=ScheduleEventType.INTERVIEW, location="Location",
+        start_at=datetime(2026, 10, 25, tzinfo=timezone.utc), timezone_name="UTC",
+    ))
+    repository.create(ScheduleEvent(
+        event_id="event-b", candidate_id="owner-b", employer_name="Employer",
+        event_type=ScheduleEventType.INTERVIEW, location="Location",
+        start_at=datetime(2026, 10, 26, tzinfo=timezone.utc), timezone_name="UTC",
+    ))
+    assert (_revision(database, "owner-a"), _revision(database, "owner-b")) == (1, 1)
+
+    database.connection.execute(
+        "UPDATE scheduling_events SET employer_name = 'Updated' WHERE event_id = 'event-a'"
+    )
+    assert _revision(database, "owner-a") == 2
+    database.connection.execute(
+        "UPDATE scheduling_events SET provider_event_id = 'private-provider' WHERE event_id = 'event-a'"
+    )
+    assert _revision(database, "owner-a") == 2
+    database.connection.execute(
+        "UPDATE scheduling_events SET candidate_id = 'owner-b' WHERE event_id = 'event-a'"
+    )
+    assert (_revision(database, "owner-a"), _revision(database, "owner-b")) == (3, 2)
+    database.connection.execute(
+        "UPDATE scheduling_events SET status = status WHERE event_id = 'event-a'"
+    )
+    assert _revision(database, "owner-b") == 2
+    database.connection.execute("DELETE FROM scheduling_events WHERE event_id = 'event-b'")
+    assert _revision(database, "owner-b") == 3
+    database.connection.commit()
+    database.close()
+
+
+def test_schedule_revision_overflow_aborts_visible_event_mutation(tmp_path):
+    path = tmp_path / "revision-overflow.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteSchedulingRepository(database)
+    repository.create(ScheduleEvent(
+        event_id="event-a", candidate_id="owner", employer_name="Employer",
+        event_type=ScheduleEventType.INTERVIEW, location="Location",
+        start_at=datetime(2026, 10, 25, tzinfo=timezone.utc), timezone_name="UTC",
+    ))
+    database.connection.execute(
+        "UPDATE candidate_schedule_revisions SET revision = ? WHERE candidate_id = ?",
+        ((1 << 63) - 1, "owner"),
+    )
+    database.connection.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        database.connection.execute(
+            "UPDATE scheduling_events SET status = 'accepted' WHERE event_id = 'event-a'"
+        )
+    database.connection.rollback()
+    assert repository.get("event-a").status == ScheduleStatus.PROPOSED
+    assert _revision(database, "owner") == (1 << 63) - 1
+    database.close()
+
+
+def test_schedule_page_rejects_stale_owner_revision_after_filter_membership_change(tmp_path):
+    path = tmp_path / "stale-page.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteSchedulingRepository(database)
+    for identifier in ("a", "b", "c"):
+        repository.create(ScheduleEvent(
+            event_id=identifier, candidate_id="owner", employer_name="Employer",
+            event_type=ScheduleEventType.INTERVIEW, location="Location",
+            start_at=datetime(2026, 10, 25, tzinfo=timezone.utc),
+            timezone_name="UTC", status=ScheduleStatus.PROPOSED,
+        ))
+    database.close()
+
+    first = SQLiteCandidateSchedule(str(path)).list_page(
+        user_id="owner", limit=1, status=ScheduleStatus.PROPOSED
+    )
+    assert first["next_after"] == "a"
+    assert first["snapshot_revision"] == "3"
+
+    database = SQLiteDatabase(str(path))
+    database.connection.execute(
+        "UPDATE scheduling_events SET status = 'accepted' WHERE event_id = 'b'"
+    )
+    database.connection.commit()
+    database.close()
+    baseline = path.read_bytes()
+
+    with pytest.raises(CandidateScheduleSnapshotStaleError):
+        SQLiteCandidateSchedule(str(path)).list_page(
+            user_id="owner", limit=1, after=first["next_after"],
+            status=ScheduleStatus.PROPOSED, revision=first["snapshot_revision"],
+        )
+    assert path.read_bytes() == baseline
+    fresh = SQLiteCandidateSchedule(str(path)).list_page(
+        user_id="owner", limit=10, status=ScheduleStatus.PROPOSED
+    )
+    assert fresh["snapshot_revision"] == "4"
+    assert [item["event_id"] for item in fresh["items"]] == ["a", "c"]
+
+
+def test_candidate_schedule_browser_sends_revision_with_next_page_and_reloads_on_stale():
+    from career_agent_ai.application.api.candidate_sandbox_ui import candidate_sandbox_html
+
+    html = candidate_sandbox_html().decode("utf-8")
+    assert "snapshot_revision" in html
+    assert "'&revision=' + encodeURIComponent(expectedRevision)" in html
+    assert "schedule_cursor_stale" in html
+    assert "Reload the first page." in html
