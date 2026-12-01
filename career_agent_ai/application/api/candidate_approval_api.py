@@ -26,6 +26,9 @@ from career_agent_ai.application.career.autonomous_loop_models import (
 )
 from .candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.scheduling.models import ScheduleStatus, validate_schedule_identifier
+from career_agent_ai.application.scheduling.scheduling_repository import (
+    ScheduleActionCursorStaleError,
+)
 from career_agent_ai.application.jobs.job_application_status import JobApplicationStatus
 
 
@@ -58,7 +61,8 @@ class CandidateApprovalLoop(Protocol):
     def list_schedule_events(self, *, user_id: str, limit: int = 25, after: str | None = None,
                              status: ScheduleStatus | None = None) -> dict[str, Any]: ...
     def list_schedule_actions(self, *, user_id: str, limit: int = 25,
-                              after: str | None = None) -> dict[str, Any]: ...
+                              after: str | None = None,
+                              revision: str | None = None) -> dict[str, Any]: ...
     def resume_candidate_submission(self, *, user_id: str, submission): ...
     def continue_run(self, run_id: str, *, user_id: str): ...
     def resolve_application_reconciliation(
@@ -232,7 +236,7 @@ class CandidateApprovalWSGIApp:
                     if is_applications or is_schedule_list:
                         allowed = {"limit", "after", "status"}
                     elif is_schedule_actions:
-                        allowed = {"limit", "after"}
+                        allowed = {"limit", "after", "revision"}
                     else:
                         allowed = {"limit", "after", "phase"}
                     if len(values) != len(pairs) or set(values) - allowed:
@@ -254,6 +258,17 @@ class CandidateApprovalWSGIApp:
                                 raise ValueError("invalid cursor")
                         elif validate_loop_identifier(after, "after") != after:
                             raise ValueError("invalid cursor")
+                    revision = values.get("revision") if is_schedule_actions else None
+                    if is_schedule_actions:
+                        if after is None:
+                            if revision is not None:
+                                raise ValueError("revision requires an after cursor")
+                        elif (
+                            revision is None
+                            or not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", revision)
+                            or int(revision) > MAX_SQLITE_STATE_VERSION
+                        ):
+                            raise ValueError("revision must be a canonical signed-64-bit decimal")
                     status = None
                     if is_applications and "status" in values:
                         status = JobApplicationStatus(values["status"])
@@ -275,7 +290,17 @@ class CandidateApprovalWSGIApp:
                     arguments["status"] = status
                 elif not is_schedule_list and not is_schedule_actions and phase is not None:
                     arguments["phase"] = phase
-                return self._respond(start_response, "200 OK", collection(**arguments))
+                if is_schedule_actions:
+                    arguments["revision"] = revision
+                try:
+                    result = collection(**arguments)
+                except ScheduleActionCursorStaleError:
+                    return self._respond(
+                        start_response,
+                        "409 Conflict",
+                        {"error": "schedule_action_cursor_stale"},
+                    )
+                return self._respond(start_response, "200 OK", result)
             if is_start:
                 if method != "POST":
                     return self._respond(
@@ -1458,10 +1483,25 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                 "description": "Exclusive event-ID cursor; it is not an ownership credential",
                 "schema": event_properties["event_id"],
             },
+            {
+                "name": "revision",
+                "in": "query",
+                "description": "Canonical owner-scoped collection revision; required with after",
+                "schema": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]{0,18})$",
+                },
+            },
         ],
         "responses": {
             **common_responses,
             "405": schedule_detail["responses"]["405"],
+            "409": {
+                "description": "The owner-scoped action collection changed; reload the first page",
+                "content": content(error_schema),
+            },
             "200": {
                 "description": (
                     "Bounded read-only active owner-scoped calendar actions. "
@@ -1471,9 +1511,15 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                 "content": content({
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["schema_version", "items", "next_after"],
+                    "required": ["schema_version", "revision", "items", "next_after"],
                     "properties": {
                         "schema_version": {"const": 1},
+                        "revision": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 19,
+                            "pattern": "^(0|[1-9][0-9]{0,18})$",
+                        },
                         "items": {
                             "type": "array",
                             "maxItems": 100,
