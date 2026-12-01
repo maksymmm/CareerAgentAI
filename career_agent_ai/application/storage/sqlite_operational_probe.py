@@ -89,8 +89,8 @@ class SQLiteOperationalProbe:
                OR (
                     status IN ('in_progress', 'prepared')
                     AND (
-                        datetime(updated_at) < datetime(?)
-                        OR datetime(updated_at) IS NULL
+                        julianday(updated_at) < julianday(?)
+                        OR julianday(updated_at) IS NULL
                     )
                )
             ORDER BY julianday(updated_at), operation_id
@@ -147,20 +147,20 @@ class SQLiteOperationalProbe:
                             execution_claim_owner IS NOT NULL
                             AND (
                                 execution_claim_expires_at IS NULL
-                                OR datetime(execution_claim_expires_at) IS NULL
-                                OR datetime(execution_claim_expires_at) <= datetime(?)
+                                OR julianday(execution_claim_expires_at) IS NULL
+                                OR julianday(execution_claim_expires_at) <= julianday(?)
                             )
                         )
                         OR (
                             (
-                                datetime(updated_at) < datetime(?)
-                                OR datetime(updated_at) IS NULL
+                                julianday(updated_at) < julianday(?)
+                                OR julianday(updated_at) IS NULL
                             )
                             AND (
                                 execution_claim_owner IS NULL
                                 OR execution_claim_expires_at IS NULL
-                                OR datetime(execution_claim_expires_at) IS NULL
-                                OR datetime(execution_claim_expires_at) <= datetime(?)
+                                OR julianday(execution_claim_expires_at) IS NULL
+                                OR julianday(execution_claim_expires_at) <= julianday(?)
                             )
                         )
                     )
