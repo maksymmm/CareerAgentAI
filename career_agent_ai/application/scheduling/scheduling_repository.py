@@ -16,6 +16,10 @@ class SchedulingOperationConflict(RuntimeError):
     """Raised when a competing action owns or changed an event."""
 
 
+class ScheduleActionCursorStaleError(RuntimeError):
+    """Raised when an owner-scoped schedule-action page uses an old revision."""
+
+
 class SchedulingRepository(Protocol):
     """Provider-neutral persistence contract for scheduling events."""
 
