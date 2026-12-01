@@ -185,3 +185,55 @@ def test_later_same_slot_event_version_cannot_complete_old_calendar_action(tmp_p
         assert _attempt_count(database) == 1
     finally:
         database.close()
+
+
+def test_reconciliation_retry_accepts_verified_provider_id_attachment_checkpoint(
+    tmp_path, monkeypatch
+):
+    database, repository, operations, provider, service, event = _sandbox_stack(tmp_path)
+    try:
+        _leave_provider_effect_ambiguous(service, operations)
+        evidence = provider.verify_calendar_action(OPERATION_ID)
+        assert evidence.event is not None
+
+        # Simulate the provider/event commit before the external ledger terminal write.
+        source = repository.get(event.event_id)
+        assert source is not None
+        locally_completed = source.transition(ScheduleStatus.ACCEPTED)
+        repository.complete_action(
+            locally_completed, OPERATION_ID, expected_version=source.version
+        )
+
+        original_resolve = service._external_actions.resolve_reconciliation
+        calls = 0
+
+        def fail_first_ledger_transition(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError("synthetic terminal ledger write failure")
+            return original_resolve(*args, **kwargs)
+
+        monkeypatch.setattr(
+            service._external_actions,
+            "resolve_reconciliation",
+            fail_first_ledger_transition,
+        )
+        with pytest.raises(OSError, match="terminal ledger write failure"):
+            service.resolve_reconciliation(OPERATION_ID, completed=True)
+
+        checkpoint = repository.get(event.event_id)
+        assert checkpoint is not None
+        assert checkpoint.status == ScheduleStatus.ACCEPTED
+        assert checkpoint.version == 3
+        assert checkpoint.provider_event_id == evidence.event.provider_event_id
+        assert operations.get(OPERATION_ID).status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+        resolved = service.resolve_reconciliation(OPERATION_ID, completed=True)
+
+        assert resolved.status == ExternalActionStatus.SUCCEEDED
+        assert repository.get(event.event_id).version == 3
+        assert provider.effect_count(OPERATION_ID) == 1
+        assert _attempt_count(database) == 1
+    finally:
+        database.close()
