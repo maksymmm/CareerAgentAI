@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Cross-process sandbox application uniqueness (ADR 0004): a spawned-process regression
+now holds the first SQLite provider inside its writer transaction while a second
+independent process attempts the same application with a different operation ID.
+After the first effect commits, the second transaction is rejected by the durable
+unique application constraint and rolls back its intent and attempt. The verifier
+requires one effect, one intent, one attempt, zero replays and no losing-key evidence.
+The CI workflow also runs an independent two-decimal coverage CLI gate after pytest,
+even when pytest fails unless the workflow is cancelled.
+Next: prove the equivalent cross-process single-effect invariant for sandbox
+communication send/reply without enabling network delivery or real recipients.
