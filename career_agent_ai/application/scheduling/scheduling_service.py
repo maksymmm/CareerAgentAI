@@ -463,6 +463,11 @@ class SchedulingService:
             str(operation.payload.get("event_id", "")), "event_id"
         )
         current = self.get_event(event_id)
+        source_version = _CalendarActionAdapter._prepared_version(operation.payload)
+        if current.version not in {source_version, source_version + 1}:
+            raise CalendarReconciliationEvidenceError(
+                "Calendar event version no longer matches the pending action."
+            )
         provider_event_id = self._verify_provider_evidence(
             operation, current, completed, provider_event_id
         )
@@ -479,7 +484,6 @@ class SchedulingService:
                 operation_id,
                 confirmed_succeeded=False,
             )
-        source_version = _CalendarActionAdapter._prepared_version(operation.payload)
         action_type = operation.action_type
         if action_type == "calendar.accept":
             expected_status = ScheduleStatus.ACCEPTED
@@ -586,6 +590,11 @@ class SchedulingService:
                 "Provider holds no evidence of the calendar action."
             )
         delivered = evidence.event
+        expected_version = _CalendarActionAdapter._prepared_version(operation.payload) + 1
+        if delivered.version != expected_version:
+            raise CalendarReconciliationEvidenceError(
+                "Calendar provider evidence has an unexpected event version."
+            )
         immutable_current = (
             current.event_id, current.candidate_id, current.employer_name,
             current.event_type, current.location, current.application_id,
