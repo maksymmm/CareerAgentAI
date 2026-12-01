@@ -20,9 +20,9 @@ snapshot, or target rewrites before pointerless recovery is surfaced. Multiple o
 missing nullable source fields, stale versions, and inconsistent event transitions
 return a conflict instead of outcome none.
 
-The endpoint returns only the action identity, lifecycle status, source/current versions,
+The endpoint returns only the action kind, lifecycle status, source/current versions,
 event status, source/applied relation, and a reschedule target when relevant. It never
-returns provider IDs, raw payloads, errors, or candidate-private metadata. It opens
+returns operation or provider IDs, raw payloads, errors, or candidate-private metadata. It opens
 SQLite read-only and performs no provider calls, retries, or mutations.
 
 ## Consequences

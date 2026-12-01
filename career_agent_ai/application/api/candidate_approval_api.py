@@ -1418,7 +1418,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                 "type": "object",
                 "additionalProperties": False,
                 "required": [
-                    "schema_version", "outcome", "event_id", "operation_id", "action",
+                    "schema_version", "outcome", "event_id", "action",
                     "operation_status", "source_state_version", "current_state_version",
                     "event_status", "state_relation", "target",
                 ],
@@ -1426,7 +1426,6 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "schema_version": {"const": 1},
                     "outcome": {"const": "pending"},
                     "event_id": event_properties["event_id"],
-                    "operation_id": event_properties["event_id"],
                     "action": {"type": "string", "enum": ["accept", "decline", "reschedule"]},
                     "operation_status": {"type": "string", "enum": ["prepared", "in_progress", "reconciliation_required"]},
                     "source_state_version": {"type": "integer", "minimum": 1},

@@ -122,7 +122,6 @@ def test_active_ambiguous_interview_action_is_discovered_after_restart(tmp_path)
         "schema_version": 1,
         "outcome": "pending",
         "event_id": event.event_id,
-        "operation_id": "accept:interview-1",
         "action": "accept",
         "operation_status": "reconciliation_required",
         "source_state_version": 1,
@@ -415,7 +414,8 @@ def test_candidate_schedule_action_http_is_authenticated_read_only_and_documente
         )
         assert status == "200 OK"
         assert ("Cache-Control", "no-store") in headers
-        assert body["outcome"] == "pending" and body["operation_id"] == "accept:interview-1"
+        assert body["outcome"] == "pending" and body["action"] == "accept"
+        assert "operation_id" not in body
 
         assert _request(
             runtime, path="/v1/candidate/schedule-action",

@@ -226,7 +226,6 @@ class SQLiteCandidateSchedule:
                     "schema_version": 1,
                     "outcome": "pending",
                     "event_id": identifier,
-                    "operation_id": operation_id,
                     "action": action_type.removeprefix("calendar."),
                     "operation_status": operation_status,
                     "source_state_version": source_version,
