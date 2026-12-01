@@ -1593,11 +1593,12 @@ owner-scoped intent discovery after browser reload and version-bound reconciliat
 
 
 Calendar reconciliation version fencing (ADR 0121): ambiguous calendar actions
-now require the current event to remain at the prepared source version or its exact
-source+1 target. Provider evidence must itself report source+1; a later provider
-snapshot or a later same-slot local event revision cannot complete the older action.
-SQLite sandbox regressions cover valid completion and both stale-version rejection
-paths while preserving one provider attempt/effect and leaving rejected operations
-pending. Next: expose candidate-attested event-version-bound reconciliation through
-the owner-scoped schedule-action API and browser flow; keep provider verification
-authoritative and never retry during reconciliation.
+require provider evidence at the exact source+1 version. The current event may remain
+at source or target; source+2 is accepted only for the verified provider-ID attachment
+checkpoint left when a previous reconciliation's terminal ledger write fails. A
+later same-slot revision without that exact provider ID/evidence pair is rejected.
+SQLite sandbox regressions cover valid completion, tampered provider version, stale
+same-slot state, and restart retry after the provider-ID checkpoint while preserving
+one provider attempt/effect. Next: expose candidate-attested event-version-bound
+reconciliation through the owner-scoped schedule-action API and browser flow; keep
+provider verification authoritative and never retry during reconciliation.
