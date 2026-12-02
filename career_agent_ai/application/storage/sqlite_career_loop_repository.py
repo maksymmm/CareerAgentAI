@@ -778,24 +778,29 @@ class SQLiteCandidateRunStatusProjection:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
         cursor = "" if after is None else SQLiteCareerLoopRepository._identifier(after, "after")
-        rows = self._database.connection.execute(
-            """
-            SELECT run_id, owner_user_id, payload_json, version, phase
-            FROM autonomous_career_loops
-            WHERE owner_user_id = ?
-              AND phase IN (?, ?)
-              AND run_id > ?
-            ORDER BY run_id
-            LIMIT ?
-            """,
-            (
-                owner,
-                CareerLoopPhase.INTERVIEW_APPROVAL.value,
-                CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
-                cursor,
-                limit + 1,
-            ),
-        ).fetchall()
+        # Each phase is a separate equality range on the composite
+        # (owner_user_id, phase, run_id) index. Fetch at most limit + 1 from
+        # each range, then merge the two bounded streams in memory. A single
+        # IN (...) query ordered by run_id can force SQLite to sort every
+        # matching row before applying LIMIT.
+        rows = []
+        for phase_value in (
+            CareerLoopPhase.INTERVIEW_APPROVAL.value,
+            CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
+        ):
+            rows.extend(
+                self._database.connection.execute(
+                    """
+                    SELECT run_id, owner_user_id, payload_json, version, phase
+                    FROM autonomous_career_loops
+                    WHERE owner_user_id = ? AND phase = ? AND run_id > ?
+                    ORDER BY run_id
+                    LIMIT ?
+                    """,
+                    (owner, phase_value, cursor, limit + 1),
+                ).fetchall()
+            )
+        rows = sorted(rows, key=lambda row: row[0])[:limit + 1]
 
         def unique_object(pairs):
             result = {}
