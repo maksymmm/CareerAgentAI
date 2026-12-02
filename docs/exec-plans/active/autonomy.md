@@ -1610,3 +1610,15 @@ status, provider attempt, effect count, and replay counter remain unchanged. The
 request-local SQLite connections and the no-network sandbox submission provider; it never
 retries or replays the provider. Next: extend the same corruption boundary across runtime
 restart and spawned-process reconciliation contention.
+
+
+Spawned-process application evidence recovery: the corrupted-effect candidate HTTP
+regression now runs both contradictory reconciliation claims concurrently from two
+freshly composed candidate runtimes in separate OS processes after the original runtime
+has closed. Both requests must return the sanitized 409 conflict; each process must
+observe the unchanged candidate phase/version. Durable external-action status, the
+single timeout-after-effect attempt, the single corrupted effect, and replay count zero
+must remain unchanged after both processes exit. This extends the HTTP corruption
+boundary from same-process requests to restart plus cross-process contention. Next:
+run exact-head Python 3.12 CI and both coverage gates, then independently review the
+application provider evidence and candidate HTTP recovery stack.
