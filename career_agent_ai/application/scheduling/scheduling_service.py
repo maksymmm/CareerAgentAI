@@ -25,6 +25,7 @@ from .models import (
     ScheduleEventType,
     ScheduleStatus,
     normalize_aware_datetime,
+    validate_canonical_utc_datetime,
     validate_provider_identifier,
     validate_schedule_identifier,
     validate_timezone_name,
@@ -105,6 +106,36 @@ def _deserialize_schedule_event(value: object) -> ScheduleEvent:
         raise ValueError("Stored scheduling outcome snapshot is malformed.") from exc
 
 
+def _prepared_reschedule_target(
+    payload: Mapping[str, Any],
+) -> tuple[datetime, datetime | None, str]:
+    """Load one canonical UTC reschedule target from a durable prepared intent."""
+    raw_timezone = payload.get("timezone_name")
+    if not isinstance(raw_timezone, str):
+        raise ValueError("Prepared reschedule timezone is malformed.")
+    timezone_name = validate_timezone_name(raw_timezone)
+    if timezone_name != raw_timezone:
+        raise ValueError("Prepared reschedule timezone is not canonical.")
+    raw_start = payload.get("start_at")
+    if not isinstance(raw_start, str) or "end_at" not in payload:
+        raise ValueError("Prepared reschedule interval is incomplete.")
+    parsed_start = datetime.fromisoformat(raw_start)
+    validate_canonical_utc_datetime(parsed_start, "start_at")
+    target_start = normalize_aware_datetime(parsed_start, "start_at")
+    raw_end = payload["end_at"]
+    if raw_end is None:
+        target_end = None
+    elif isinstance(raw_end, str):
+        parsed_end = datetime.fromisoformat(raw_end)
+        validate_canonical_utc_datetime(parsed_end, "end_at")
+        target_end = normalize_aware_datetime(parsed_end, "end_at")
+    else:
+        raise ValueError("Prepared reschedule end_at is malformed.")
+    if target_end is not None and target_end <= target_start:
+        raise ValueError("Prepared reschedule interval is invalid.")
+    return target_start, target_end, timezone_name
+
+
 class _CalendarActionAdapter:
     def __init__(
         self, provider: CalendarAdapter, repository: SchedulingRepository
@@ -128,18 +159,7 @@ class _CalendarActionAdapter:
         if action_type == "calendar.accept":
             target_start, target_end, target_timezone = self._prepared_source_slot(payload)
         elif action_type == "calendar.reschedule":
-            target_start = normalize_aware_datetime(
-                datetime.fromisoformat(str(payload["start_at"])), "start_at"
-            )
-            raw_end = payload.get("end_at")
-            target_end = (
-                None
-                if raw_end is None
-                else normalize_aware_datetime(
-                    datetime.fromisoformat(str(raw_end)), "end_at"
-                )
-            )
-            target_timezone = validate_timezone_name(str(payload["timezone_name"]))
+            target_start, target_end, target_timezone = _prepared_reschedule_target(payload)
         claimed = self._repository.claim_action(
             event_id,
             operation_id,
@@ -497,19 +517,8 @@ class SchedulingService:
             )
         else:
             expected_status = ScheduleStatus.RESCHEDULE_REQUESTED
-            target_start = normalize_aware_datetime(
-                datetime.fromisoformat(str(operation.payload["start_at"])), "start_at"
-            )
-            raw_end = operation.payload.get("end_at")
-            target_end = (
-                None
-                if raw_end is None
-                else normalize_aware_datetime(
-                    datetime.fromisoformat(str(raw_end)), "end_at"
-                )
-            )
-            target_timezone = validate_timezone_name(
-                str(operation.payload["timezone_name"])
+            target_start, target_end, target_timezone = _prepared_reschedule_target(
+                operation.payload
             )
 
         already_completed = (
@@ -617,17 +626,8 @@ class SchedulingService:
             )
         else:
             expected_status = ScheduleStatus.RESCHEDULE_REQUESTED
-            expected_start = normalize_aware_datetime(
-                datetime.fromisoformat(str(operation.payload["start_at"])), "start_at"
-            )
-            raw_end = operation.payload.get("end_at")
-            expected_end = (
-                None if raw_end is None else normalize_aware_datetime(
-                    datetime.fromisoformat(str(raw_end)), "end_at"
-                )
-            )
-            expected_timezone = validate_timezone_name(
-                str(operation.payload["timezone_name"])
+            expected_start, expected_end, expected_timezone = _prepared_reschedule_target(
+                operation.payload
             )
         if (
             delivered.status != expected_status
@@ -873,18 +873,7 @@ class SchedulingService:
         if actual_action_type != expected_action_type or str(payload.get("event_id")) != event_id:
             raise ValueError("operation_id is already bound to different scheduling intent.")
         if expected_action_type == "calendar.reschedule":
-            stored_start = normalize_aware_datetime(
-                datetime.fromisoformat(str(payload["start_at"])), "start_at"
-            )
-            raw_end = payload.get("end_at")
-            stored_end = (
-                None
-                if raw_end is None
-                else normalize_aware_datetime(
-                    datetime.fromisoformat(str(raw_end)), "end_at"
-                )
-            )
-            stored_timezone = validate_timezone_name(str(payload["timezone_name"]))
+            stored_start, stored_end, stored_timezone = _prepared_reschedule_target(payload)
             if (
                 stored_start != target_start
                 or stored_end != target_end
