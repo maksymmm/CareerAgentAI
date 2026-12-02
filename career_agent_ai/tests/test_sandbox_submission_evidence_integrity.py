@@ -26,6 +26,11 @@ from career_agent_ai.tests.test_sandbox_submission_provider import (
 PID = "fake:application-1"
 
 
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "submission-evidence.sqlite"
+
+
 def _ambiguous(path, outcome=SandboxOutcome.TIMEOUT_AFTER_EFFECT):
     stack = Stack(path, lambda _key, _attempt: outcome, evidence=True)
     assert stack.service.submit(OP, **_submit_kwargs()) is None
