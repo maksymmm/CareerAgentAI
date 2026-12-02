@@ -26,6 +26,57 @@ class ExternalActionAdapter(Protocol):
     def execute(
         self,
         operation_id: str,
+        action_type: str,
+        payload: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        """Execute once using operation_id as the provider idempotency key."""
+
+
+class ExternalActionService:
+    """Persist intent and coordinate approved adapter execution using fenced leases."""
+
+    def __init__(
+        self,
+        repository: ExternalActionOperationRepository,
+        adapter: ExternalActionAdapter,
+        *,
+        execution_allowed: Callable[[], bool] | None = None,
+        execution_lease_seconds: float = 60.0,
+    ) -> None:
+        if (
+            isinstance(execution_lease_seconds, bool)
+            or not isinstance(execution_lease_seconds, (int, float))
+            or not math.isfinite(execution_lease_seconds)
+            or execution_lease_seconds < 1.0
+        ):
+            raise ValueError("execution_lease_seconds must be a finite number >= 1.")
+        self._repository = repository
+        self._adapter = adapter
+        self._execution_allowed = execution_allowed
+        self._execution_lease_seconds = float(execution_lease_seconds)
+
+    def prepare(
+        self,
+        operation_id: str,
+        action_type: str,
+        payload: Mapping[str, Any],
+    ) -> ExternalActionOperation:
+        """Durably record an external-action intent before any provider call."""
+        return self._repository.create(
+            ExternalActionOperation(
+                operation_id=operation_id,
+                action_type=action_type,
+                payload=payload,
+            )
+        )
+
+    def get(self, operation_id: str) -> ExternalActionOperation | None:
+        """Return an existing operation without changing its durable state."""
+        return self._repository.get(operation_id)
+
+    def execute(
+        self,
+        operation_id: str,
         *,
         human_approved: bool,
     ) -> ExternalActionOperation:
