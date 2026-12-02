@@ -166,6 +166,8 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 execution_owner = ?, execution_lease_expires_at = ?,
                 execution_fence = execution_fence + 1, updated_at = ?
             WHERE operation_id = ? AND status = ?
+              AND execution_fence >= 0
+              AND execution_fence < 9223372036854775807
             """,
             (
                 ExternalActionStatus.IN_PROGRESS.value,
@@ -250,8 +252,13 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             raise ValueError("Execution may finish only in a terminal or reconciliation state.")
         if status == ExternalActionStatus.SUCCEEDED and result is None:
             raise ValueError("A succeeded operation requires a result.")
-        if status == ExternalActionStatus.FAILED and not error:
-            raise ValueError("A failed operation requires an error.")
+        if status in {
+            ExternalActionStatus.FAILED,
+            ExternalActionStatus.RECONCILIATION_REQUIRED,
+        } and not error:
+            raise ValueError("A failed or ambiguous operation requires an error.")
+        if status != ExternalActionStatus.SUCCEEDED and result is not None:
+            raise ValueError("Only a succeeded operation may persist a result.")
         result_json = None if result is None else self._dump(result)
         now = datetime.now(timezone.utc)
         cursor = self._database.connection.execute(
@@ -312,6 +319,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 execution_owner IS NULL
                 OR execution_lease_expires_at IS NULL
                 OR execution_fence < 1
+                OR julianday(execution_lease_expires_at) IS NULL
                 OR julianday(execution_lease_expires_at) <= julianday(?)
               )
             """,
