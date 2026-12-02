@@ -889,12 +889,13 @@ def test_candidate_schedule_recovery_http_reconciles_present_evidence_without_re
             "SELECT status, resource_id, identity_fingerprint FROM external_action_operations WHERE action_type = ?",
             ("calendar.accept",),
         ).fetchone()
+        operation_id = check.execute(
+            "SELECT operation_id FROM external_action_operations WHERE action_type = ?",
+            ("calendar.accept",),
+        ).fetchone()[0]
         attempts = check.execute(
             "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
-            (operation[0] if False else check.execute(
-                "SELECT operation_id FROM external_action_operations WHERE action_type = ?",
-                ("calendar.accept",),
-            ).fetchone()[0],),
+            (operation_id,),
         ).fetchone()[0]
         effects = check.execute(
             "SELECT COUNT(*), COALESCE(SUM(replays), 0) FROM sandbox_calendar_effects"
@@ -1183,3 +1184,16 @@ def test_candidate_dashboard_reschedule_requires_offset_and_uses_selected_timezo
 
 def headers_dict(headers):
     return dict(headers)
+
+
+def test_candidate_schedule_recovery_openapi_publishes_discovery_and_reconciliation():
+    paths = candidate_approval_openapi_document()["paths"]
+    discovery = paths["/v1/candidate/schedule-action"]["get"]
+    reconcile = paths["/v1/candidate/schedule-action/reconcile"]["post"]
+    assert discovery["operationId"] == "discoverCandidateCalendarAction"
+    assert reconcile["operationId"] == "reconcileCandidateCalendarAction"
+    request = reconcile["requestBody"]["content"]["application/json"]["schema"]
+    assert request["additionalProperties"] is False
+    assert "completed" in request["required"]
+    assert request["properties"]["confirm"] == {"const": True}
+    assert request["properties"]["completed"] == {"type": "boolean"}
