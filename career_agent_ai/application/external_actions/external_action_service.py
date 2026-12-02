@@ -45,18 +45,22 @@ class ExternalActionService:
         execution_lease_seconds: float = 60.0,
         execution_max_duration_seconds: float = 900.0,
     ) -> None:
-        if (
-            isinstance(execution_lease_seconds, bool)
-            or not isinstance(execution_lease_seconds, (int, float))
-            or isinstance(execution_max_duration_seconds, bool)
-            or not isinstance(execution_max_duration_seconds, (int, float))
+        if isinstance(execution_lease_seconds, bool) or not isinstance(
+            execution_lease_seconds, (int, float)
         ):
-            raise ValueError("Execution lease durations must be numeric.")
+            raise ValueError("execution_lease_seconds must be numeric.")
+        if isinstance(execution_max_duration_seconds, bool) or not isinstance(
+            execution_max_duration_seconds, (int, float)
+        ):
+            raise ValueError("execution_max_duration_seconds must be numeric.")
         try:
             lease_seconds = float(execution_lease_seconds)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("execution_lease_seconds must be finite.") from exc
+        try:
             max_duration_seconds = float(execution_max_duration_seconds)
         except (OverflowError, ValueError) as exc:
-            raise ValueError("Execution lease durations must be finite.") from exc
+            raise ValueError("execution_max_duration_seconds must be finite.") from exc
         if not math.isfinite(lease_seconds) or lease_seconds < 1.0:
             raise ValueError("execution_lease_seconds must be a finite number >= 1.")
         if (
@@ -114,7 +118,7 @@ class ExternalActionService:
             return self._repository.reconcile_expired_execution(
                 operation.operation_id,
                 datetime.now(timezone.utc),
-                error="Execution lease expired or is missing; reconcile with the provider.",
+                error="Execution lease expired or is missing; ambiguous outcome requires provider reconciliation.",
             )
         if not isinstance(human_approved, bool):
             raise TypeError("human_approved must be a boolean.")
