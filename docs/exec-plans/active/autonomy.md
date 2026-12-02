@@ -1590,3 +1590,11 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate reconciliation attestation binding: manual application-submission and
+interview-calendar confirmations now bind to the exact provider identifier entered by
+the candidate. Editing either identifier clears the corresponding attestation and
+disables both outcome controls until the candidate confirms again. Chromium regressions
+prove the edited identifier cannot be submitted under the earlier confirmation; the
+server-side provider-evidence check remains authoritative.
+Next: exact-head CI/review, then continue bounded candidate workflow recovery hardening.
