@@ -8,7 +8,6 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qsl
-from zoneinfo import ZoneInfo
 
 from career_agent_ai.application.external_actions import (
     ExternalActionService,
@@ -26,6 +25,7 @@ from career_agent_ai.application.scheduling.calendar_adapter import (
 )
 from career_agent_ai.application.scheduling.models import (
     normalize_aware_datetime,
+    validate_datetime_timezone_offset,
     validate_schedule_identifier,
     validate_timezone_name,
 )
@@ -316,14 +316,7 @@ class CandidateScheduleActionWSGIApp:
     @staticmethod
     def _validate_timezone_offset(value: datetime, timezone_name: str, field: str) -> None:
         """Require the submitted wall time and numeric offset to agree with its IANA zone."""
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError(f"{field} must include an explicit UTC offset.")
-        local = value.astimezone(ZoneInfo(timezone_name))
-        if (
-            local.replace(tzinfo=None) != value.replace(tzinfo=None)
-            or local.utcoffset() != value.utcoffset()
-        ):
-            raise ValueError(f"{field} offset does not match timezone_name.")
+        validate_datetime_timezone_offset(value, timezone_name, field)
 
     @staticmethod
     def _validate_payload(payload: Mapping[str, Any]) -> dict[str, Any]:

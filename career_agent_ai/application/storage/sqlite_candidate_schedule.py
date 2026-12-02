@@ -9,6 +9,7 @@ from career_agent_ai.application.scheduling.models import (
     HumanScheduleView,
     ScheduleStatus,
     normalize_aware_datetime,
+    validate_canonical_utc_datetime,
     validate_schedule_identifier,
     validate_timezone_name,
 )
@@ -284,7 +285,9 @@ class SQLiteCandidateSchedule:
         if not isinstance(value, str):
             raise ValueError(f"{field} must be a timestamp.")
         try:
-            return normalize_aware_datetime(datetime.fromisoformat(value), field)
+            parsed = datetime.fromisoformat(value)
+            validate_canonical_utc_datetime(parsed, field)
+            return normalize_aware_datetime(parsed, field)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{field} is malformed.") from exc
 
