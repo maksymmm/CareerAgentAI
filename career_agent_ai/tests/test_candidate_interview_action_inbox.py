@@ -9,7 +9,10 @@ import sqlite3
 
 import pytest
 
-from career_agent_ai.application.api.candidate_approval_api import CandidateApprovalWSGIApp
+from career_agent_ai.application.api.candidate_approval_api import (
+    CandidateApprovalWSGIApp,
+    candidate_approval_openapi_document,
+)
 from career_agent_ai.application.api.candidate_sandbox_ui import candidate_sandbox_html
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
@@ -169,12 +172,17 @@ def test_projection_rejects_phase_action_mismatch_and_duplicate_json_members(tmp
         read_database.close()
 
     database = SQLiteDatabase(str(path))
+    raw_payload = database.connection.execute(
+        "SELECT payload_json FROM autonomous_career_loops WHERE run_id = ?",
+        ("run-mismatch",),
+    ).fetchone()[0]
+    malformed_payload = raw_payload.replace(
+        '"kind":"reconcile_interview_response"',
+        '"kind":"approve_interview","kind":"reconcile_interview_response"',
+    )
     database.connection.execute(
-        "UPDATE autonomous_career_loops SET phase = ?, payload_json = replace("
-        "payload_json, '\\"kind\\":\\"reconcile_interview_response\\"', "
-        "'\\"kind\\":\\"approve_interview\\",\\"kind\\":\\"reconcile_interview_response\\"') "
-        "WHERE run_id = ?",
-        (CareerLoopPhase.INTERVIEW_RECONCILIATION.value, "run-mismatch"),
+        "UPDATE autonomous_career_loops SET phase = ?, payload_json = ? WHERE run_id = ?",
+        (CareerLoopPhase.INTERVIEW_RECONCILIATION.value, malformed_payload, "run-mismatch"),
     )
     database.connection.commit()
     database.close()
@@ -254,3 +262,85 @@ def test_candidate_ui_publishes_the_read_only_interview_inbox_contract():
     assert "/v1/candidate/interview-actions?limit=25" in html
     assert "selectRun(item.run_id, item.state_version)" in html
     assert "provider or operation identifiers" in html
+
+
+def test_openapi_publishes_strict_interview_action_inbox_without_private_identifiers():
+    operation = candidate_approval_openapi_document()["paths"][
+        "/v1/candidate/interview-actions"
+    ]["get"]
+    assert operation["operationId"] == "listCandidateInterviewActions"
+    assert operation["security"] == [{"bearerAuth": []}]
+    assert operation["responses"]["200"]["headers"]["Cache-Control"]["schema"] == {
+        "const": "no-store"
+    }
+    item = operation["responses"]["200"]["content"]["application/json"]["schema"][
+        "properties"
+    ]["items"]["items"]
+    assert item["additionalProperties"] is False
+    assert "operation_id" not in item["properties"]
+    assert "provider_event_id" not in item["properties"]
+
+
+def test_candidate_browser_loads_and_selects_an_owner_scoped_interview_action():
+    pytest.importorskip("playwright.sync_api")
+    from threading import Thread
+    from wsgiref.simple_server import make_server
+
+    from playwright.sync_api import sync_playwright
+
+    item = {
+        "run_id": "run-browser",
+        "state_version": 7,
+        "phase": "interview_approval",
+        "action_kind": "approve_interview",
+        "title": "Approve interview/trial-day calendar response",
+        "event_id": "event-browser",
+        "employer": "Sandbox GmbH",
+        "event_type": "interview",
+        "location": "Sandbox video room",
+        "local_date": "2026-12-08",
+        "local_start_time": "10:00:00",
+        "timezone": "Europe/Berlin",
+        "status": "proposed",
+    }
+
+    def wsgi(environ, start_response):
+        path = environ.get("PATH_INFO")
+        if path == "/sandbox/candidate":
+            body = candidate_sandbox_html()
+            start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+            return [body]
+        if path == "/v1/candidate/interview-actions":
+            assert environ.get("HTTP_AUTHORIZATION") == "Bearer owner-token"
+            body = json.dumps({
+                "schema_version": 1, "items": [item], "next_after": None,
+            }).encode()
+            start_response("200 OK", [
+                ("Content-Type", "application/json"),
+                ("Cache-Control", "no-store"),
+            ])
+            return [body]
+        start_response("404 Not Found", [("Content-Type", "application/json")])
+        return [b'{"error":"not_found"}']
+
+    server = make_server("127.0.0.1", 0, wsgi)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.fill("#token", "owner-token")
+            page.click("#load-interview-actions")
+            page.wait_for_selector("#interview-actions li button")
+            assert "Sandbox GmbH" in page.locator("#interview-actions").text_content()
+            assert "operation_id" not in page.locator("#interview-actions").text_content()
+            page.locator("#interview-actions li button").click()
+            assert page.locator("#run-id").input_value() == "run-browser"
+            assert "Load the current approval prompt" in page.locator("#action-title").text_content()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
