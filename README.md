@@ -1057,7 +1057,8 @@ agreement and a closed details shape; provider event IDs and durable operation I
 never returned. Listing is not authorization: approval and reconciliation still use
 their separate authenticated endpoints and current state-version checks. The two
 interview phases are queried as separate equality ranges on the composite
-owner/phase/run index, each capped at `limit + 1`, then merged in memory; this avoids
-an unbounded sort over a multi-phase result set. The browser renders the inbox with
+owner/phase/run index, each capped at `limit + 1`, then merged by one
+snapshot-consistent bounded CTE query; this avoids an unbounded sort over a
+multi-phase result set. The browser renders the inbox with
 text nodes, selects the run/version, loads a fresh prompt for approvals, and refreshes
 status before reconciliation.
