@@ -1241,6 +1241,9 @@ def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tm
             page.locator("#token").fill("secret")
             page.locator("#list-events").click()
             page.get_by_role("button", name="View event 1: interview-1").click()
+            page.wait_for_function(
+                """() => document.querySelector("#event-detail")?.textContent.includes('"state_version": 1')"""
+            )
             assert '"state_version": 1' in page.locator("#event-detail").text_content()
 
             mutation = sqlite3.connect(path)
@@ -1261,6 +1264,9 @@ def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tm
 
             page.locator("#list-events").click()
             page.get_by_role("button", name="View event 1: interview-1").click()
+            page.wait_for_function(
+                """() => document.querySelector("#event-detail")?.textContent.includes('"state_version": 2')"""
+            )
             assert '"state_version": 2' in page.locator("#event-detail").text_content()
             assert page.locator("#calendar-decision-confirm").is_enabled()
             browser.close()
