@@ -1070,3 +1070,12 @@ Regression coverage includes authenticated WSGI discovery/reconciliation, owner
 isolation, strict request bodies, timeout-after-effect recovery across browser reload,
 verified no-effect retry, offset/time-zone validation, and one-attempt/one-effect
 assertions. All tests use temporary SQLite and the no-network sandbox calendar provider.
+
+
+Candidate calendar recovery is also exercised while a separate OS process is inside
+the sandbox provider's live SQLite write transaction. The owner-scoped dashboard
+projection returns the committed `in_progress` action without waiting for or invoking
+the provider. After the provider commits an ambiguous effect, corrupted event identity
+is rejected by both positive and negative candidate reconciliation claims with a
+sanitized conflict; the event version, active action, operation state, attempt count,
+effect count and replay count remain unchanged.
