@@ -236,7 +236,9 @@ def test_candidate_http_inbox_authenticates_owner_and_rejects_unbounded_query():
     ):
         (bad_status, _), _ = _request(app, query=query)
         assert bad_status == "400 Bad Request"
-    assert inbox.calls == [{"user_id": "candidate-1", "limit": 2, "after": "run-1"}]
+    assert inbox.calls == [{
+        "user_id": "candidate-1", "limit": 2, "after": "run-1", "revision": "0"
+    }]
     assert _request(app, token=None)[0][0] == "401 Unauthorized"
     assert _request(app, method="POST")[0][0] == "405 Method Not Allowed"
 
