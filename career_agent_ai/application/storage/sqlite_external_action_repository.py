@@ -162,7 +162,8 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         cursor = self._database.connection.execute(
             """
             UPDATE external_action_operations
-            SET status = ?, execution_owner = ?, execution_lease_expires_at = ?,
+            SET status = ?, result_json = NULL, error = NULL,
+                execution_owner = ?, execution_lease_expires_at = ?,
                 execution_fence = execution_fence + 1, updated_at = ?
             WHERE operation_id = ? AND status = ?
             """,
