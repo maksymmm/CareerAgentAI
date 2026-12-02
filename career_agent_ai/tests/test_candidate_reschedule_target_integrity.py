@@ -86,6 +86,14 @@ def _timeout_after_effect(_operation_id: str, attempt: int) -> SandboxCalendarOu
     return SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
 
 
+def _interrupted_before_effect(
+    _operation_id: str, attempt: int
+) -> SandboxCalendarOutcome:
+    if attempt != 1:
+        raise AssertionError("one candidate reschedule must make one provider attempt")
+    return SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT
+
+
 def _unexpected_provider_call(_operation_id: str, _attempt: int) -> SandboxCalendarOutcome:
     raise AssertionError("reconciliation must verify evidence without provider execution")
 
@@ -126,9 +134,9 @@ def _runtime(path, plan):
     )
 
 
-def _start_ambiguous_reschedule(path) -> str:
+def _start_ambiguous_reschedule(path, plan=_timeout_after_effect) -> str:
     _seed(path)
-    runtime = _runtime(path, _timeout_after_effect)
+    runtime = _runtime(path, plan)
     try:
         status, _headers, body = _request(
             runtime, path=DECISION_PATH, payload=_decision()
@@ -183,6 +191,45 @@ def _corrupt_provider_event(path, operation_id: str, corruption: str) -> None:
             (encoded, operation_id),
         )
         connection.commit()
+    finally:
+        connection.close()
+
+
+def _assert_absent_state_unchanged(path, operation_id: str) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        event = connection.execute(
+            "SELECT status, version, start_at, end_at, timezone_name, "
+            "active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+            (EVENT_ID,),
+        ).fetchone()
+        assert event == (
+            "proposed",
+            1,
+            "2026-12-08T09:00:00+00:00",
+            "2026-12-08T10:00:00+00:00",
+            "Europe/Berlin",
+            operation_id,
+        )
+        operation = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        assert operation == (ExternalActionStatus.RECONCILIATION_REQUIRED.value,)
+        attempts = connection.execute(
+            "SELECT attempt_no, outcome FROM sandbox_calendar_attempts "
+            "WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchall()
+        assert attempts == [
+            (1, SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT.value)
+        ]
+        effects = connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(replays), 0) "
+            "FROM sandbox_calendar_effects WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        assert effects == (0, 0)
     finally:
         connection.close()
 
@@ -316,7 +363,7 @@ def test_durable_reschedule_intent_rejects_equivalent_non_utc_offset_after_resta
 ):
     """A same-instant alternate offset is not a canonical persisted target."""
     path = tmp_path / "corrupted-reschedule-intent.sqlite"
-    operation_id = _start_ambiguous_reschedule(path)
+    operation_id = _start_ambiguous_reschedule(path, _interrupted_before_effect)
     connection = sqlite3.connect(path)
     try:
         row = connection.execute(
@@ -361,4 +408,4 @@ def test_durable_reschedule_intent_rejects_equivalent_non_utc_offset_after_resta
     finally:
         database.close()
 
-    _assert_durable_state_unchanged(path, operation_id)
+    _assert_absent_state_unchanged(path, operation_id)
