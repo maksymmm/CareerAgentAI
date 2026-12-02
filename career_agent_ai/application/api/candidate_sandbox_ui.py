@@ -864,7 +864,9 @@ _HTML = r"""<!doctype html>
               !validText(item.timezone, 200)) return false;
           if (item.action_kind === 'approve_interview') {
             return ['interview', 'trial_day', 'phone_call', 'video_call', 'other'].includes(item.event_type) &&
-              validText(item.location, 1000) && ['proposed', 'reschedule_requested'].includes(item.status);
+              typeof item.location === 'string' && item.location.length <= 1000 &&
+              item.location.trim() === item.location &&
+              ['proposed', 'reschedule_requested'].includes(item.status);
           }
           return item.event_type === null && item.location === null && item.status === null;
         };
