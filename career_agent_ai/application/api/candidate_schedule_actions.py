@@ -8,6 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qsl
+from zoneinfo import ZoneInfo
 
 from career_agent_ai.application.external_actions import (
     ExternalActionService,
@@ -313,6 +314,18 @@ class CandidateScheduleActionWSGIApp:
         return value
 
     @staticmethod
+    def _validate_timezone_offset(value: datetime, timezone_name: str, field: str) -> None:
+        """Require the submitted wall time and numeric offset to agree with its IANA zone."""
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(f"{field} must include an explicit UTC offset.")
+        local = value.astimezone(ZoneInfo(timezone_name))
+        if (
+            local.replace(tzinfo=None) != value.replace(tzinfo=None)
+            or local.utcoffset() != value.utcoffset()
+        ):
+            raise ValueError(f"{field} offset does not match timezone_name.")
+
+    @staticmethod
     def _validate_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         """Validate one strict decision and normalize any replacement slot."""
         common = {
@@ -363,17 +376,26 @@ class CandidateScheduleActionWSGIApp:
             raw_end is not None and not isinstance(raw_end, str)
         ) or not isinstance(raw_timezone, str) or len(raw_timezone) > 100:
             raise ValueError("reschedule target types are invalid.")
-        start_at = normalize_aware_datetime(datetime.fromisoformat(raw_start), "start_at")
-        end_at = (
-            None
-            if raw_end is None
-            else normalize_aware_datetime(datetime.fromisoformat(raw_end), "end_at")
-        )
-        if end_at is not None and end_at <= start_at:
-            raise ValueError("end_at must be later than start_at.")
         timezone_name = validate_timezone_name(raw_timezone)
         if timezone_name != raw_timezone:
             raise ValueError("timezone_name must be canonical.")
+        raw_start_value = datetime.fromisoformat(raw_start)
+        raw_end_value = None if raw_end is None else datetime.fromisoformat(raw_end)
+        CandidateScheduleActionWSGIApp._validate_timezone_offset(
+            raw_start_value, timezone_name, "start_at"
+        )
+        if raw_end_value is not None:
+            CandidateScheduleActionWSGIApp._validate_timezone_offset(
+                raw_end_value, timezone_name, "end_at"
+            )
+        start_at = normalize_aware_datetime(raw_start_value, "start_at")
+        end_at = (
+            None
+            if raw_end_value is None
+            else normalize_aware_datetime(raw_end_value, "end_at")
+        )
+        if end_at is not None and end_at <= start_at:
+            raise ValueError("end_at must be later than start_at.")
         result.update(
             {
                 "start_at": start_at,
