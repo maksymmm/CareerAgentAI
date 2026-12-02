@@ -1622,3 +1622,13 @@ must remain unchanged after both processes exit. This extends the HTTP corruptio
 boundary from same-process requests to restart plus cross-process contention. Next:
 run exact-head Python 3.12 CI and both coverage gates, then independently review the
 application provider evidence and candidate HTTP recovery stack.
+
+Valid sandbox application evidence across spawned processes: after one durable
+TIMEOUT_AFTER_EFFECT or confirmed NO_EFFECT attempt, two independent processes open
+fresh SQLite sandbox providers against the same database and concurrently verify the
+same operation. Both must return the same authoritative PRESENT or ABSENT_CONFIRMED
+classification, identical attempt history and ledger projection. Verification must not
+add attempts, effects, or replays. The regression uses only synthetic digests, temporary
+file-backed SQLite, and the no-network provider. Next: carry the valid PRESENT/ABSENT
+assertions through candidate HTTP reconciliation and require a fresh human approval
+before any retry after confirmed absence.
