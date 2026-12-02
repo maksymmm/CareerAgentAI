@@ -48,6 +48,9 @@ class CandidateApprovalLoop(Protocol):
     def get_candidate_run_status(self, run_id: str, *, user_id: str) -> dict[str, Any]: ...
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]: ...
+    def list_interview_actions(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]: ...
 
     def list_applications(self, *, user_id: str, limit: int = 25,
                           after: str | None = None,
@@ -146,7 +149,8 @@ class CandidateApprovalWSGIApp:
         is_application = parts == ["v1", "candidate", "application"] or is_history
         is_schedule = parts == ["v1", "candidate", "schedule-event"]
         is_schedule_list = parts == ["v1", "candidate", "schedule-events"]
-        is_list = parts == ["v1", "candidate", "run-statuses"] or is_applications or is_schedule_list
+        is_interview_actions = parts == ["v1", "candidate", "interview-actions"]
+        is_list = parts == ["v1", "candidate", "run-statuses"] or is_applications or is_schedule_list or is_interview_actions
         is_existing_run = (
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
@@ -218,11 +222,15 @@ class CandidateApprovalWSGIApp:
                     if is_schedule_list and re.search(r"%(?![0-9A-Fa-f]{2})", query):
                         raise ValueError("invalid escape")
                     pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
-                                      max_num_fields=3,
+                                      max_num_fields=2 if is_interview_actions else 3,
                                       errors="strict")
                     values = dict(pairs)
-                    allowed = ({"limit", "after", "status"} if (is_applications or is_schedule_list)
-                               else {"limit", "after", "phase"})
+                    if is_interview_actions:
+                        allowed = {"limit", "after"}
+                    elif is_applications or is_schedule_list:
+                        allowed = {"limit", "after", "status"}
+                    else:
+                        allowed = {"limit", "after", "phase"}
                     if len(values) != len(pairs) or set(values) - allowed:
                         raise ValueError("unknown or duplicate query parameter")
                     raw_limit = values.get("limit", "25")
@@ -254,12 +262,14 @@ class CandidateApprovalWSGIApp:
                     return self._respond(start_response, "400 Bad Request", {"error": "invalid_request"})
                 if is_schedule_list:
                     collection = self._loop.list_schedule_events
+                elif is_interview_actions:
+                    collection = self._loop.list_interview_actions
                 else:
                     collection = self._loop.list_applications if is_applications else self._loop.list_run_statuses
                 arguments = {"user_id": user_id, "limit": limit, "after": after}
                 if is_applications or (is_schedule_list and status is not None):
                     arguments["status"] = status
-                elif not is_schedule_list and phase is not None:
+                elif not is_schedule_list and not is_interview_actions and phase is not None:
                     arguments["phase"] = phase
                 return self._respond(start_response, "200 OK", collection(**arguments))
             if is_start:
@@ -1021,6 +1031,45 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                 "required": ["schema_version", "items", "next_after"], "properties": {
                                     "schema_version": {"const": 1},
                                     "items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/paths/~1v1~1candidate~1runs~1{run_id}~1status/get/responses/200/content/application~1json/schema"}},
+                                    "next_after": {"type": ["string", "null"]},
+                                }})},
+                        **common_responses,
+                        "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": content(error_schema)},
+                    },
+                },
+            },
+            "/v1/candidate/interview-actions": {
+                "get": {
+                    "operationId": "listCandidateInterviewActions",
+                    "security": [{"bearerAuth": []}],
+                    "parameters": [
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
+                        {"name": "after", "in": "query", "description": "Exclusive run-ID keyset cursor; never an ownership credential", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                    ],
+                    "responses": {
+                        "200": {"description": "Bounded owner-only interview approval and reconciliation inbox; provider and operation identifiers are omitted",
+                            "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                            "content": content({"type": "object", "additionalProperties": False,
+                                "required": ["schema_version", "items", "next_after"], "properties": {
+                                    "schema_version": {"const": 1},
+                                    "items": {"type": "array", "maxItems": 100, "items": {
+                                        "type": "object", "additionalProperties": False,
+                                        "required": ["run_id", "state_version", "phase", "action_kind", "title", "event_id", "employer", "event_type", "location", "local_date", "local_start_time", "timezone", "status"],
+                                        "properties": {
+                                            "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                            "state_version": {"type": "integer", "minimum": 0, "maximum": (1 << 63) - 1},
+                                            "phase": {"enum": ["interview_approval", "interview_reconciliation"]},
+                                            "action_kind": {"enum": ["approve_interview", "reconcile_interview_response"]},
+                                            "title": {"type": "string", "minLength": 1, "maxLength": 500},
+                                            "event_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                            "employer": {"type": "string", "minLength": 1, "maxLength": 500},
+                                            "event_type": {"type": ["string", "null"], "enum": ["interview", "trial_day", "phone_call", "video_call", "other", None]},
+                                            "location": {"type": ["string", "null"], "maxLength": 1000},
+                                            "local_date": {"type": "string", "minLength": 1, "maxLength": 10},
+                                            "local_start_time": {"type": "string", "minLength": 1, "maxLength": 20},
+                                            "timezone": {"type": "string", "minLength": 1, "maxLength": 200},
+                                            "status": {"type": ["string", "null"], "enum": ["proposed", "reschedule_requested", None]},
+                                        }}}},
                                     "next_after": {"type": ["string", "null"]},
                                 }})},
                         **common_responses,
