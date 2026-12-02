@@ -804,7 +804,10 @@ _HTML = r"""<!doctype html>
       updateCalendarReconciliationControls();
     });
     for (const id of ['calendar-start-at', 'calendar-end-at', 'calendar-timezone-name']) {
-      byId(id).addEventListener('input', updateCalendarDecisionControls);
+      byId(id).addEventListener('input', () => {
+        byId('calendar-decision-confirm').checked = false;
+        updateCalendarDecisionControls();
+      });
     }
     byId('calendar-accept').addEventListener('click', () =>
       guarded(() => submitCalendarDecision('accept', null, byId('calendar-accept')), true));
