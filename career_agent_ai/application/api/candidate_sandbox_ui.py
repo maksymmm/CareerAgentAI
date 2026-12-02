@@ -707,7 +707,7 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid calendar decision outcome.');
         }
       } catch (error) {
-        if (error.status === 409 && error.code === 'approval_conflict') {
+        if (error.status === 409) {
           clearEventDetail();
           byId('event-detail-state').textContent =
             'The event changed or another action won. Reload the event list and review the latest snapshot before deciding again.';
