@@ -13,5 +13,11 @@ def test_ci_runs_independent_coverage_gate_after_pytest():
     assert pytest_start < coverage_start < release_start
     assert "id: pytest" in pytest_step
     assert "--cov-fail-under=90" in pytest_step
-    assert "if: always() && !cancelled() && steps.pytest.outcome != 'skipped'" in coverage_step
-    assert "python -m coverage report --precision=2 --fail-under=90" in coverage_step
+    assert (
+        "if: always() && !cancelled() && steps.pytest.outcome != 'skipped'"
+        in coverage_step
+    )
+    assert (
+        "python -m coverage report --precision=2 --fail-under=90"
+        in coverage_step
+    )

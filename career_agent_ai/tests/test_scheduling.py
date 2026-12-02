@@ -76,6 +76,7 @@ def stack(database: SQLiteDatabase, provider: FakeCalendarAdapter | None = None)
     )
     return SchedulingService(schedules, provider, external), schedules, operations, provider
 
+
 def _competing_calendar_action_worker(
     database_path, action, operation_id, ready, release, results
 ):
@@ -1075,6 +1076,8 @@ def test_succeeded_calendar_reconciliation_replay_enriches_missing_provider_id()
     assert persisted is not None
     assert persisted.provider_event_id == opaque_id
     assert replay.result["event_snapshot"]["provider_event_id"] == opaque_id
+
+
 def test_competing_accept_and_decline_are_serialized_across_processes(tmp_path):
     path = str(tmp_path / "competing-calendar-actions.sqlite")
     seed_database = SQLiteDatabase(path)
@@ -1100,21 +1103,24 @@ def test_competing_accept_and_decline_are_serialized_across_processes(tmp_path):
         for action, operation_id in actions
     ]
 
+    started = []
     try:
         for process in processes:
             process.start()
-        reached = {ready.get(timeout=30) for _ in processes}
+            started.append(process)
+        reached = {ready.get(timeout=30) for _ in started}
         assert reached == set(actions)
     finally:
         release.set()
+        for process in started:
+            process.join(timeout=30)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
 
+    assert len(started) == len(processes)
+    assert all(process.exitcode == 0 for process in started)
     outcomes = [results.get(timeout=30) for _ in processes]
-    for process in processes:
-        process.join(timeout=30)
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=5)
-        assert process.exitcode == 0
 
     assert all(outcome[2] != "worker_error" for outcome in outcomes), outcomes
     winners = [outcome for outcome in outcomes if outcome[2] == "succeeded"]
@@ -1140,8 +1146,12 @@ def test_competing_accept_and_decline_are_serialized_across_processes(tmp_path):
     assert persisted_event is not None
     assert persisted_event.status.value == winner[3]
     assert persisted_event.version == 2
-    assert verification_operations.get(winner[1]).status == ExternalActionStatus.SUCCEEDED
-    assert verification_operations.get(loser[1]).status == ExternalActionStatus.FAILED
+    winner_operation = verification_operations.get(winner[1])
+    loser_operation = verification_operations.get(loser[1])
+    assert winner_operation is not None
+    assert loser_operation is not None
+    assert winner_operation.status == ExternalActionStatus.SUCCEEDED
+    assert loser_operation.status == ExternalActionStatus.FAILED
 
     attempt_rows = verification_database.connection.execute(
         "SELECT operation_id, COUNT(*) FROM sandbox_calendar_attempts "
