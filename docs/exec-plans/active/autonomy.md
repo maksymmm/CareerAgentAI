@@ -1590,3 +1590,12 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Concurrent same-key sandbox application submissions: a duplicate that observes a live
+IN_PROGRESS operation may safely return an ambiguous result rather than replay the provider.
+After both requests settle, the candidate service must resolve that state only from matching
+durable provider evidence, then return the same result on replay with one provider attempt and
+one effect. The regression accepts the direct-success and evidence-reconciled interleavings,
+while rejecting worker exceptions, missing effects, duplicate effects, or provider replays.
+Next: exact-head CI and independent review, then extend the same acceptance to OS-process
+contention.
