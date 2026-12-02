@@ -101,7 +101,7 @@ _HTML = r"""<!doctype html>
     <label>Provider submission ID
       <input id="provider-submission-id" autocomplete="off" maxlength="1000" disabled>
     </label>
-    <label class="attestation"><input id="application-reconciliation-verified" type="checkbox" disabled> I independently verified this provider outcome for the displayed run version.</label>
+    <label class="attestation"><input id="application-reconciliation-verified" type="checkbox" disabled> I independently verified this provider submission ID and outcome for the displayed run version.</label>
     <div class="actions">
       <button id="confirm-submitted" type="button" disabled>Confirm provider submission</button>
       <button id="confirm-not-submitted" type="button" disabled>Confirm no provider submission</button>
@@ -124,7 +124,7 @@ _HTML = r"""<!doctype html>
     <label>Provider event ID
       <input id="provider-event-id" autocomplete="off" maxlength="1000" disabled>
     </label>
-    <label class="attestation"><input id="interview-reconciliation-verified" type="checkbox" disabled> I independently verified this calendar outcome for the displayed run version.</label>
+    <label class="attestation"><input id="interview-reconciliation-verified" type="checkbox" disabled> I independently verified this provider event ID and calendar outcome for the displayed run version.</label>
     <div class="actions">
       <button id="confirm-calendar-completed" type="button" disabled>Confirm calendar action</button>
       <button id="confirm-calendar-not-completed" type="button" disabled>Confirm no calendar action</button>
@@ -897,9 +897,17 @@ _HTML = r"""<!doctype html>
       byId(id).addEventListener('change', event => { const enabled = available() && event.currentTarget.checked;
         for (const button of buttons) byId(button).disabled = !enabled; });
     }
+    function bindEvidenceIdentifier(id, attestationId, buttons) {
+      byId(id).addEventListener('input', () => {
+        byId(attestationId).checked = false;
+        for (const button of buttons) byId(button).disabled = true;
+      });
+    }
     bindReconciliationAttestation('application-reconciliation-verified', () => reconciliationAvailable, ['confirm-submitted', 'confirm-not-submitted']);
     bindReconciliationAttestation('message-reconciliation-verified', () => messageReconciliationAvailable, ['confirm-delivered', 'confirm-not-delivered']);
     bindReconciliationAttestation('interview-reconciliation-verified', () => interviewReconciliationAvailable, ['confirm-calendar-completed', 'confirm-calendar-not-completed']);
+    bindEvidenceIdentifier('provider-submission-id', 'application-reconciliation-verified', ['confirm-submitted', 'confirm-not-submitted']);
+    bindEvidenceIdentifier('provider-event-id', 'interview-reconciliation-verified', ['confirm-calendar-completed', 'confirm-calendar-not-completed']);
     function invalidateReconciliationForVersion(version) {
       if (reconciliationAvailable && reconciliationVersion !== version) {
         invalidateApplicationReconciliation(
