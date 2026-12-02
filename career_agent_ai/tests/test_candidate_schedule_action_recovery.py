@@ -1088,8 +1088,21 @@ def test_candidate_dashboard_submits_and_recovers_calendar_accept_after_browser_
             page.get_by_text("Pending calendar action found", exact=False).wait_for()
             assert page.locator("#calendar-accept").is_disabled()
             page.locator("#calendar-reconciliation-confirm").check()
-            page.locator("#calendar-reconcile-completed").click()
-            page.get_by_text("Provider completion was verified", exact=False).wait_for()
+            with page.expect_response(
+                lambda response: response.url.endswith("/v1/candidate/schedule-action/reconcile")
+            ) as reconciliation_response:
+                page.locator("#calendar-reconcile-completed").click()
+            response = reconciliation_response.value
+            assert response.status == 200, response.text()
+            try:
+                page.get_by_text("Provider completion was verified", exact=False).wait_for(timeout=5000)
+            except Exception as exc:
+                raise AssertionError(
+                    "reconciliation response succeeded but dashboard did not refresh: "
+                    f"panel={page.locator('#calendar-reconciliation-state').text_content()!r}; "
+                    f"detail={page.locator('#event-detail').text_content()!r}; "
+                    f"result={page.locator('#result').text_content()!r}"
+                ) from exc
             page.get_by_text('"status": "accepted"', exact=False).wait_for()
             assert '"state_version": 2' in page.locator("#event-detail").text_content()
             browser.close()
