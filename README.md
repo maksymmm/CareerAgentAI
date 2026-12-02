@@ -1055,6 +1055,9 @@ decoding payloads, and returns the durable run state version so the candidate ca
 the current version-bound approval prompt. The inbox validates phase/action-kind
 agreement and a closed details shape; provider event IDs and durable operation IDs are
 never returned. Listing is not authorization: approval and reconciliation still use
-their separate authenticated endpoints and current state-version checks. The browser
-renders the inbox with text nodes, selects the run/version, and requires the candidate
-to load the current prompt before deciding.
+their separate authenticated endpoints and current state-version checks. The two
+interview phases are queried as separate equality ranges on the composite
+owner/phase/run index, each capped at `limit + 1`, then merged in memory; this avoids
+an unbounded sort over a multi-phase result set. The browser renders the inbox with
+text nodes, selects the run/version, loads a fresh prompt for approvals, and refreshes
+status before reconciliation.
