@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -156,8 +155,11 @@ def test_expired_execution_is_reconciled_without_provider_replay(tmp_path):
     database = SQLiteDatabase(str(tmp_path / "expired-lease.sqlite"))
     repository = SQLiteExternalActionOperationRepository(database)
     repository.create(ExternalActionOperation("operation-expired", "application", {}))
-    old_expiry = datetime.now(timezone.utc) + timedelta(minutes=1)
-    old = repository.claim_execution("operation-expired", "worker-old", old_expiry)
+    old = repository.claim_execution(
+        "operation-expired",
+        "worker-old",
+        datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
     database.connection.execute(
         "UPDATE external_action_operations SET execution_lease_expires_at = ? "
         "WHERE operation_id = ?",
@@ -321,6 +323,77 @@ def test_execution_lease_configuration_rejects_unbounded_values():
                 CountingAdapter(),
                 execution_lease_seconds=invalid,
             )
+    with pytest.raises(ValueError, match="execution_max_duration_seconds"):
+        ExternalActionService(
+            repository,
+            CountingAdapter(),
+            execution_lease_seconds=5,
+            execution_max_duration_seconds=4,
+        )
+
+
+def test_stuck_provider_lease_stops_renewing_at_maximum_execution_duration(tmp_path):
+    path = str(tmp_path / "max-duration.sqlite")
+    adapter = BlockingAdapter()
+    first_result: list[ExternalActionOperation] = []
+    first_errors: list[BaseException] = []
+
+    def first_worker() -> None:
+        database = SQLiteDatabase(path)
+        try:
+            repository = SQLiteExternalActionOperationRepository(database)
+            service = ExternalActionService(
+                repository,
+                adapter,
+                execution_lease_seconds=1.0,
+                execution_max_duration_seconds=1.0,
+            )
+            service.prepare("calendar:stuck:1", "calendar_accept", {"event": "stuck"})
+            first_result.append(
+                service.execute("calendar:stuck:1", human_approved=True)
+            )
+        except BaseException as exc:
+            first_errors.append(exc)
+        finally:
+            database.close()
+
+    first_thread = threading.Thread(target=first_worker)
+    first_thread.start()
+    assert adapter.entered.wait(timeout=5)
+
+    probe_database = SQLiteDatabase(path)
+    probe_repository = SQLiteExternalActionOperationRepository(probe_database)
+    initial = probe_repository.get("calendar:stuck:1")
+    assert initial is not None
+    assert initial.execution_lease_expires_at is not None
+    deadline = time.monotonic() + 2.5
+    current = initial
+    while time.monotonic() < deadline:
+        current = probe_repository.get("calendar:stuck:1")
+        assert current is not None
+        if current.execution_lease_expires_at > initial.execution_lease_expires_at:
+            break
+        time.sleep(0.03)
+    assert current.execution_lease_expires_at > initial.execution_lease_expires_at
+
+    # The worker is still blocked in the adapter, but its bounded heartbeat has
+    # stopped and the last durable lease has expired.
+    time.sleep(2.1)
+    recovery = ExternalActionService(
+        SQLiteExternalActionOperationRepository(SQLiteDatabase(path)),
+        ForbiddenAdapter(),
+    )
+    recovered = recovery.execute("calendar:stuck:1", human_approved=True)
+    assert recovered.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+    adapter.release.set()
+    first_thread.join(timeout=5)
+    assert not first_thread.is_alive()
+    assert first_errors == []
+    assert len(first_result) == 1
+    assert first_result[0].status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert adapter.calls == ["calendar:stuck:1"]
+    probe_database.close()
 
 
 def test_in_memory_repository_does_not_claim_cross_thread_heartbeat_support():
