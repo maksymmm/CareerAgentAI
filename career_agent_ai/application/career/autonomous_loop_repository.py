@@ -11,6 +11,10 @@ class CareerLoopConflictError(RuntimeError):
     """Raised when a stale autonomous-loop snapshot tries to overwrite newer state."""
 
 
+class CandidateInterviewActionCursorStaleError(RuntimeError):
+    """Raised when an inbox continuation crosses a candidate-visible state change."""
+
+
 class CareerLoopRepository(Protocol):
     """Store and restore active or terminal end-to-end career-loop snapshots."""
 

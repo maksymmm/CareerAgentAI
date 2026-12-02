@@ -190,7 +190,8 @@ class RuntimeCandidateApp:
             database.close()
 
     def list_interview_actions(
-        self, *, user_id: str, limit: int = 25, after: str | None = None
+        self, *, user_id: str, limit: int = 25, after: str | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]:
         """List authenticated candidate interview actions from read-only storage."""
         if self._closed:
@@ -198,7 +199,7 @@ class RuntimeCandidateApp:
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
             return SQLiteCandidateRunStatusProjection(database).list_interview_actions(
-                user_id=user_id, limit=limit, after=after)
+                user_id=user_id, limit=limit, after=after, revision=revision)
         finally:
             database.close()
 
@@ -304,13 +305,14 @@ class _RequestCandidateLoop:
             database.close()
 
     def list_interview_actions(
-        self, *, user_id: str, limit: int = 25, after: str | None = None
+        self, *, user_id: str, limit: int = 25, after: str | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]:
         """Read authenticated interview actions without opening writable storage."""
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
             return SQLiteCandidateRunStatusProjection(database).list_interview_actions(
-                user_id=user_id, limit=limit, after=after)
+                user_id=user_id, limit=limit, after=after, revision=revision)
         finally:
             database.close()
 

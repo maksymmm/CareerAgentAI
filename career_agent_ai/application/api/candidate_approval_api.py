@@ -11,6 +11,9 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from career_agent_ai.application.career.approval_contract import MAX_SQLITE_STATE_VERSION
+from career_agent_ai.application.career.autonomous_loop_repository import (
+    CandidateInterviewActionCursorStaleError,
+)
 from career_agent_ai.application.career import (
     CandidateApprovalConflictError,
     CandidateApprovalSubmission,
@@ -49,7 +52,8 @@ class CandidateApprovalLoop(Protocol):
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]: ...
     def list_interview_actions(
-        self, *, user_id: str, limit: int = 25, after: str | None = None
+        self, *, user_id: str, limit: int = 25, after: str | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]: ...
 
     def list_applications(self, *, user_id: str, limit: int = 25,
@@ -222,11 +226,10 @@ class CandidateApprovalWSGIApp:
                     if is_schedule_list and re.search(r"%(?![0-9A-Fa-f]{2})", query):
                         raise ValueError("invalid escape")
                     pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
-                                      max_num_fields=2 if is_interview_actions else 3,
-                                      errors="strict")
+                                      max_num_fields=3, errors="strict")
                     values = dict(pairs)
                     if is_interview_actions:
-                        allowed = {"limit", "after"}
+                        allowed = {"limit", "after", "revision"}
                     elif is_applications or is_schedule_list:
                         allowed = {"limit", "after", "status"}
                     else:
@@ -240,6 +243,7 @@ class CandidateApprovalWSGIApp:
                     if not 1 <= limit <= 100:
                         raise ValueError("invalid limit")
                     after = values.get("after")
+                    revision = values.get("revision") if is_interview_actions else None
                     if after is not None:
                         if is_applications:
                             if not after or len(after) > 200 or after != after.strip():
@@ -250,6 +254,16 @@ class CandidateApprovalWSGIApp:
                                 raise ValueError("invalid cursor")
                         elif validate_loop_identifier(after, "after") != after:
                             raise ValueError("invalid cursor")
+                    if is_interview_actions:
+                        if after is None:
+                            if revision is not None:
+                                raise ValueError("revision requires an after cursor")
+                        elif (
+                            revision is None
+                            or not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", revision)
+                            or int(revision) > MAX_SQLITE_STATE_VERSION
+                        ):
+                            raise ValueError("revision must be a canonical signed-64-bit decimal")
                     status = None
                     if is_applications and "status" in values:
                         status = JobApplicationStatus(values["status"])
@@ -271,6 +285,16 @@ class CandidateApprovalWSGIApp:
                     arguments["status"] = status
                 elif not is_schedule_list and not is_interview_actions and phase is not None:
                     arguments["phase"] = phase
+                if is_interview_actions:
+                    arguments["revision"] = revision
+                    try:
+                        page = collection(**arguments)
+                    except CandidateInterviewActionCursorStaleError:
+                        return self._respond(
+                            start_response, "409 Conflict",
+                            {"error": "interview_action_cursor_stale"},
+                        )
+                    return self._respond(start_response, "200 OK", page)
                 return self._respond(start_response, "200 OK", collection(**arguments))
             if is_start:
                 if method != "POST":
@@ -1045,13 +1069,15 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                     "parameters": [
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
                         {"name": "after", "in": "query", "description": "Exclusive run-ID keyset cursor; never an ownership credential", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                        {"name": "revision", "in": "query", "description": "Canonical owner-scoped revision; required with after", "schema": {"type": "string", "minLength": 1, "maxLength": 19, "pattern": "^(0|[1-9][0-9]{0,18})$"}},
                     ],
                     "responses": {
                         "200": {"description": "Bounded owner-only interview approval and reconciliation inbox; provider and operation identifiers are omitted",
                             "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
                             "content": content({"type": "object", "additionalProperties": False,
-                                "required": ["schema_version", "items", "next_after"], "properties": {
+                                "required": ["schema_version", "revision", "items", "next_after"], "properties": {
                                     "schema_version": {"const": 1},
+                                    "revision": {"type": "string", "minLength": 1, "maxLength": 19, "pattern": "^(0|[1-9][0-9]{0,18})$"},
                                     "items": {"type": "array", "maxItems": 100, "items": {
                                         "type": "object", "additionalProperties": False,
                                         "required": ["run_id", "state_version", "phase", "action_kind", "title", "event_id", "employer", "event_type", "location", "local_date", "local_start_time", "timezone", "status"],
@@ -1073,6 +1099,11 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                     "next_after": {"type": ["string", "null"]},
                                 }})},
                         **common_responses,
+                        "409": {"description": "The candidate interview-action collection changed; reload the first page", "content": content({
+                            "type": "object", "required": ["error"],
+                            "properties": {"error": {"const": "interview_action_cursor_stale"}},
+                            "additionalProperties": False,
+                        })},
                         "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": content(error_schema)},
                     },
                 },
