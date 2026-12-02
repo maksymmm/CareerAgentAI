@@ -11,6 +11,9 @@ from career_agent_ai.application.external_actions import (
     ExternalActionService,
     ExternalActionStatus,
 )
+from career_agent_ai.application.external_actions.external_action_repository import (
+    OperationConflictError,
+)
 from career_agent_ai.application.scheduling import (
     ScheduleStatus,
     SchedulingService,
@@ -233,7 +236,12 @@ class CandidateScheduleActionWSGIApp:
                 "500 Internal Server Error",
                 {"error": "internal_error"},
             )
-        except (SchedulingOperationConflict, SchedulingConflictError, ValueError):
+        except (
+            OperationConflictError,
+            SchedulingOperationConflict,
+            SchedulingConflictError,
+            ValueError,
+        ):
             return self._respond(
                 start_response, "409 Conflict", {"error": "approval_conflict"}
             )

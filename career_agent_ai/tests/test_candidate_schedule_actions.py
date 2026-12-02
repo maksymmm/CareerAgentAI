@@ -19,6 +19,9 @@ from career_agent_ai.application.api.candidate_approval_api import (
 from career_agent_ai.application.external_actions.external_action_operation import (
     ExternalActionOperation,
 )
+from career_agent_ai.application.external_actions.external_action_repository import (
+    OperationConflictError,
+)
 from career_agent_ai.application.storage.sqlite_external_action_repository import (
     SQLiteExternalActionOperationRepository,
 )
@@ -408,6 +411,24 @@ def test_candidate_decision_returns_202_and_never_replays_ambiguous_provider_eff
     assert replay_status == "202 Accepted"
     assert replay == payload
     assert _counts(path) == (1, 1)
+
+
+def test_candidate_decision_maps_durable_operation_cas_conflict_to_sanitized_409(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "operation-conflict.sqlite"
+    _seed(path)
+
+    def conflict(self, *_args, **_kwargs):
+        raise OperationConflictError("operation was concurrently claimed")
+
+    monkeypatch.setattr(
+        SQLiteExternalActionOperationRepository, "transition", conflict
+    )
+    status, _, payload = _request(_app(path), body=_body())
+    assert status == "409 Conflict"
+    assert payload == {"error": "approval_conflict"}
+    assert _counts(path) == (0, 0)
 
 
 def test_candidate_decision_retries_only_a_definite_no_effect_with_the_same_key(tmp_path):
