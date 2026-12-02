@@ -515,7 +515,9 @@ def test_candidate_browser_rejects_non_closed_interview_action_responses(
 
             assert page.locator("#interview-actions li button").count() == 0
             assert page.locator("#next-interview-actions").is_disabled()
-            assert "Interview actions request failed." in page.locator("#result").text_content()
+            result_text = page.locator("#result").text_content()
+            assert "Invalid interview action page." in result_text
+            assert "private-value" not in result_text
             browser.close()
     finally:
         server.shutdown()
