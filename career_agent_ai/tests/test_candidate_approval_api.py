@@ -1678,6 +1678,11 @@ def test_candidate_sandbox_browser_submits_versioned_application_reconciliation(
             page.locator("#result").get_by_text("A valid provider submission ID is required").wait_for()
             assert loop.resolutions == []
             page.locator("#provider-submission-id").fill("non-progress-response-evidence")
+            assert page.locator("#application-reconciliation-verified").is_checked() is False
+            assert page.locator("#confirm-submitted").is_disabled()
+            assert page.locator("#confirm-not-submitted").is_disabled()
+            page.locator("#application-reconciliation-verified").check()
+            page.locator("#confirm-submitted:not([disabled])").wait_for()
             page.route(
                 "**/v1/candidate/runs/*/application-reconciliation",
                 lambda route: route.fulfill(status=200, json={
