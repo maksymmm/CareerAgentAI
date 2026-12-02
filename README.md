@@ -1052,7 +1052,8 @@ same maximum. Rejected observations leave provider and durable workflow state un
 The candidate dashboard now exposes version-bound accept, decline, and reschedule controls
 for an owner-scoped event snapshot. Every decision requires explicit confirmation and
 the exact displayed event version. Reschedule timestamps must include an explicit UTC
-offset that matches the selected IANA time zone.
+offset that matches the selected IANA time zone; the server independently enforces the same
+wall-time/offset agreement with `zoneinfo`.
 
 Ambiguous sandbox outcomes are rediscovered after browser reload through a read-only,
 owner-scoped pending-action projection. The dashboard blocks new decisions while an
