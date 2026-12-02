@@ -156,6 +156,9 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         if lease_expires_at.tzinfo is None:
             raise ValueError("lease_expires_at must be timezone-aware.")
         now = datetime.now(timezone.utc)
+        expiry = lease_expires_at.astimezone(timezone.utc)
+        if expiry <= now:
+            raise ValueError("lease_expires_at must be in the future.")
         cursor = self._database.connection.execute(
             """
             UPDATE external_action_operations
@@ -166,7 +169,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             (
                 ExternalActionStatus.IN_PROGRESS.value,
                 owner.strip(),
-                lease_expires_at.astimezone(timezone.utc).isoformat(),
+                expiry.isoformat(),
                 now.isoformat(),
                 operation_id,
                 ExternalActionStatus.PREPARED.value,
@@ -199,6 +202,9 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         if lease_expires_at.tzinfo is None:
             raise ValueError("lease_expires_at must be timezone-aware.")
         now = datetime.now(timezone.utc)
+        expiry = lease_expires_at.astimezone(timezone.utc)
+        if expiry <= now:
+            raise ValueError("lease_expires_at must be in the future.")
         heartbeat_database = SQLiteDatabase(self._database.path)
         try:
             cursor = heartbeat_database.connection.execute(
@@ -210,7 +216,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                   AND julianday(execution_lease_expires_at) > julianday(?)
                 """,
                 (
-                    lease_expires_at.astimezone(timezone.utc).isoformat(),
+                    expiry.isoformat(),
                     now.isoformat(),
                     operation_id,
                     ExternalActionStatus.IN_PROGRESS.value,
