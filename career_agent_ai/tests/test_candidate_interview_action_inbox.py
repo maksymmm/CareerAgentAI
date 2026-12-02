@@ -177,6 +177,9 @@ def test_projection_rejects_phase_action_mismatch_and_duplicate_json_members(tmp
         ("run-mismatch",),
     ).fetchone()[0]
     malformed_payload = raw_payload.replace(
+        '"phase":"interview_approval"',
+        '"phase":"interview_reconciliation"',
+    ).replace(
         '"kind":"reconcile_interview_response"',
         '"kind":"approve_interview","kind":"reconcile_interview_response"',
     )
