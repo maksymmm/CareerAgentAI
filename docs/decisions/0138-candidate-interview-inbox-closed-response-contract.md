@@ -42,7 +42,8 @@ No new endpoint, database migration, provider call, or workflow mutation is intr
 Projection tests assert the exact item key set. OpenAPI tests assert both closed objects
 and the positive version bound. Chromium regressions inject an external operation ID, a
 provider event ID, an unknown item field, an unknown page field, and a zero state version;
-none may render an action button.
+none may render an action button. The PR test job checks out the immutable head SHA before
+pytest and both coverage gates, then builds the candidate container from that same checkout.
 
 ## Safety
 
