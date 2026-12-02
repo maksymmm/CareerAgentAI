@@ -3154,3 +3154,161 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+def test_candidate_sandbox_browser_rebinds_application_attestation_after_submission_id_edit():
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+    class ReconciliationLoop(Loop):
+        def __init__(self):
+            super().__init__()
+            self.resolutions = []
+
+        def get_candidate_run_status(self, run_id, *, user_id):
+            assert (run_id, user_id) == ("run-1", "candidate-1")
+            return {
+                "schema_version": 1, "run_id": run_id, "state_version": 7,
+                "phase": "application_reconciliation", "waiting_for_human": True,
+                "terminal": False,
+            }
+
+        def resolve_application_reconciliation(
+            self, run_id, *, user_id, submitted, provider_submission_id=None,
+            expected_state_version=None,
+        ):
+            self.resolutions.append((run_id, {
+                "user_id": user_id, "submitted": submitted,
+                "provider_submission_id": provider_submission_id,
+                "expected_state_version": expected_state_version,
+            }))
+            return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    loop = ReconciliationLoop()
+    server = make_server("127.0.0.1", 0, app(loop), handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("valid")
+            page.locator("#run-id").fill("run-1")
+            page.locator("#status").click()
+            page.locator("#reconciliation-state").get_by_text(
+                "Verify the provider outcome outside this sandbox", exact=False
+            ).wait_for()
+
+            evidence_id = page.locator("#provider-submission-id")
+            attestation = page.locator("#application-reconciliation-verified")
+            confirm = page.locator("#confirm-submitted")
+            evidence_id.fill("provider-submission-verified-first")
+            attestation.check()
+            assert not confirm.is_disabled()
+
+            evidence_id.fill("provider-submission-edited-after-attestation")
+            assert not attestation.is_checked()
+            assert confirm.is_disabled()
+            assert page.locator("#confirm-not-submitted").is_disabled()
+            assert loop.resolutions == []
+
+            attestation.check()
+            assert not confirm.is_disabled()
+            confirm.click()
+            page.locator("#result").get_by_text('"phase": "complete"').wait_for()
+            assert confirm.is_disabled()
+            assert page.locator("#provider-submission-id").input_value() == ""
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+    assert loop.resolutions == [("run-1", {
+        "user_id": "candidate-1", "submitted": True,
+        "provider_submission_id": "provider-submission-edited-after-attestation",
+        "expected_state_version": 7,
+    })]
+
+
+def test_candidate_sandbox_browser_rebinds_interview_attestation_after_event_id_edit():
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+    class ReconciliationLoop(Loop):
+        def __init__(self):
+            super().__init__()
+            self.resolutions = []
+
+        def get_candidate_run_status(self, run_id, *, user_id):
+            assert (run_id, user_id) == ("run-1", "candidate-1")
+            return {
+                "schema_version": 1, "run_id": run_id, "state_version": 11,
+                "phase": "interview_reconciliation", "waiting_for_human": True,
+                "terminal": False,
+            }
+
+        def resolve_interview_reconciliation(
+            self, run_id, *, user_id, completed, provider_event_id=None,
+            expected_state_version=None,
+        ):
+            self.resolutions.append((run_id, {
+                "user_id": user_id, "completed": completed,
+                "provider_event_id": provider_event_id,
+                "expected_state_version": expected_state_version,
+            }))
+            return SimpleNamespace(run_id=run_id, phase=SimpleNamespace(value="complete"))
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    loop = ReconciliationLoop()
+    server = make_server("127.0.0.1", 0, app(loop), handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("valid")
+            page.locator("#run-id").fill("run-1")
+            page.locator("#status").click()
+            page.locator("#interview-reconciliation-state").get_by_text(
+                "Verify the calendar provider outcome outside this sandbox", exact=False
+            ).wait_for()
+
+            evidence_id = page.locator("#provider-event-id")
+            attestation = page.locator("#interview-reconciliation-verified")
+            confirm = page.locator("#confirm-calendar-completed")
+            evidence_id.fill("provider-event-verified-first")
+            attestation.check()
+            assert not confirm.is_disabled()
+
+            evidence_id.fill("provider-event-edited-after-attestation")
+            assert not attestation.is_checked()
+            assert confirm.is_disabled()
+            assert page.locator("#confirm-calendar-not-completed").is_disabled()
+            assert loop.resolutions == []
+
+            attestation.check()
+            assert not confirm.is_disabled()
+            confirm.click()
+            page.locator("#result").get_by_text('"phase": "complete"').wait_for()
+            assert confirm.is_disabled()
+            assert page.locator("#provider-event-id").input_value() == ""
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+    assert loop.resolutions == [("run-1", {
+        "user_id": "candidate-1", "completed": True,
+        "provider_event_id": "provider-event-edited-after-attestation",
+        "expected_state_version": 11,
+    })]
+
