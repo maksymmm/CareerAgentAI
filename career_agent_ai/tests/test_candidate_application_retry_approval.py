@@ -156,7 +156,9 @@ def test_confirmed_absence_requires_fresh_candidate_approval_before_retry(tmp_pa
         assert retry_prompt["action_kind"] == "approve_application"
         assert retry_prompt["state_version"] == awaiting_retry_approval["state_version"]
         assert retry_prompt["state_version"] > first_prompt["state_version"]
-        assert retry_prompt["action_fingerprint"] != first_prompt["action_fingerprint"]
+        # The immutable approved intent is unchanged; freshness comes from the
+        # new state version, while the old versioned decision is rejected below.
+        assert retry_prompt["action_fingerprint"] == first_prompt["action_fingerprint"]
 
         # The original approval is fenced out and cannot authorize the retry.
         assert _call(app, approval_path, method="POST", body=first_approval) == (
