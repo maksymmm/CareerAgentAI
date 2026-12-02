@@ -1041,3 +1041,15 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Sandbox application submission evidence integrity
+
+The SQLite sandbox submission provider validates its complete durable evidence before
+reconciliation, observation, ledger enumeration, or idempotent replay. Intent and effect
+fingerprints must agree with the stored application identity and both content digests.
+Attempt numbers must be contiguous, and exactly one final effect-producing attempt is
+required for a PRESENT result. Confirmed absence permits only retained no-effect attempts;
+orphan, malformed, or contradictory records fail closed. A rejected replay does not
+increment the replay counter. The SHA-256 fingerprint is an integrity checksum, not a
+keyed MAC, and the provider remains a no-network sandbox rather than a production adapter.
