@@ -337,6 +337,10 @@ def test_candidate_decision_hides_foreign_events_without_provider_initialization
         {**_body("reschedule"), "start_at": "2026-12-10T10:00:00"},
         {**_body("reschedule"), "start_at": "2026-12-10T10:00:00+01:00",
          "end_at": None, "timezone_name": "Not/A_Zone"},
+        {**_body("reschedule"), "start_at": "2026-12-10T10:00:00+02:00",
+         "end_at": None, "timezone_name": "Europe/Berlin"},
+        {**_body("reschedule"), "start_at": "2026-12-10T10:00:00+01:00",
+         "end_at": "2026-12-10T11:00:00+02:00", "timezone_name": "Europe/Berlin"},
         {**_body("accept"), "start_at": "2026-12-10T10:00:00+01:00"},
     ],
 )
