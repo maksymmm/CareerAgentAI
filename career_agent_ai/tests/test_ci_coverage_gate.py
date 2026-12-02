@@ -21,3 +21,13 @@ def test_ci_runs_independent_coverage_gate_after_pytest():
         "python -m coverage report --precision=2 --fail-under=90"
         in coverage_step
     )
+
+
+def test_ci_checks_out_the_exact_pull_request_head():
+    """Coverage evidence must be tied to the immutable reviewed source SHA."""
+    workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    checkout_start = workflow.index("      - name: Check out exact source commit")
+    python_start = workflow.index("      - name: Set up Python")
+    checkout_step = workflow[checkout_start:python_start]
+
+    assert "github.event.pull_request.head.sha || github.sha" in checkout_step
