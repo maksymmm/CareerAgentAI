@@ -67,3 +67,8 @@ end timestamps, and non-positive intervals fail closed.
 The browser independently rejects impossible calendar dates, malformed wall
 times, and unknown IANA zones before rendering an inbox item. Discovery remains
 read-only and never authorizes or executes an action.
+
+
+The candidate runtime image installs the IANA timezone database and performs a
+build-time `ZoneInfo("Europe/Berlin")` check, so the persisted-time validation
+does not depend on an undeclared host image package.

@@ -462,6 +462,15 @@ def _assert_projection_rejects_interview_details(
         pytest.param({"local_date": "2026-02-30"}, id="invalid-calendar-date"),
         pytest.param({"local_start_time": "25:00:00"}, id="invalid-wall-time"),
         pytest.param({"timezone": "Mars/Olympus"}, id="unknown-iana-zone"),
+        pytest.param(
+            {
+                "local_date": "0001-01-01",
+                "local_start_time": "00:00:00",
+                "timezone": "Europe/Berlin",
+                "utc_offset": "+00:53:28",
+            },
+            id="utc-conversion-outside-datetime-range",
+        ),
         pytest.param({"utc_offset": "+02:00"}, id="offset-does-not-match-zone"),
         pytest.param(
             {

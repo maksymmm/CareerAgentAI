@@ -1633,3 +1633,9 @@ offset selects a real fold; reconciliation summaries without an offset reject
 ambiguous wall times. The browser independently validates date, time and
 zone before rendering. CI now checks out the exact pull-request head SHA before
 pytest and both coverage gates; a workflow-contract regression protects this.
+
+
+The candidate container now installs Debian `tzdata` and verifies
+`ZoneInfo("Europe/Berlin")` during image build. Persisted-time validation
+therefore has an explicit runtime IANA database dependency; out-of-range UTC
+conversion errors are normalized into fail-closed invalid-state handling.

@@ -829,19 +829,22 @@ class SQLiteCandidateRunStatusProjection:
         # ambiguous fall-back wall time. Without an offset, reconciliation
         # summaries must be unambiguous; a spring-forward gap never round-trips.
         valid_instants = []
-        for fold in (0, 1):
-            candidate = wall_time.replace(tzinfo=zone, fold=fold)
-            instant = candidate.astimezone(timezone.utc)
-            round_trip = instant.astimezone(zone).replace(tzinfo=None)
-            if (
-                round_trip == wall_time
-                and (
-                    expected_offset is None
-                    or candidate.utcoffset() == expected_offset
-                )
-                and instant not in valid_instants
-            ):
-                valid_instants.append(instant)
+        try:
+            for fold in (0, 1):
+                candidate = wall_time.replace(tzinfo=zone, fold=fold)
+                instant = candidate.astimezone(timezone.utc)
+                round_trip = instant.astimezone(zone).replace(tzinfo=None)
+                if (
+                    round_trip == wall_time
+                    and (
+                        expected_offset is None
+                        or candidate.utcoffset() == expected_offset
+                    )
+                    and instant not in valid_instants
+                ):
+                    valid_instants.append(instant)
+        except OverflowError as exc:
+            raise ValueError("Interview wall time is outside the supported range.") from exc
         if not valid_instants:
             raise ValueError("Interview wall time does not match its IANA timezone and offset.")
         if expected_offset is None and len(valid_instants) > 1:

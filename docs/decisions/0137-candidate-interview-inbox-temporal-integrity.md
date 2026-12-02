@@ -19,10 +19,14 @@ commit. Coverage evidence must identify the exact PR head.
 ## Decision
 
 - Validate ISO calendar dates and canonical seconds-precision local wall times.
-- Resolve every persisted timezone through Python `zoneinfo.ZoneInfo`.
+- Resolve every persisted timezone through Python `zoneinfo.ZoneInfo`; the
+  candidate Docker image installs `tzdata` and verifies a representative IANA
+  zone during image build.
 - Round-trip both DST folds through UTC: reject nonexistent spring-forward
-  wall times, but accept ambiguous fall-back times when an explicit stored
-  offset selects either real occurrence.
+  wall times, accept ambiguous approval times when an explicit stored offset
+  selects either real occurrence, and reject ambiguous reconciliation times
+  because those summaries do not carry an offset.
+- Convert out-of-range datetime failures into sanitized invalid-state errors.
 - For approval rows, require start/end offsets to match the IANA zone and
   require all optional end fields together; when present, the end instant must
   be strictly later than the start.

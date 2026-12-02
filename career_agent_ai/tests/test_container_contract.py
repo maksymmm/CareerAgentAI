@@ -364,3 +364,10 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     assert workflow.index("Smoke candidate service container") < workflow.index(
         "Upload immutable release evidence"
     )
+
+
+
+def test_candidate_container_installs_and_verifies_iana_timezone_data():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "apt-get install -y --no-install-recommends tzdata" in dockerfile
+    assert "ZoneInfo('Europe/Berlin')" in dockerfile
