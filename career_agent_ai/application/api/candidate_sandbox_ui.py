@@ -342,7 +342,7 @@ _HTML = r"""<!doctype html>
     let eventVersionFloor = null;
     function calendarInstantMicros(value, zoneName) {
       if (typeof value !== 'string' || !timezoneName(zoneName)) return null;
-      const match = /^(\\d{4}-\\d{2}-\\d{2})T(\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{6})?)([+-](?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?)$/.exec(value);
+      const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}(?:\.\d{6})?)([+-](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)$/.exec(value);
       if (!match || !calendarDate(match[1]) || !localTime(match[2]) || !utcOffset(match[3])) return null;
       const micros = localEpoch(match[1], match[2], match[3]);
       return timezoneMatches(zoneName, micros, match[1], match[2]) ? micros : null;
