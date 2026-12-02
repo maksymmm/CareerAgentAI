@@ -1639,3 +1639,9 @@ The candidate container now installs Debian `tzdata` and verifies
 `ZoneInfo("Europe/Berlin")` during image build. Persisted-time validation
 therefore has an explicit runtime IANA database dependency; out-of-range UTC
 conversion errors are normalized into fail-closed invalid-state handling.
+
+
+Documentation follow-up: README now describes the owner-scoped interview-action inbox
+as discovery-only and records the candidate image's IANA timezone database dependency.
+Its CI section states that pull-request pytest and both coverage gates check out the
+immutable PR head SHA rather than GitHub's synthetic merge ref.
