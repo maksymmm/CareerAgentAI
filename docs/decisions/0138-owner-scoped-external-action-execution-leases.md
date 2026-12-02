@@ -32,4 +32,4 @@ Heartbeat renewal uses a separate connection to the same file-backed SQLite data
 
 ## Verification
 
-The regression suite covers concurrent service instances, live lease renewal, duplicate observation without a second provider call, expiry recovery without replay, legacy unleased rows, monotonic fencing, stale-owner completion rejection and additive upgrade of an existing SQLite schema. Full Python 3.12 CI must pass both the pytest-cov and independent two-decimal coverage gates on the exact PR head.
+The regression suite covers thread and spawned-process service instances, live lease renewal, duplicate observation without a second provider call, bounded heartbeat expiry, recovery without replay, legacy unleased rows, malformed lease metadata, monotonic fencing, stale-owner completion rejection and additive upgrade of an existing SQLite schema. Full Python 3.12 CI must pass both the pytest-cov and independent two-decimal coverage gates on the exact PR head.
