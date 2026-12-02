@@ -385,11 +385,41 @@ def _run_parallel(path, work):
 def test_concurrent_submissions_through_the_service_yield_one_provider_effect(path):
     Stack(path).close()
     outcomes = _run_parallel(path, lambda s: s.service.submit(OP, **_submit_kwargs()))
-    assert any(isinstance(o, dict) for o in outcomes)
-    verifier = Stack(path)
-    assert len(verifier.provider.ledger_entries()) == 1
-    assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
-    verifier.close()
+
+    # A duplicate that observes IN_PROGRESS is deliberately fail-closed and may
+    # return None while the winning provider call is still completing. Recover
+    # that safe ambiguous state from the durable sandbox evidence after both
+    # concurrent requests have settled; never require a second provider attempt.
+    assert len(outcomes) == 2
+    assert all(outcome is None or isinstance(outcome, dict) for outcome in outcomes), outcomes
+
+    verifier = Stack(path, evidence=True)
+    try:
+        assert len(verifier.provider.ledger_entries()) == 1
+        assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+        operation = verifier.service.get_operation(OP)
+        assert operation is not None
+        assert operation.status in {
+            ExternalActionStatus.SUCCEEDED,
+            REQUIRED,
+        }
+        if operation.status == REQUIRED:
+            evidence = verifier.provider.observe(OP)
+            assert evidence is not None
+            verifier.service.resolve_reconciliation(
+                OP,
+                submitted=True,
+                provider_submission_id=evidence.provider_submission_id,
+            )
+
+        assert verifier.status() == ExternalActionStatus.SUCCEEDED
+        replay = verifier.service.submit(OP, **_submit_kwargs())
+        assert replay["provider_submission_id"] == PID
+        assert len(verifier.provider.ledger_entries()) == 1
+        assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+        assert verifier.provider.ledger_entries()[0].replays == 0
+    finally:
+        verifier.close()
 
 
 def test_concurrent_reconciliations_resolve_once_with_one_provider_effect(path):
