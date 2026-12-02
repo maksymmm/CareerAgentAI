@@ -287,6 +287,7 @@ def test_openapi_publishes_strict_interview_action_inbox_without_private_identif
     assert response_schema["additionalProperties"] is False
     item = response_schema["properties"]["items"]["items"]
     assert item["additionalProperties"] is False
+    assert item["properties"]["state_version"]["minimum"] == 1
     assert "operation_id" not in item["properties"]
     assert "provider_event_id" not in item["properties"]
 
