@@ -1070,3 +1070,8 @@ before any action button is rendered. Inbox state versions must be positive dura
 versions; the OpenAPI response schema publishes the same lower bound. This remains
 discovery only: selection still requires a fresh authenticated status/prompt read and
 version-bound action endpoint.
+
+The pull-request CI job checks out `github.event.pull_request.head.sha` before
+pytest and both coverage gates, then builds the candidate service container from that
+same checkout. This keeps the test/coverage evidence and container build tied to the
+reviewed source commit rather than GitHub's synthetic merge ref.
