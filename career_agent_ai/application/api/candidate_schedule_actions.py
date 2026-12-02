@@ -761,7 +761,7 @@ def candidate_schedule_action_openapi_paths() -> dict[str, Any]:
             "outcome": {"type": "string", "enum": ["completed", "reconciliation_required"]},
         },
     }
-    return {
+    paths = {
         CandidateScheduleActionWSGIApp.PATH: {
             "post": {
                 "operationId": "submitCandidateCalendarDecision",
@@ -799,3 +799,103 @@ def candidate_schedule_action_openapi_paths() -> dict[str, Any]:
             }
         }
     }
+
+    pending_schema = {
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["schema_version", "outcome"],
+                "properties": {"schema_version": {"const": 1}, "outcome": {"const": "none"}},
+                "additionalProperties": False,
+            },
+            {
+                "type": "object",
+                "required": [
+                    "schema_version", "outcome", "event_id", "action", "operation_status",
+                    "source_state_version", "current_state_version", "event_status",
+                    "state_relation", "target",
+                ],
+                "properties": {
+                    "schema_version": {"const": 1},
+                    "outcome": {"const": "pending"},
+                    "event_id": {"type": "string", "maxLength": 200},
+                    "action": {"type": "string", "enum": ["accept", "decline", "reschedule"]},
+                    "operation_status": {"type": "string", "enum": ["prepared", "in_progress", "reconciliation_required"]},
+                    "source_state_version": {"type": "integer", "minimum": 1, "maximum": _MAX_SQLITE_STATE_VERSION},
+                    "current_state_version": {"type": "integer", "minimum": 1, "maximum": _MAX_SQLITE_STATE_VERSION},
+                    "event_status": {"type": "string", "enum": ["proposed", "accepted", "declined", "reschedule_requested", "cancelled"]},
+                    "state_relation": {"type": "string", "enum": ["source", "applied"]},
+                    "target": {
+                        "oneOf": [
+                            {"type": "null"},
+                            {
+                                "type": "object",
+                                "required": ["start_at", "end_at", "timezone_name"],
+                                "properties": {
+                                    "start_at": {"type": "string", "format": "date-time"},
+                                    "end_at": {"type": ["string", "null"], "format": "date-time"},
+                                    "timezone_name": {"type": "string", "maxLength": 100},
+                                },
+                                "additionalProperties": False,
+                            },
+                        ]
+                    },
+                },
+                "additionalProperties": False,
+            },
+        ]
+    }
+    reconciliation_request_schema = dict(request_schema)
+    reconciliation_request_schema["required"] = [*request_schema["required"], "completed"]
+    reconciliation_request_schema["properties"] = {
+        **request_schema["properties"], "completed": {"type": "boolean"}
+    }
+    reconciliation_response_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["schema_version", "outcome"],
+        "properties": {
+            "schema_version": {"const": 1},
+            "outcome": {"type": "string", "enum": ["completed", "not_completed"]},
+        },
+    }
+    paths.update({
+        CandidateScheduleRecoveryWSGIApp.DISCOVERY_PATH: {
+            "get": {
+                "operationId": "discoverCandidateCalendarAction",
+                "summary": "Discover one pending calendar action for an owned event",
+                "security": [{"bearerAuth": []}],
+                "parameters": [{
+                    "name": "event_id", "in": "query", "required": True,
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 200},
+                }],
+                "responses": {
+                    "200": {"description": "Allowlisted pending action projection", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": pending_schema}}},
+                    "400": {"description": "Malformed query", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "401": {"description": "Candidate authentication failed", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "404": {"description": "Missing or foreign event", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "409": {"description": "Persisted action state is inconsistent", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                },
+            }
+        },
+        CandidateScheduleRecoveryWSGIApp.RECONCILE_PATH: {
+            "post": {
+                "operationId": "reconcileCandidateCalendarAction",
+                "summary": "Reconcile a candidate-approved calendar action from sandbox provider evidence",
+                "description": "Requires the original event version and action intent plus explicit candidate attestation. The server verifies PRESENT or ABSENT evidence from the local SQLite sandbox provider; the request never supplies a provider event ID and never executes a provider action.",
+                "security": [{"bearerAuth": []}],
+                "requestBody": {"required": True, "content": {"application/json": {"schema": reconciliation_request_schema}}},
+                "responses": {
+                    "200": {"description": "Provider evidence reconciled", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": reconciliation_response_schema}}},
+                    "400": {"description": "Malformed request", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "401": {"description": "Candidate authentication failed", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "404": {"description": "Missing or foreign operation", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "405": {"description": "Only POST is allowed", "headers": {"Allow": {"schema": {"const": "POST"}}}, "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "409": {"description": "Provider evidence is inconclusive or action state conflicts", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                    "415": {"description": "Request body is not application/json", "content": {"application/json": {"schema": _ERROR_SCHEMA}}},
+                },
+            }
+        },
+    })
+    return paths
