@@ -1304,3 +1304,224 @@ def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tm
     assert event_row == ("proposed", 2)
     assert attempts == 0
     assert effects == 0
+
+
+
+def _candidate_calendar_live_action_worker(path, payload, ready, release, result_queue):
+    """Run one sandbox calendar action and pause inside its provider transaction."""
+    def plan(_operation_id, attempt):
+        if attempt != 1:
+            raise AssertionError("the spawned provider must execute exactly one attempt")
+        ready.set()
+        if not release.wait(10):
+            raise TimeoutError("test did not release the sandbox provider")
+        return SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+
+    runtime = RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: {
+            "secret": "candidate-1",
+            "foreign": "candidate-2",
+        }.get(token),
+        sandbox_calendar_outcome_plan=plan,
+    )
+    try:
+        result_queue.put(
+            _json_request(
+                runtime,
+                path="/v1/candidate/schedule-event/decision",
+                payload=payload,
+            )
+        )
+    except BaseException as exc:
+        result_queue.put({"worker_error": f"{type(exc).__name__}: {exc}"})
+        raise
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("decision_name", "action_type"),
+    [
+        ("accept", "calendar.accept"),
+        ("decline", "calendar.decline"),
+        ("reschedule", "calendar.reschedule"),
+    ],
+)
+def test_candidate_calendar_discovery_during_live_provider_and_corrupt_evidence_fails_closed(
+    tmp_path, decision_name, action_type
+):
+    """A live provider claim is discoverable; corrupted committed evidence cannot reconcile."""
+    import multiprocessing
+    import threading
+
+    path = tmp_path / f"calendar-live-evidence-{decision_name}.sqlite"
+    _database, _events, _operations, _provider, _service, event = _stack(path)
+    _database.close()
+    runtime = RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: {
+            "secret": "candidate-1",
+            "foreign": "candidate-2",
+        }.get(token),
+    )
+    decision = {
+        "schema_version": 1,
+        "event_id": event.event_id,
+        "state_version": 1,
+        "decision": decision_name,
+        "confirm": True,
+    }
+    if decision_name == "reschedule":
+        decision.update(
+            start_at="2026-12-10T10:00:00+01:00",
+            end_at="2026-12-10T11:00:00+01:00",
+            timezone_name="Europe/Berlin",
+        )
+
+    context = multiprocessing.get_context("spawn")
+    ready = context.Event()
+    release = context.Event()
+    result_queue = context.Queue()
+    worker = context.Process(
+        target=_candidate_calendar_live_action_worker,
+        args=(str(path), decision, ready, release, result_queue),
+    )
+    worker.start()
+    discovery_finished = threading.Event()
+    discovery_result = {}
+
+    def discover_while_provider_is_live():
+        try:
+            discovery_result["value"] = _request(
+                runtime,
+                path="/v1/candidate/schedule-action",
+                query="event_id=interview-1",
+            )
+        except BaseException as exc:
+            discovery_result["error"] = exc
+        finally:
+            discovery_finished.set()
+
+    discovery = threading.Thread(
+        target=discover_while_provider_is_live,
+        name="candidate-calendar-live-discovery",
+        daemon=True,
+    )
+    completed_before_provider_commit = False
+    try:
+        assert ready.wait(5), "spawned provider did not enter its write transaction"
+        discovery.start()
+        completed_before_provider_commit = discovery_finished.wait(3)
+    finally:
+        release.set()
+        worker.join(timeout=10)
+        if discovery.ident is not None:
+            discovery.join(timeout=10)
+
+    try:
+        assert completed_before_provider_commit, (
+            "read-only candidate discovery must not wait for a live provider writer"
+        )
+        assert worker.exitcode == 0
+        worker_result = result_queue.get(timeout=5)
+        assert not isinstance(worker_result, dict) or "worker_error" not in worker_result
+        assert worker_result[0][0] == "202 Accepted"
+        assert worker_result[1] == {
+            "schema_version": 1,
+            "outcome": "reconciliation_required",
+        }
+
+        assert "error" not in discovery_result
+        (status, headers), pending = discovery_result["value"]
+        assert status == "200 OK"
+        assert headers_dict(headers)["Cache-Control"] == "no-store"
+        assert pending["outcome"] == "pending"
+        assert pending["action"] == decision_name
+        assert pending["operation_status"] == "in_progress"
+        assert pending["source_state_version"] == 1
+        assert pending["state_relation"] == "source"
+        assert "operation_id" not in pending
+        assert "provider_event_id" not in pending
+
+        (status, _), committed_pending = _request(
+            runtime,
+            path="/v1/candidate/schedule-action",
+            query="event_id=interview-1",
+        )
+        assert status == "200 OK"
+        assert committed_pending["operation_status"] == "reconciliation_required"
+        assert committed_pending["action"] == decision_name
+
+        connection = sqlite3.connect(path)
+        try:
+            operation_id = connection.execute(
+                "SELECT operation_id FROM external_action_operations "
+                "WHERE resource_id = ? AND action_type = ?",
+                (event.event_id, action_type),
+            ).fetchone()[0]
+            row = connection.execute(
+                "SELECT event_json FROM sandbox_calendar_effects WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            assert row is not None
+            corrupted_event = json.loads(row[0])
+            corrupted_event["event_id"] = "other-interview"
+            connection.execute(
+                "UPDATE sandbox_calendar_effects SET event_json = ? WHERE operation_id = ?",
+                (
+                    json.dumps(
+                        corrupted_event,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                    operation_id,
+                ),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        for completed in (True, False):
+            (status, headers), result = _json_request(
+                runtime,
+                path="/v1/candidate/schedule-action/reconcile",
+                payload={**decision, "completed": completed},
+            )
+            assert status == "409 Conflict"
+            assert headers_dict(headers)["Cache-Control"] == "no-store"
+            assert result == {"error": "schedule_action_conflict"}
+
+        check = sqlite3.connect(path)
+        try:
+            event_row = check.execute(
+                "SELECT status, version, active_action_operation_id "
+                "FROM scheduling_events WHERE event_id = ?",
+                (event.event_id,),
+            ).fetchone()
+            operation = check.execute(
+                "SELECT status, resource_id FROM external_action_operations "
+                "WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            attempts = check.execute(
+                "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()[0]
+            effects = check.execute(
+                "SELECT COUNT(*), COALESCE(SUM(replays), 0) "
+                "FROM sandbox_calendar_effects WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+        finally:
+            check.close()
+        assert event_row == ("proposed", 1, operation_id)
+        assert operation == ("reconciliation_required", event.event_id)
+        assert attempts == 1
+        assert effects == (1, 0)
+    finally:
+        runtime.close()
+        result_queue.close()
