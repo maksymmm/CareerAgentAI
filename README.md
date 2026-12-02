@@ -1100,3 +1100,15 @@ decodes to the exact canonical schema; malformed legacy evidence remains unverif
 and fails closed. The digest detects payload corruption relative to the stored checksum;
 it is not a keyed MAC and does not claim protection against an actor who can rewrite the
 database and both values.
+
+
+## Live external-action concurrency
+
+A recent `in_progress` external action (less than five minutes old) is returned
+unchanged to a concurrent duplicate; the duplicate never calls the adapter or steals
+the live operation. An `in_progress` row older than the grace moves to
+`reconciliation_required` without another provider call. This is a conservative
+single-database grace window, not a distributed lease or heartbeat: a provider call
+that legitimately runs longer than five minutes may require evidence reconciliation,
+but it is never blindly replayed. A durable owner-scoped lease with fencing remains
+the next hardening step.
