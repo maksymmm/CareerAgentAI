@@ -379,10 +379,9 @@ def test_stuck_provider_lease_stops_renewing_at_maximum_execution_duration(tmp_p
     # The worker is still blocked in the adapter, but its bounded heartbeat has
     # stopped and the last durable lease has expired.
     time.sleep(2.1)
-    recovery = ExternalActionService(
-        SQLiteExternalActionOperationRepository(SQLiteDatabase(path)),
-        ForbiddenAdapter(),
-    )
+    recovery_database = SQLiteDatabase(path)
+    recovery_repository = SQLiteExternalActionOperationRepository(recovery_database)
+    recovery = ExternalActionService(recovery_repository, ForbiddenAdapter())
     recovered = recovery.execute("calendar:stuck:1", human_approved=True)
     assert recovered.status == ExternalActionStatus.RECONCILIATION_REQUIRED
 
@@ -393,6 +392,7 @@ def test_stuck_provider_lease_stops_renewing_at_maximum_execution_duration(tmp_p
     assert len(first_result) == 1
     assert first_result[0].status == ExternalActionStatus.RECONCILIATION_REQUIRED
     assert adapter.calls == ["calendar:stuck:1"]
+    recovery_database.close()
     probe_database.close()
 
 
