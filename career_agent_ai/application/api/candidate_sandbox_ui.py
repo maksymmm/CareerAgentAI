@@ -790,7 +790,8 @@ _HTML = r"""<!doctype html>
           'Run statuses request failed.', true);
         if (generation !== listGeneration) return;
         const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
-        if (page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+        if (!hasExactFields(page, ['schema_version', 'items', 'next_after']) ||
+            page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
             !(page.next_after === null || validId(page.next_after)) ||
             !page.items.every(item => item && validId(item.run_id) && runPhases.includes(item.phase) &&
               Number.isSafeInteger(item.state_version) && item.state_version >= 0 &&
@@ -852,9 +853,12 @@ _HTML = r"""<!doctype html>
         const validText = (value, maximum) => typeof value === 'string' &&
           value.length > 0 && value.length <= maximum && value.trim() === value;
         const validItem = item => {
-          if (!item || typeof item !== 'object' || Array.isArray(item) ||
-              !validId(item.run_id) || !validId(item.event_id) ||
-              !Number.isSafeInteger(item.state_version) || item.state_version < 0 ||
+          if (!hasExactFields(item, [
+            'run_id', 'state_version', 'phase', 'action_kind', 'title', 'event_id',
+            'employer', 'event_type', 'location', 'local_date', 'local_start_time',
+            'timezone', 'status',
+          ]) || !validId(item.run_id) || !validId(item.event_id) ||
+              !Number.isSafeInteger(item.state_version) || item.state_version < 1 ||
               !['interview_approval', 'interview_reconciliation'].includes(item.phase) ||
               !['approve_interview', 'reconcile_interview_response'].includes(item.action_kind) ||
               (item.phase === 'interview_approval') !== (item.action_kind === 'approve_interview') ||
