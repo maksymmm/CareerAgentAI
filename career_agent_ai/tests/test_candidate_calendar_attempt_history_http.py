@@ -16,7 +16,6 @@ from career_agent_ai.application.runtime.composition import RuntimeCandidateApp
 from career_agent_ai.application.scheduling import (
     ScheduleEvent,
     ScheduleEventType,
-    ScheduleStatus,
     SchedulingService,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
