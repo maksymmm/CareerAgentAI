@@ -44,6 +44,10 @@ jobs:
         run: |
           python -m pytest             --cov=career_agent_ai             --cov-report=term-missing             --cov-fail-under=90
 
+      - name: Run independent coverage report gate
+        if: always()
+        run: python -m coverage report --precision=2 --fail-under=90
+
   release-evidence:
     needs: test
     # Use ref_name rather than the fully qualified ref so the trusted
