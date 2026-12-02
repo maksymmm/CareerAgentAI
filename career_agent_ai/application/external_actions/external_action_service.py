@@ -48,15 +48,20 @@ class ExternalActionService:
         if (
             isinstance(execution_lease_seconds, bool)
             or not isinstance(execution_lease_seconds, (int, float))
-            or not math.isfinite(execution_lease_seconds)
-            or execution_lease_seconds < 1.0
+            or isinstance(execution_max_duration_seconds, bool)
+            or not isinstance(execution_max_duration_seconds, (int, float))
         ):
+            raise ValueError("Execution lease durations must be numeric.")
+        try:
+            lease_seconds = float(execution_lease_seconds)
+            max_duration_seconds = float(execution_max_duration_seconds)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("Execution lease durations must be finite.") from exc
+        if not math.isfinite(lease_seconds) or lease_seconds < 1.0:
             raise ValueError("execution_lease_seconds must be a finite number >= 1.")
         if (
-            isinstance(execution_max_duration_seconds, bool)
-            or not isinstance(execution_max_duration_seconds, (int, float))
-            or not math.isfinite(execution_max_duration_seconds)
-            or execution_max_duration_seconds < execution_lease_seconds
+            not math.isfinite(max_duration_seconds)
+            or max_duration_seconds < lease_seconds
         ):
             raise ValueError(
                 "execution_max_duration_seconds must be finite and >= execution_lease_seconds."
@@ -64,8 +69,8 @@ class ExternalActionService:
         self._repository = repository
         self._adapter = adapter
         self._execution_allowed = execution_allowed
-        self._execution_lease_seconds = float(execution_lease_seconds)
-        self._execution_max_duration_seconds = float(execution_max_duration_seconds)
+        self._execution_lease_seconds = lease_seconds
+        self._execution_max_duration_seconds = max_duration_seconds
 
     def prepare(
         self,
