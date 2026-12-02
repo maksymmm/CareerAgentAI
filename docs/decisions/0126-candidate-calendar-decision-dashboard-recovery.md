@@ -19,7 +19,8 @@ repeat a calendar action.
 2. Every new action requires an explicit checkbox and the exact snapshot state version.
    Reschedule timestamps carry an explicit UTC offset and must agree with the supplied
    IANA time zone. The browser validates this for usability, and the server independently
-   enforces the wall-time/offset agreement with `zoneinfo`.
+   enforces the wall-time/offset agreement with `zoneinfo`. Editing any reschedule field
+   invalidates the previous checkbox attestation so it cannot authorize a different target.
 3. The read-only `GET /v1/candidate/schedule-action?event_id=...` projection discovers
    one durable action after reload. It exposes only an allowlisted action/status/version
    summary, never operation IDs, provider IDs, raw payloads, or errors.
