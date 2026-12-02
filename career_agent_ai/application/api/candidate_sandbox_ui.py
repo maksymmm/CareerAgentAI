@@ -790,8 +790,7 @@ _HTML = r"""<!doctype html>
           'Run statuses request failed.', true);
         if (generation !== listGeneration) return;
         const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
-        if (!hasExactFields(page, ['schema_version', 'items', 'next_after']) ||
-            page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+        if (page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
             !(page.next_after === null || validId(page.next_after)) ||
             !page.items.every(item => item && validId(item.run_id) && runPhases.includes(item.phase) &&
               Number.isSafeInteger(item.state_version) && item.state_version >= 0 &&
@@ -874,7 +873,8 @@ _HTML = r"""<!doctype html>
           }
           return item.event_type === null && item.location === null && item.status === null;
         };
-        if (page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+        if (!hasExactFields(page, ['schema_version', 'items', 'next_after']) ||
+            page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
             !(page.next_after === null || validId(page.next_after)) ||
             !page.items.every(validItem) ||
             !page.items.every((item, index) => item.run_id >
