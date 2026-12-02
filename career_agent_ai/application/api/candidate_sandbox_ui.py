@@ -260,6 +260,7 @@ _HTML = r"""<!doctype html>
     let calendarDecisionInFlight = false;
     let calendarReconciliationInFlight = false;
     let calendarReconciliationNotice = null;
+    let calendarDecisionNotice = null;
     const eventId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
     const calendarDate = value => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -384,7 +385,9 @@ _HTML = r"""<!doctype html>
       byId('calendar-reschedule').disabled = !noPending || !confirmed || !canReschedule || !targetValid || busy;
       byId('calendar-retry-pending').disabled = !retryPrepared || !confirmed || busy;
       byId('calendar-decision-panel').setAttribute('aria-busy', calendarDecisionInFlight ? 'true' : 'false');
-      if (!snapshot) {
+      if (calendarDecisionNotice) {
+        byId('calendar-decision-state').textContent = calendarDecisionNotice;
+      } else if (!snapshot) {
         byId('calendar-decision-state').textContent = 'Select an event and review its current version before deciding.';
       } else if (pendingScheduleActionUnavailable) {
         byId('calendar-decision-state').textContent = 'Pending action state is unavailable. New calendar decisions are blocked until it can be verified.';
@@ -445,6 +448,7 @@ _HTML = r"""<!doctype html>
       selectedEventId = null;
       selectedEventVersion = null;
       selectedEventSnapshot = null;
+      calendarDecisionNotice = null;
       clearPendingScheduleAction();
       byId('event-detail').setAttribute('aria-busy', 'false');
       byId('event-detail').textContent = '';
@@ -709,9 +713,10 @@ _HTML = r"""<!doctype html>
       } catch (error) {
         if (error.status === 409) {
           clearEventDetail();
+          calendarDecisionNotice = 'Stale or conflicting decision rejected.';
           byId('event-detail-state').textContent =
             'The event changed or another action won. Reload the event list and review the latest snapshot before deciding again.';
-          byId('calendar-decision-state').textContent = 'Stale or conflicting decision rejected.';
+          byId('calendar-decision-state').textContent = calendarDecisionNotice;
         } else if (error.status === 502 && error.code === 'calendar_action_failed') {
           await loadEventDetail(identifier, version, button);
           byId('calendar-decision-state').textContent =
