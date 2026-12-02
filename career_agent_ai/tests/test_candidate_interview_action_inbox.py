@@ -387,17 +387,34 @@ def test_projection_uses_two_indexed_phase_ranges_with_a_bounded_limit(tmp_path)
         details=RECONCILIATION_DETAILS,
     )
 
-    for phase in (
-        CareerLoopPhase.INTERVIEW_APPROVAL.value,
-        CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
-    ):
-        plan = database.connection.execute(
-            "EXPLAIN QUERY PLAN SELECT run_id FROM autonomous_career_loops "
-            "WHERE owner_user_id = ? AND phase = ? AND run_id > ? "
-            "ORDER BY run_id LIMIT ?",
-            ("candidate-1", phase, "", 3),
-        ).fetchall()
-        assert any("idx_autonomous_loop_owner_phase" in row[3] for row in plan)
+    plan = database.connection.execute(
+        """
+        EXPLAIN QUERY PLAN
+        WITH approval_rows AS (
+            SELECT run_id, owner_user_id, payload_json, version, phase
+            FROM autonomous_career_loops
+            WHERE owner_user_id = ? AND phase = ? AND run_id > ?
+            ORDER BY run_id LIMIT ?
+        ),
+        reconciliation_rows AS (
+            SELECT run_id, owner_user_id, payload_json, version, phase
+            FROM autonomous_career_loops
+            WHERE owner_user_id = ? AND phase = ? AND run_id > ?
+            ORDER BY run_id LIMIT ?
+        ),
+        bounded_rows AS (
+            SELECT * FROM approval_rows
+            UNION ALL
+            SELECT * FROM reconciliation_rows
+        )
+        SELECT * FROM bounded_rows ORDER BY run_id LIMIT ?
+        """,
+        (
+            "candidate-1", CareerLoopPhase.INTERVIEW_APPROVAL.value, "", 3,
+            "candidate-1", CareerLoopPhase.INTERVIEW_RECONCILIATION.value, "", 3, 3,
+        ),
+    ).fetchall()
+    assert sum("idx_autonomous_loop_owner_phase" in row[3] for row in plan) >= 2
 
     statements = []
     database.connection.set_trace_callback(statements.append)
