@@ -792,3 +792,394 @@ def test_candidate_dashboard_rejects_private_and_stale_schedule_action_projectio
         server.server_close()
         runtime.close()
     assert path.read_bytes() == baseline
+
+
+def _json_request(app, *, path, payload, token="secret"):
+    raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    captured = {}
+    environ = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": path,
+        "QUERY_STRING": "",
+        "CONTENT_LENGTH": str(len(raw)),
+        "CONTENT_TYPE": "application/json",
+        "HTTP_AUTHORIZATION": "" if token is None else f"Bearer {token}",
+        "wsgi.input": BytesIO(raw),
+    }
+
+    def start_response(status, headers):
+        captured["status"] = status
+        captured["headers"] = headers
+
+    body = b"".join(app(environ, start_response))
+    return (captured["status"], captured["headers"]), (
+        None if not body else json.loads(body)
+    )
+
+
+def _runtime_with_event(path, plan=None):
+    database, _events, _operations, _provider, _service, event = _stack(path)
+    database.close()
+    return RuntimeCandidateApp(
+        database_path=str(path),
+        jobs=(),
+        resolve_bearer=lambda token: {
+            "secret": "candidate-1",
+            "foreign": "candidate-2",
+        }.get(token),
+        sandbox_calendar_outcome_plan=plan,
+    ), event
+
+
+def test_candidate_schedule_recovery_http_reconciles_present_evidence_without_replay(tmp_path):
+    path = tmp_path / "candidate-present-recovery.sqlite"
+    runtime, event = _runtime_with_event(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    decision = {
+        "schema_version": 1,
+        "event_id": event.event_id,
+        "state_version": 1,
+        "decision": "accept",
+        "confirm": True,
+    }
+    try:
+        (status, headers), result = _json_request(
+            runtime, path="/v1/candidate/schedule-event/decision", payload=decision
+        )
+        assert status == "202 Accepted"
+        assert headers_dict(headers)["Cache-Control"] == "no-store"
+        assert result == {"schema_version": 1, "outcome": "reconciliation_required"}
+
+        (status, _), pending = _request(
+            runtime, path="/v1/candidate/schedule-action", query="event_id=interview-1"
+        )
+        assert status == "200 OK"
+        assert pending["outcome"] == "pending"
+        assert pending["action"] == "accept"
+        assert pending["operation_status"] == "reconciliation_required"
+        assert pending["source_state_version"] == 1
+        assert pending["state_relation"] == "source"
+        assert "operation_id" not in pending and "provider_event_id" not in pending
+
+        (status, headers), result = _json_request(
+            runtime,
+            path="/v1/candidate/schedule-action/reconcile",
+            payload={**decision, "completed": True},
+        )
+        assert status == "200 OK"
+        assert headers_dict(headers)["Cache-Control"] == "no-store"
+        assert result == {"schema_version": 1, "outcome": "completed"}
+
+        (status, _), empty = _request(
+            runtime, path="/v1/candidate/schedule-action", query="event_id=interview-1"
+        )
+        assert status == "200 OK"
+        assert empty == {"schema_version": 1, "outcome": "none"}
+    finally:
+        runtime.close()
+
+    check = sqlite3.connect(path)
+    try:
+        event_row = check.execute(
+            "SELECT status, version, active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+            ("interview-1",),
+        ).fetchone()
+        operation = check.execute(
+            "SELECT status, resource_id, identity_fingerprint FROM external_action_operations WHERE action_type = ?",
+            ("calendar.accept",),
+        ).fetchone()
+        attempts = check.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+            (operation[0] if False else check.execute(
+                "SELECT operation_id FROM external_action_operations WHERE action_type = ?",
+                ("calendar.accept",),
+            ).fetchone()[0],),
+        ).fetchone()[0]
+        effects = check.execute(
+            "SELECT COUNT(*), COALESCE(SUM(replays), 0) FROM sandbox_calendar_effects"
+        ).fetchone()
+    finally:
+        check.close()
+    assert event_row == ("accepted", 2, None)
+    assert operation[0] == "succeeded"
+    assert operation[1] == "interview-1"
+    assert isinstance(operation[2], str) and len(operation[2]) == 64
+    assert attempts == 1
+    assert effects == (1, 0)
+
+
+def test_candidate_schedule_recovery_http_retries_only_after_verified_absence(tmp_path):
+    path = tmp_path / "candidate-absent-recovery.sqlite"
+    runtime, event = _runtime_with_event(
+        path,
+        lambda _key, attempt: (
+            SandboxCalendarOutcome.INTERRUPTED_BEFORE_EFFECT
+            if attempt == 1 else SandboxCalendarOutcome.SUCCESS
+        ),
+    )
+    decision = {
+        "schema_version": 1,
+        "event_id": event.event_id,
+        "state_version": 1,
+        "decision": "accept",
+        "confirm": True,
+    }
+    try:
+        (status, _), result = _json_request(
+            runtime, path="/v1/candidate/schedule-event/decision", payload=decision
+        )
+        assert status == "202 Accepted"
+        assert result["outcome"] == "reconciliation_required"
+
+        (status, _), pending = _request(
+            runtime, path="/v1/candidate/schedule-action", query="event_id=interview-1"
+        )
+        assert status == "200 OK"
+        assert pending["operation_status"] == "reconciliation_required"
+
+        (status, _), result = _json_request(
+            runtime,
+            path="/v1/candidate/schedule-action/reconcile",
+            payload={**decision, "completed": False},
+        )
+        assert status == "200 OK"
+        assert result == {"schema_version": 1, "outcome": "not_completed"}
+
+        (status, _), prepared = _request(
+            runtime, path="/v1/candidate/schedule-action", query="event_id=interview-1"
+        )
+        assert status == "200 OK"
+        assert prepared["outcome"] == "pending"
+        assert prepared["operation_status"] == "prepared"
+        assert prepared["state_relation"] == "source"
+
+        (status, _), result = _json_request(
+            runtime, path="/v1/candidate/schedule-event/decision", payload=decision
+        )
+        assert status == "200 OK"
+        assert result == {"schema_version": 1, "outcome": "completed"}
+    finally:
+        runtime.close()
+
+    check = sqlite3.connect(path)
+    try:
+        event_row = check.execute(
+            "SELECT status, version, active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+            ("interview-1",),
+        ).fetchone()
+        operation_id = check.execute(
+            "SELECT operation_id FROM external_action_operations WHERE action_type = ?",
+            ("calendar.accept",),
+        ).fetchone()[0]
+        operation = check.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+        attempts = check.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+        effects = check.execute(
+            "SELECT COUNT(*), COALESCE(SUM(replays), 0) FROM sandbox_calendar_effects WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+    finally:
+        check.close()
+    assert event_row == ("accepted", 2, None)
+    assert operation == "succeeded"
+    assert attempts == 2
+    assert effects == (1, 0)
+
+
+def test_candidate_schedule_reconciliation_rejects_foreign_and_unattested_requests(tmp_path):
+    path = tmp_path / "candidate-recovery-owner.sqlite"
+    runtime, event = _runtime_with_event(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+    decision = {
+        "schema_version": 1,
+        "event_id": event.event_id,
+        "state_version": 1,
+        "decision": "accept",
+        "confirm": True,
+    }
+    try:
+        (status, _), result = _json_request(
+            runtime, path="/v1/candidate/schedule-event/decision", payload=decision
+        )
+        assert status == "202 Accepted"
+        assert result["outcome"] == "reconciliation_required"
+
+        (status, _), foreign = _request(
+            runtime,
+            path="/v1/candidate/schedule-action",
+            query="event_id=interview-1",
+            token="foreign",
+        )
+        assert status == "404 Not Found"
+        assert foreign == {"error": "not_found"}
+
+        (status, _), missing_confirmation = _json_request(
+            runtime,
+            path="/v1/candidate/schedule-action/reconcile",
+            payload={**decision, "completed": True, "confirm": False},
+        )
+        assert status == "400 Bad Request"
+        assert missing_confirmation == {"error": "invalid_request"}
+
+        (status, _), forged = _json_request(
+            runtime,
+            path="/v1/candidate/schedule-action/reconcile",
+            payload={**decision, "completed": True, "provider_event_id": "forged"},
+        )
+        assert status == "400 Bad Request"
+        assert forged == {"error": "invalid_request"}
+
+        (status, _), result = _json_request(
+            runtime,
+            path="/v1/candidate/schedule-action/reconcile",
+            payload={**decision, "completed": True},
+        )
+        assert status == "200 OK"
+        assert result["outcome"] == "completed"
+    finally:
+        runtime.close()
+
+
+def test_candidate_dashboard_submits_and_recovers_calendar_accept_after_browser_reload(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-dashboard-calendar-recovery.sqlite"
+    runtime, event = _runtime_with_event(
+        path, lambda _key, _attempt: SandboxCalendarOutcome.TIMEOUT_AFTER_EFFECT
+    )
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, runtime, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            page.locator("#calendar-decision-confirm").check()
+            page.locator("#calendar-accept").click()
+            page.get_by_text("Pending calendar action found", exact=False).wait_for()
+            assert page.locator("#calendar-accept").is_disabled()
+            assert page.locator("#calendar-reconcile-completed").is_enabled()
+
+            # A fresh browser document must rediscover the same durable ambiguity.
+            page.reload()
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            page.get_by_text("Pending calendar action found", exact=False).wait_for()
+            assert page.locator("#calendar-accept").is_disabled()
+            page.locator("#calendar-reconciliation-confirm").check()
+            page.locator("#calendar-reconcile-completed").click()
+            page.get_by_text("Provider completion was verified", exact=False).wait_for()
+            page.get_by_text('"status": "accepted"', exact=False).wait_for()
+            assert '"state_version": 2' in page.locator("#event-detail").text_content()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        runtime.close()
+
+    check = sqlite3.connect(path)
+    try:
+        event_row = check.execute(
+            "SELECT status, version, active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+            ("interview-1",),
+        ).fetchone()
+        operation_id = check.execute(
+            "SELECT operation_id FROM external_action_operations WHERE action_type = ?",
+            ("calendar.accept",),
+        ).fetchone()[0]
+        attempts = check.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_attempts WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()[0]
+        effects = check.execute(
+            "SELECT COUNT(*), COALESCE(SUM(replays), 0) FROM sandbox_calendar_effects WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+    finally:
+        check.close()
+    assert event_row == ("accepted", 2, None)
+    assert attempts == 1
+    assert effects == (1, 0)
+
+
+def test_candidate_dashboard_reschedule_requires_offset_and_uses_selected_timezone(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-dashboard-reschedule.sqlite"
+    runtime, _event_value = _runtime_with_event(path)
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, runtime, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            page.locator("#calendar-decision-confirm").check()
+            page.locator("#calendar-start-at").fill("2026-12-03T10:00:00+01:00")
+            page.locator("#calendar-end-at").fill("2026-12-03T11:00:00+01:00")
+            page.locator("#calendar-timezone-name").fill("Europe/Berlin")
+            assert page.locator("#calendar-reschedule").is_enabled()
+            page.locator("#calendar-reschedule").click()
+            page.get_by_text('"status": "reschedule_requested"', exact=False).wait_for()
+            assert '"state_version": 2' in page.locator("#event-detail").text_content()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        runtime.close()
+
+    check = sqlite3.connect(path)
+    try:
+        event_row = check.execute(
+            "SELECT status, version, start_at, end_at, timezone_name FROM scheduling_events WHERE event_id = ?",
+            ("interview-1",),
+        ).fetchone()
+        attempts = check.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0]
+        effects = check.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0]
+    finally:
+        check.close()
+    assert event_row == (
+        "reschedule_requested",
+        2,
+        "2026-12-03T09:00:00+00:00",
+        "2026-12-03T10:00:00+00:00",
+        "Europe/Berlin",
+    )
+    assert attempts == 1
+    assert effects == 1
+
+
+def headers_dict(headers):
+    return dict(headers)
