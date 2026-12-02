@@ -19,8 +19,10 @@ Add authenticated, read-only
 
 - Derive the candidate owner exclusively from the bearer resolver.
 - Query only that owner's `interview_approval` and
-  `interview_reconciliation` phase rows, ordered by durable run ID with a bounded
-  `LIMIT limit + 1` keyset page.
+  `interview_reconciliation` phase rows using separate equality ranges on the
+  composite `(owner_user_id, phase, run_id)` index. Each phase scan is capped at
+  `limit + 1`; merge the two bounded streams by run ID and retain only the global
+  `limit + 1` prefix. This avoids an unbounded sort for a multi-phase `IN` query.
 - Read the existing SQLite database in read-only mode; do not initialize storage,
   mutate snapshots, acquire execution leases, or contact the calendar provider.
 - Require the projected phase to match the serialized phase and the pending action
