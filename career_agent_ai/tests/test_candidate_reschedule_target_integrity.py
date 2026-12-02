@@ -165,8 +165,8 @@ def _corrupt_provider_event(path, operation_id: str, corruption: str) -> None:
         if corruption == "event_identity":
             event["event_id"] = "another-interview"
         elif corruption == "different_target":
-            event["start_at"] = "2026-12-10T11:00:00+01:00"
-            event["end_at"] = "2026-12-10T12:00:00+01:00"
+            event["start_at"] = "2026-12-10T10:00:00+00:00"
+            event["end_at"] = "2026-12-10T11:00:00+00:00"
         elif corruption == "same_instant_wrong_start_offset":
             event["start_at"] = "2026-12-10T11:00:00+02:00"
         elif corruption == "same_instant_wrong_end_offset":
