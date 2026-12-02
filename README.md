@@ -1079,3 +1079,24 @@ the provider. After the provider commits an ambiguous effect, corrupted event id
 is rejected by both positive and negative candidate reconciliation claims with a
 sanitized conflict; the event version, active action, operation state, attempt count,
 effect count and replay count remain unchanged.
+
+
+Candidate calendar reconciliation also rejects malformed provider attempt history after
+a process restart. The authenticated workflow is exercised for accept, decline and
+reschedule when the durable attempt sequence has a gap or claims NO_EFFECT despite
+a committed provider effect. Both positive and negative candidate claims receive a
+sanitized conflict; the source event, active-action pointer, reconciliation-required
+operation, attempt row and single effect remain unchanged, with no provider replay.
+
+
+## Sandbox calendar evidence integrity
+
+The SQLite sandbox calendar stores a domain-separated SHA-256 digest beside each canonical
+provider event snapshot. Evidence reads validate the operation intent fingerprint, the
+effect action, the complete canonical event payload, the digest, and the contiguous
+attempt history from one SQLite read snapshot. Replays validate the same evidence before
+returning an existing effect. Legacy rows are backfilled only when their event payload
+decodes to the exact canonical schema; malformed legacy evidence remains unverifiable
+and fails closed. The digest detects payload corruption relative to the stored checksum;
+it is not a keyed MAC and does not claim protection against an actor who can rewrite the
+database and both values.

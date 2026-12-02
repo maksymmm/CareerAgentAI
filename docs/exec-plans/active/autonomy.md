@@ -1619,3 +1619,25 @@ version, active pointer, external-action status, attempt/effect counts and repla
 must remain unchanged. Accept, decline and reschedule are covered with temporary SQLite
 and the no-network provider. Next: extend the same candidate boundary to malformed
 attempt history and reschedule-target corruption, preserving fail-closed recovery.
+
+
+Candidate calendar malformed-attempt-history HTTP boundary: a spawned provider process
+creates one ambiguous calendar effect, then a fresh candidate runtime attempts both
+positive and negative reconciliation after the durable attempt ledger is corrupted.
+Accept, decline and reschedule are covered for a non-contiguous attempt number and for
+a NO_EFFECT outcome paired with an existing effect. Both candidate claims must return
+sanitized 409 without changing the source event/version/active pointer, external-action
+status, malformed attempt row, effect count or replay count; reconciliation must not
+invoke the provider. Next: exercise reschedule-target corruption at the candidate HTTP
+boundary, including target identity and time-zone/offset consistency after restart.
+
+
+Sandbox calendar provider evidence integrity is included in this candidate workflow stack:
+intent/effect fingerprints, canonical event JSON, domain-separated payload digest,
+action/status consistency and contiguous attempt history are validated before PRESENT or
+ABSENT_CONFIRMED is returned. Legacy effects are backfilled only when canonical; malformed
+rows remain unverifiable. Replay validates the same ledger and evidence reads use one
+deferred SQLite snapshot. Candidate HTTP regressions now prove malformed attempt history
+cannot be converted into a positive or negative reconciliation result after process restart.
+Next: exercise reschedule-target corruption at the candidate HTTP boundary, including target
+identity and time-zone/offset consistency after restart.
