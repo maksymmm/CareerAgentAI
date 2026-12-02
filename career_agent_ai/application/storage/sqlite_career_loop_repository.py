@@ -16,9 +16,15 @@ from career_agent_ai.application.career.autonomous_loop_models import (
     HumanActionKind,
     candidate_snapshot_sha256,
 )
-from career_agent_ai.application.career.autonomous_loop_repository import CareerLoopConflictError
+from career_agent_ai.application.career.autonomous_loop_repository import (
+    CandidateInterviewActionCursorStaleError,
+    CareerLoopConflictError,
+)
 from career_agent_ai.application.jobs.adaptive_job_ranker import AdaptiveJobRanker
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_candidate_interview_action_revisions import (
+    initialize_candidate_interview_action_revisions,
+)
 
 
 class SQLiteCareerLoopRepository:
@@ -378,6 +384,7 @@ class SQLiteCareerLoopRepository:
             ON autonomous_career_loops(owner_user_id, phase, run_id)
             """
         )
+        initialize_candidate_interview_action_revisions(self._database.connection)
         self._database.connection.commit()
 
     @classmethod
@@ -771,194 +778,206 @@ class SQLiteCandidateRunStatusProjection:
                 "next_after": rows[limit - 1][0] if len(rows) > limit else None}
 
     def list_interview_actions(
-        self, *, user_id: str, limit: int = 25, after: str | None = None
+        self, *, user_id: str, limit: int = 25, after: str | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]:
-        """Return bounded owner-only interview decisions without exposing provider IDs."""
+        """Return one bounded owner-only inbox page fenced to a durable revision."""
         owner = SQLiteCareerLoopRepository._identifier(user_id, "user_id")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
         cursor = "" if after is None else SQLiteCareerLoopRepository._identifier(after, "after")
-        # Each CTE is an equality range on the composite
-        # (owner_user_id, phase, run_id) index and is independently capped at
-        # limit + 1. The final sort therefore sees at most 2 * (limit + 1) rows,
-        # while one SELECT statement gives both phase streams the same SQLite
-        # snapshot. A phase-IN query can sort every matching row before LIMIT.
-        rows = self._database.connection.execute(
-            """
-            WITH approval_rows AS (
-                SELECT run_id, owner_user_id, payload_json, version, phase
-                FROM autonomous_career_loops
-                WHERE owner_user_id = ? AND phase = ? AND run_id > ?
-                ORDER BY run_id
-                LIMIT ?
-            ),
-            reconciliation_rows AS (
-                SELECT run_id, owner_user_id, payload_json, version, phase
-                FROM autonomous_career_loops
-                WHERE owner_user_id = ? AND phase = ? AND run_id > ?
-                ORDER BY run_id
-                LIMIT ?
-            ),
-            bounded_rows AS (
-                SELECT * FROM approval_rows
-                UNION ALL
-                SELECT * FROM reconciliation_rows
-            )
-            SELECT * FROM bounded_rows
-            ORDER BY run_id
-            LIMIT ?
-            """,
-            (
-                owner, CareerLoopPhase.INTERVIEW_APPROVAL.value, cursor, limit + 1,
-                owner, CareerLoopPhase.INTERVIEW_RECONCILIATION.value, cursor, limit + 1,
-                limit + 1,
-            ),
-        ).fetchall()
+        if after is None:
+            if revision is not None:
+                raise ValueError("revision is valid only with an after cursor.")
+            expected_revision = None
+        else:
+            if revision is None:
+                raise ValueError("revision is required with an after cursor.")
+            expected_revision = self._revision_value(revision)
 
-        def unique_object(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("Persisted interview action contains duplicate members.")
-                result[key] = value
-            return result
-
-        def reject_constant(_value):
-            raise ValueError("Persisted interview action contains a non-finite number.")
-
-        items = []
-        for run_id, row_owner, raw_payload, version, projected_phase in rows[:limit]:
-            status = self._status_from_row(
-                run_id, (row_owner, raw_payload, version), owner=owner
-            )
-            phase = status["phase"]
-            if (
-                phase != projected_phase
-                or phase not in {
-                    CareerLoopPhase.INTERVIEW_APPROVAL.value,
-                    CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
-                }
-                or status["terminal"]
-                or not status["waiting_for_human"]
-            ):
-                raise ValueError("Persisted interview action phase is inconsistent.")
-            try:
-                payload = json.loads(
-                    raw_payload,
-                    object_pairs_hook=unique_object,
-                    parse_constant=reject_constant,
+        connection = self._database.connection
+        connection.execute("BEGIN")
+        try:
+            revision_row = connection.execute(
+                "SELECT revision FROM candidate_interview_action_revisions WHERE candidate_id = ?",
+                (owner,),
+            ).fetchone()
+            current_revision = 0 if revision_row is None else revision_row[0]
+            if type(current_revision) is not int or not 0 <= current_revision <= (1 << 63) - 1:
+                raise ValueError("Persisted candidate interview-action revision is malformed.")
+            if expected_revision is not None and expected_revision != current_revision:
+                raise CandidateInterviewActionCursorStaleError(
+                    "Candidate interview actions changed; reload the first page."
                 )
-                if not isinstance(payload, dict):
-                    raise ValueError("Persisted run payload must be an object.")
-                action = payload.get("pending_human_action")
-                if not isinstance(action, dict) or set(action) != {"kind", "title", "details"}:
-                    raise ValueError("Persisted interview action is malformed.")
-                expected_kind = (
-                    "approve_interview"
-                    if phase == CareerLoopPhase.INTERVIEW_APPROVAL.value
-                    else "reconcile_interview_response"
+            # Revision and both bounded phase streams share this read-only snapshot.
+            rows = connection.execute(
+                """
+                WITH approval_rows AS (
+                    SELECT run_id, owner_user_id, payload_json, version, phase
+                    FROM autonomous_career_loops
+                    WHERE owner_user_id = ? AND phase = ? AND run_id > ?
+                    ORDER BY run_id LIMIT ?
+                ),
+                reconciliation_rows AS (
+                    SELECT run_id, owner_user_id, payload_json, version, phase
+                    FROM autonomous_career_loops
+                    WHERE owner_user_id = ? AND phase = ? AND run_id > ?
+                    ORDER BY run_id LIMIT ?
+                ),
+                bounded_rows AS (
+                    SELECT * FROM approval_rows
+                    UNION ALL
+                    SELECT * FROM reconciliation_rows
                 )
-                if action.get("kind") != expected_kind:
-                    raise ValueError("Interview action kind does not match its phase.")
-                title = action.get("title")
-                details = action.get("details")
+                SELECT * FROM bounded_rows ORDER BY run_id LIMIT ?
+                """,
+                (
+                    owner, CareerLoopPhase.INTERVIEW_APPROVAL.value, cursor, limit + 1,
+                    owner, CareerLoopPhase.INTERVIEW_RECONCILIATION.value, cursor, limit + 1,
+                    limit + 1,
+                ),
+            ).fetchall()
+
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("Persisted interview action contains duplicate members.")
+                    result[key] = value
+                return result
+
+            def reject_constant(_value):
+                raise ValueError("Persisted interview action contains a non-finite number.")
+
+            items = []
+            for run_id, row_owner, raw_payload, version, projected_phase in rows[:limit]:
+                status = self._status_from_row(
+                    run_id, (row_owner, raw_payload, version), owner=owner
+                )
+                phase = status["phase"]
                 if (
-                    not isinstance(title, str)
-                    or not title.strip()
-                    or len(title) > 500
-                    or not isinstance(details, dict)
+                    phase != projected_phase
+                    or phase not in {
+                        CareerLoopPhase.INTERVIEW_APPROVAL.value,
+                        CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
+                    }
+                    or status["terminal"]
+                    or not status["waiting_for_human"]
                 ):
-                    raise ValueError("Interview action summary is malformed.")
-
-                if expected_kind == "approve_interview":
-                    required = {
-                        "event_id", "employer", "event_type", "location", "local_date",
-                        "local_start_time", "local_end_date", "local_end_time", "timezone",
-                        "utc_offset", "end_utc_offset", "status",
-                    }
-                    if set(details) != required:
-                        raise ValueError("Interview approval details are incomplete.")
-                    event_type = details["event_type"]
-                    location = details["location"]
-                    event_status = details["status"]
-                    for field, maximum in (
-                        ("employer", 500), ("location", 1000), ("local_date", 10),
-                        ("local_start_time", 20), ("timezone", 200), ("utc_offset", 10),
-                    ):
-                        value = details[field]
-                        if (
-                            not isinstance(value, str)
-                            or len(value) > maximum
-                            or (field != "location" and not value.strip())
-                            or value != value.strip()
-                        ):
-                            raise ValueError("Interview approval details are malformed.")
-                    for field, maximum in (("local_end_date", 10), ("local_end_time", 20),
-                                           ("end_utc_offset", 10)):
-                        value = details[field]
-                        if value is not None and (
-                            not isinstance(value, str) or not value.strip() or len(value) > maximum
-                        ):
-                            raise ValueError("Interview approval end details are malformed.")
-                    if event_type not in {"interview", "trial_day", "phone_call", "video_call", "other"}:
-                        raise ValueError("Interview event type is unsupported.")
-                    if event_status not in {"proposed", "reschedule_requested"}:
-                        raise ValueError("Interview approval status is unsupported.")
-                else:
-                    required = {
-                        "operation_id", "event_id", "employer", "local_date",
-                        "local_start_time", "timezone", "instruction",
-                    }
-                    if set(details) != required:
-                        raise ValueError("Interview reconciliation details are incomplete.")
-                    operation_id = details["operation_id"]
+                    raise ValueError("Persisted interview action phase is inconsistent.")
+                try:
+                    payload = json.loads(
+                        raw_payload, object_pairs_hook=unique_object, parse_constant=reject_constant
+                    )
+                    if not isinstance(payload, dict):
+                        raise ValueError("Persisted run payload must be an object.")
+                    action = payload.get("pending_human_action")
+                    if not isinstance(action, dict) or set(action) != {"kind", "title", "details"}:
+                        raise ValueError("Persisted interview action is malformed.")
+                    expected_kind = (
+                        "approve_interview"
+                        if phase == CareerLoopPhase.INTERVIEW_APPROVAL.value
+                        else "reconcile_interview_response"
+                    )
+                    if action.get("kind") != expected_kind:
+                        raise ValueError("Interview action kind does not match its phase.")
+                    title = action.get("title")
+                    details = action.get("details")
                     if (
-                        not isinstance(operation_id, str)
-                        or not operation_id.strip()
-                        or len(operation_id) > 200
+                        not isinstance(title, str) or not title.strip()
+                        or len(title) > 500 or not isinstance(details, dict)
                     ):
-                        raise ValueError("Interview reconciliation identity is malformed.")
-                    for field, maximum in (
-                        ("employer", 500), ("local_date", 10),
-                        ("local_start_time", 20), ("timezone", 200),
-                        ("instruction", 500),
-                    ):
-                        value = details[field]
-                        if not isinstance(value, str) or not value.strip() or len(value) > maximum:
-                            raise ValueError("Interview reconciliation details are malformed.")
-                    event_type = None
-                    location = None
-                    event_status = None
+                        raise ValueError("Interview action summary is malformed.")
 
-                event_id = details["event_id"]
-                normalized_event_id = SQLiteCareerLoopRepository._identifier(
-                    event_id, "event_id"
-                )
-                if normalized_event_id != event_id:
-                    raise ValueError("Interview event identity is noncanonical.")
-                items.append({
-                    "run_id": run_id,
-                    "state_version": status["state_version"],
-                    "phase": phase,
-                    "action_kind": expected_kind,
-                    "title": title.strip(),
-                    "event_id": event_id,
-                    "employer": details["employer"],
-                    "event_type": event_type,
-                    "location": location,
-                    "local_date": details["local_date"],
-                    "local_start_time": details["local_start_time"],
-                    "timezone": details["timezone"],
-                    "status": event_status,
-                })
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-                raise ValueError("Persisted interview action is malformed.") from exc
+                    if expected_kind == "approve_interview":
+                        required = {
+                            "event_id", "employer", "event_type", "location", "local_date",
+                            "local_start_time", "local_end_date", "local_end_time", "timezone",
+                            "utc_offset", "end_utc_offset", "status",
+                        }
+                        if set(details) != required:
+                            raise ValueError("Interview approval details are incomplete.")
+                        event_type, location, event_status = (
+                            details["event_type"], details["location"], details["status"]
+                        )
+                        for field, maximum in (
+                            ("employer", 500), ("location", 1000), ("local_date", 10),
+                            ("local_start_time", 20), ("timezone", 200), ("utc_offset", 10),
+                        ):
+                            value = details[field]
+                            if (
+                                not isinstance(value, str) or len(value) > maximum
+                                or (field != "location" and not value.strip())
+                                or value != value.strip()
+                            ):
+                                raise ValueError("Interview approval details are malformed.")
+                        for field, maximum in (
+                            ("local_end_date", 10), ("local_end_time", 20), ("end_utc_offset", 10)
+                        ):
+                            value = details[field]
+                            if value is not None and (
+                                not isinstance(value, str) or not value.strip() or len(value) > maximum
+                            ):
+                                raise ValueError("Interview approval end details are malformed.")
+                        if event_type not in {"interview", "trial_day", "phone_call", "video_call", "other"}:
+                            raise ValueError("Interview event type is unsupported.")
+                        if event_status not in {"proposed", "reschedule_requested"}:
+                            raise ValueError("Interview approval status is unsupported.")
+                    else:
+                        required = {
+                            "operation_id", "event_id", "employer", "local_date",
+                            "local_start_time", "timezone", "instruction",
+                        }
+                        if set(details) != required:
+                            raise ValueError("Interview reconciliation details are incomplete.")
+                        operation_id = details["operation_id"]
+                        if not isinstance(operation_id, str) or not operation_id.strip() or len(operation_id) > 200:
+                            raise ValueError("Interview reconciliation identity is malformed.")
+                        for field, maximum in (
+                            ("employer", 500), ("local_date", 10),
+                            ("local_start_time", 20), ("timezone", 200), ("instruction", 500),
+                        ):
+                            value = details[field]
+                            if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+                                raise ValueError("Interview reconciliation details are malformed.")
+                        event_type = location = event_status = None
 
-        return {
-            "schema_version": 1,
-            "items": items,
-            "next_after": rows[limit - 1][0] if len(rows) > limit else None,
-        }
+                    event_id = details["event_id"]
+                    normalized_event_id = SQLiteCareerLoopRepository._identifier(event_id, "event_id")
+                    if normalized_event_id != event_id:
+                        raise ValueError("Interview event identity is noncanonical.")
+                    items.append({
+                        "run_id": run_id, "state_version": status["state_version"],
+                        "phase": phase, "action_kind": expected_kind, "title": title.strip(),
+                        "event_id": event_id, "employer": details["employer"],
+                        "event_type": event_type, "location": location,
+                        "local_date": details["local_date"],
+                        "local_start_time": details["local_start_time"],
+                        "timezone": details["timezone"], "status": event_status,
+                    })
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    raise ValueError("Persisted interview action is malformed.") from exc
+
+            return {
+                "schema_version": 1, "revision": str(current_revision), "items": items,
+                "next_after": rows[limit - 1][0] if len(rows) > limit else None,
+            }
+        finally:
+            if connection.in_transaction:
+                connection.rollback()
+
+    @staticmethod
+    def _revision_value(value: Any) -> int:
+        """Parse one canonical signed-64-bit owner revision."""
+        if (
+            not isinstance(value, str) or not value.isascii() or not value.isdecimal()
+            or len(value) > 19 or (len(value) > 1 and value.startswith("0"))
+        ):
+            raise ValueError("revision must be a canonical decimal string.")
+        parsed = int(value)
+        if parsed > (1 << 63) - 1:
+            raise ValueError("revision exceeds SQLite integer range.")
+        return parsed
 
     def get(self, run_id: str, *, user_id: str) -> dict[str, Any]:
         """Return status after checking trusted ownership metadata before JSON parsing."""

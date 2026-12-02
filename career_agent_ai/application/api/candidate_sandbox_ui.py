@@ -216,6 +216,7 @@ _HTML = r"""<!doctype html>
     let nextRunCursor = null;
     let interviewActionsGeneration = 0;
     let nextInterviewActionsCursor = null;
+    let interviewActionsRevision = null;
     let selectedRunVersion = null;
     const byId = (id) => document.getElementById(id);
     const pageSummary = (count, singular, plural, hasMore, instruction = '') =>
@@ -666,6 +667,7 @@ _HTML = r"""<!doctype html>
     function clearInterviewActions() {
       interviewActionsGeneration += 1;
       nextInterviewActionsCursor = null;
+      interviewActionsRevision = null;
       byId('load-interview-actions').disabled = false;
       byId('interview-actions').setAttribute('aria-busy', 'false');
       byId('interview-actions').replaceChildren();
@@ -836,7 +838,15 @@ _HTML = r"""<!doctype html>
         }
       }
     }
+    const interviewActionRevisionValue = value =>
+      typeof value === 'string' &&
+      /^(0|[1-9][0-9]{0,18})$/.test(value) &&
+      BigInt(value) <= 9223372036854775807n;
     async function loadInterviewActions(after = null) {
+      const requestedRevision = after === null ? null : interviewActionsRevision;
+      if (after !== null && !interviewActionRevisionValue(requestedRevision)) {
+        throw new Error('Reload the first interview-action page before continuing.');
+      }
       clearInterviewActions();
       const generation = interviewActionsGeneration;
       byId('load-interview-actions').disabled = true;
@@ -844,7 +854,8 @@ _HTML = r"""<!doctype html>
       byId('interview-actions-state').textContent = 'Loading…';
       try {
         const page = await call('/v1/candidate/interview-actions?limit=25' +
-          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          (after === null ? '' : '&after=' + encodeURIComponent(after) +
+            '&revision=' + encodeURIComponent(requestedRevision)), {},
           'Interview actions request failed.', true);
         if (generation !== interviewActionsGeneration) return;
         const validId = value => typeof value === 'string' &&
@@ -859,8 +870,8 @@ _HTML = r"""<!doctype html>
               !['approve_interview', 'reconcile_interview_response'].includes(item.action_kind) ||
               (item.phase === 'interview_approval') !== (item.action_kind === 'approve_interview') ||
               !validText(item.title, 500) || !validText(item.employer, 500) ||
-              !/^\d{4}-\d{2}-\d{2}$/.test(item.local_date) ||
-              !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{6})?$/.test(item.local_start_time) ||
+              !/^\\d{4}-\\d{2}-\\d{2}$/.test(item.local_date) ||
+              !/^(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{6})?$/.test(item.local_start_time) ||
               !validText(item.timezone, 200)) return false;
           if (item.action_kind === 'approve_interview') {
             return ['interview', 'trial_day', 'phone_call', 'video_call', 'other'].includes(item.event_type) &&
@@ -870,7 +881,9 @@ _HTML = r"""<!doctype html>
           }
           return item.event_type === null && item.location === null && item.status === null;
         };
-        if (page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+        if (page.schema_version !== 1 || !interviewActionRevisionValue(page.revision) ||
+            (requestedRevision !== null && page.revision !== requestedRevision) ||
+            !Array.isArray(page.items) || page.items.length > 25 ||
             !(page.next_after === null || validId(page.next_after)) ||
             !page.items.every(validItem) ||
             !page.items.every((item, index) => item.run_id >
@@ -896,6 +909,7 @@ _HTML = r"""<!doctype html>
           row.append(button);
           byId('interview-actions').append(row);
         }
+        interviewActionsRevision = page.revision;
         nextInterviewActionsCursor = page.next_after;
         byId('next-interview-actions').disabled = nextInterviewActionsCursor === null;
         byId('interview-actions-state').textContent = pageSummary(
@@ -905,10 +919,17 @@ _HTML = r"""<!doctype html>
       } catch (error) {
         if (generation === interviewActionsGeneration) {
           clearInterviewActions();
-          nextInterviewActionsCursor = after;
-          byId('next-interview-actions').disabled = after === null;
-          byId('interview-actions-state').textContent =
-            after === null ? 'Load interview actions to retry.' : 'Next page failed. Retry Next interview actions.';
+          if (error.status === 409 && error.code === 'interview_action_cursor_stale') {
+            byId('interview-actions-state').textContent =
+              'Interview actions changed. Reload the first page.';
+          } else {
+            nextInterviewActionsCursor = after;
+            interviewActionsRevision = requestedRevision;
+            byId('next-interview-actions').disabled = after === null;
+            byId('interview-actions-state').textContent =
+              after === null ? 'Load interview actions to retry.' :
+                'Next page failed. Retry Next interview actions.';
+          }
         }
         throw error;
       } finally {

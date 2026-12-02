@@ -1622,3 +1622,18 @@ status before reconciliation. Inbox reads do not create storage, advance the loo
 acquire execution leases, or call the calendar provider.
 Next: add spawned-process and concurrent-version regressions for inbox discovery versus
 candidate prompt/reconciliation, then exact-head CI and independent code/security review.
+
+
+
+Candidate interview-action pagination hardening (ADR 0138): the inbox now carries a
+durable owner-scoped revision across approval and reconciliation pages. SQLite triggers
+advance it transactionally for action insert/delete, candidate-visible payload/version
+changes, phase transitions, run identity changes and both sides of owner transfer;
+execution-lease heartbeat metadata does not invalidate the visible collection. The
+revision and bounded phase CTEs share one read-only snapshot. Continuations require the
+exact canonical revision and stale cursors return a sanitized HTTP 409. The browser
+clears stale pages and reloads from page one, while transient failures preserve the
+cursor/revision pair. Writable startup backfills legacy rows; read-only discovery never
+migrates. Next: spawned-process concurrency regressions for simultaneous candidate
+inbox discovery, approval-prompt refresh and reconciliation against a changing run
+version, then durable execution leases for provider operations.

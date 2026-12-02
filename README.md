@@ -1062,3 +1062,15 @@ snapshot-consistent bounded CTE query; this avoids an unbounded sort over a
 multi-phase result set. The browser renders the inbox with
 text nodes, selects the run/version, loads a fresh prompt for approvals, and refreshes
 status before reconciliation.
+
+
+
+Candidate interview-action pagination is now fenced to a durable owner-scoped
+collection revision. SQLite write triggers advance the revision when an interview
+action is created, deleted, changes phase/payload/version or run identity, or changes
+owner; both sides of an owner transfer advance. The revision and both bounded phase
+streams are read in one read-only transaction. Every continuation must include the
+exact canonical revision returned by the first page. Stale pages return a sanitized
+HTTP 409 and the browser reloads from page one; transient failures preserve the exact
+cursor/revision pair for retry. Legacy active actions are backfilled only during
+writable repository startup. Inbox discovery remains read-only and provider-free.
