@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,7 @@ class ExternalActionService:
         *,
         execution_allowed: Callable[[], bool] | None = None,
         execution_lease_seconds: float = 60.0,
+        execution_max_duration_seconds: float = 900.0,
     ) -> None:
         if (
             isinstance(execution_lease_seconds, bool)
@@ -50,10 +52,20 @@ class ExternalActionService:
             or execution_lease_seconds < 1.0
         ):
             raise ValueError("execution_lease_seconds must be a finite number >= 1.")
+        if (
+            isinstance(execution_max_duration_seconds, bool)
+            or not isinstance(execution_max_duration_seconds, (int, float))
+            or not math.isfinite(execution_max_duration_seconds)
+            or execution_max_duration_seconds < execution_lease_seconds
+        ):
+            raise ValueError(
+                "execution_max_duration_seconds must be finite and >= execution_lease_seconds."
+            )
         self._repository = repository
         self._adapter = adapter
         self._execution_allowed = execution_allowed
         self._execution_lease_seconds = float(execution_lease_seconds)
+        self._execution_max_duration_seconds = float(execution_max_duration_seconds)
 
     def prepare(
         self,
@@ -223,9 +235,12 @@ class ExternalActionService:
         """Renew a file-backed lease from a connection owned by the heartbeat thread."""
         stop = threading.Event()
         interval = max(0.1, self._execution_lease_seconds / 3.0)
+        deadline = time.monotonic() + self._execution_max_duration_seconds
 
         def renew() -> None:
             while not stop.wait(interval):
+                if time.monotonic() >= deadline:
+                    return
                 expiry = datetime.now(timezone.utc) + timedelta(
                     seconds=self._execution_lease_seconds
                 )
