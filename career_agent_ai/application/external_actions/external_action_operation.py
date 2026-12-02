@@ -62,7 +62,11 @@ class ExternalActionOperation:
             owner = self.execution_owner.strip()
             if not owner or len(owner) > 128:
                 raise ValueError("execution_owner must contain 1 to 128 characters.")
-            if self.execution_lease_expires_at is None or self.execution_lease_expires_at.tzinfo is None:
+            if (
+                not isinstance(self.execution_lease_expires_at, datetime)
+                or self.execution_lease_expires_at.tzinfo is None
+                or self.execution_lease_expires_at.utcoffset() is None
+            ):
                 raise ValueError("Execution lease expiry must be timezone-aware.")
             if self.status != ExternalActionStatus.IN_PROGRESS:
                 raise ValueError("Only an in-progress operation may hold an execution lease.")
