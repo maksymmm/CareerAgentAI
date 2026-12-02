@@ -1592,3 +1592,18 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Candidate calendar decision dashboard and evidence-gated recovery are now implemented
+on the isolated follow-up to the version-bound HTTP action API. The browser binds
+accept/decline/reschedule to the selected event version, validates explicit-offset
+reschedule timestamps against the IANA time zone, and requires a fresh confirmation.
+After 202, the durable pending action is rediscovered after reload; the UI blocks new
+actions until PRESENT/ABSENT sandbox evidence is reconciled. A verified no-effect
+result allows only a same-intent retry, while unknown evidence stays blocked. The
+read-only discovery projection omits operation/provider identifiers. Regression tests
+cover HTTP ownership, strict bodies, restart discovery, timeout-after-effect recovery,
+no-effect retry, browser reschedule, and one-attempt/one-effect invariants.
+
+Next: exact-head full CI and independent review, then harden candidate decline and
+reschedule reconciliation under spawned-process races and provider-evidence corruption.
