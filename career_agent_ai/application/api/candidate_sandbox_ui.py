@@ -899,7 +899,7 @@ _HTML = r"""<!doctype html>
     }
     function bindEvidenceIdentifier(id, attestationId, buttons) {
       byId(id).addEventListener('input', () => {
-        setReconciliationAttestation(attestationId, false);
+        byId(attestationId).checked = false;
         for (const button of buttons) byId(button).disabled = true;
       });
     }
