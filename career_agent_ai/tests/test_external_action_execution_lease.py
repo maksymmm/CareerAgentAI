@@ -167,6 +167,15 @@ def test_expired_execution_is_reconciled_without_provider_replay(tmp_path):
     )
     database.connection.commit()
 
+    with pytest.raises(OperationConflictError, match="lease expired"):
+        repository.finish_execution(
+            "operation-expired",
+            "worker-old",
+            old.execution_fence,
+            ExternalActionStatus.SUCCEEDED,
+            result={"provider_reference": "late-effect"},
+        )
+
     adapter = CountingAdapter()
     service = ExternalActionService(repository, adapter)
     recovered = service.execute("operation-expired", human_approved=True)
@@ -419,6 +428,59 @@ def test_repository_rejects_expired_claim_and_invalid_lease_owner():
             "worker",
             datetime.now(timezone.utc) - timedelta(seconds=1),
         )
+    database.close()
+
+
+def test_file_backed_lease_renewal_rejects_wrong_owner_and_stale_fence(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "lease-owner.sqlite"))
+    repository = SQLiteExternalActionOperationRepository(database)
+    repository.create(ExternalActionOperation("operation-owner", "application", {}))
+    claimed = repository.claim_execution(
+        "operation-owner",
+        "worker-current",
+        datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
+    expiry = datetime.now(timezone.utc) + timedelta(minutes=2)
+
+    assert repository.renew_execution_lease(
+        "operation-owner",
+        "worker-other",
+        claimed.execution_fence,
+        expiry,
+    ) is False
+    assert repository.renew_execution_lease(
+        "operation-owner",
+        "worker-current",
+        claimed.execution_fence + 1,
+        expiry,
+    ) is False
+    database.close()
+
+
+def test_malformed_lease_expiry_is_reconciled_fail_closed(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "malformed-lease.sqlite"))
+    repository = SQLiteExternalActionOperationRepository(database)
+    repository.create(ExternalActionOperation("operation-malformed", "application", {}))
+    repository.claim_execution(
+        "operation-malformed",
+        "worker-malformed",
+        datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
+    database.connection.execute(
+        "UPDATE external_action_operations SET execution_lease_expires_at = ? "
+        "WHERE operation_id = ?",
+        ("not-a-timestamp", "operation-malformed"),
+    )
+    database.connection.commit()
+
+    recovered = repository.reconcile_expired_execution(
+        "operation-malformed",
+        datetime.now(timezone.utc),
+        error="Malformed lease expiry requires provider reconciliation.",
+    )
+    assert recovered.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert recovered.execution_owner is None
+    assert recovered.execution_lease_expires_at is None
     database.close()
 
 
