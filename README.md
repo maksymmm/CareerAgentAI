@@ -1043,3 +1043,15 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Bounded Operator Issue Visibility
+
+The authenticated read-only `GET /v1/operational/issues` endpoint returns bounded pages
+(default 100, maximum 200) with an offset cap of 10,000. It reports the total issue count
+and whether another page exists. Durable run and provider-operation identifiers are
+never serialized: each issue receives a token-bound HMAC reference that is stable for
+the same operator credential. Public details are allowlisted to workflow phase, status,
+and candidate execution-lease state; provider errors and private identifiers remain
+internal. Expired and malformed candidate execution leases are surfaced as distinct
+error-level issue types. The endpoint remains read-only and uses `Cache-Control: no-store`.

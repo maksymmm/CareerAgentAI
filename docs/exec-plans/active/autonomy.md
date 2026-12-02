@@ -1606,3 +1606,16 @@ cover the local SQLite sandbox only, not multi-host locking or remote provider
 consistency. Exact-head full CI and independent review are required before merge.
 Next: add bounded operator-facing visibility for expired candidate execution leases and
 reconciliation-required provider operations without exposing private candidate/provider IDs.
+
+
+Operator-facing recovery visibility completed on the candidate-interview crash-recovery
+stack: `GET /v1/operational/issues` now distinguishes expired and malformed candidate
+execution leases from ordinary stale runs and reconciliation-required provider actions.
+The response is bounded (default 100, maximum 200, offset maximum 10,000), reports the
+total and next-page metadata, and never emits raw run IDs, operation IDs, provider IDs,
+or persisted error text. Per-operator HMAC references permit correlation without
+disclosing durable identifiers; public detail fields are an explicit allowlist. OpenAPI,
+read-only/no-store behavior, invalid pagination, token-bound references, and the exact
+PR-head CI checkout are regression-protected.
+Next: continue the owner-scoped candidate interview-action inbox and version-bound
+reconciliation workflow; do not expose operational references as candidate controls.

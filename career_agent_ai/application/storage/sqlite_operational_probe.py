@@ -115,16 +115,28 @@ class SQLiteOperationalProbe:
         issues: list[OperationalIssue] = []
         for run_id, raw_payload, raw_updated, claim_owner, raw_claim_expiry in rows:
             updated = self._parse_timestamp(raw_updated, "career loop")
-            claim_expiry = (
-                None
-                if raw_claim_expiry is None
-                else self._parse_timestamp(raw_claim_expiry, "career loop execution lease")
-            )
-            active_claim = (
-                claim_owner is not None
-                and claim_expiry is not None
-                and claim_expiry > now
-            )
+            if claim_owner is None and raw_claim_expiry is None:
+                lease_state = "unclaimed"
+                claim_expiry = None
+            elif (
+                not isinstance(claim_owner, str)
+                or not claim_owner.strip()
+                or raw_claim_expiry is None
+            ):
+                lease_state = "malformed"
+                claim_expiry = None
+            else:
+                try:
+                    claim_expiry = self._parse_timestamp(
+                        raw_claim_expiry,
+                        "career loop execution lease",
+                    )
+                except ValueError:
+                    lease_state = "malformed"
+                    claim_expiry = None
+                else:
+                    lease_state = "active" if claim_expiry > now else "expired"
+            active_claim = lease_state == "active"
             try:
                 payload = json.loads(raw_payload)
             except (TypeError, json.JSONDecodeError) as exc:
@@ -154,17 +166,31 @@ class SQLiteOperationalProbe:
                 )
             elif (
                 phase != "complete"
-                and pending is None
-                and updated < cutoff
                 and not active_claim
+                and (
+                    lease_state in {"expired", "malformed"}
+                    or (pending is None and updated < cutoff)
+                )
             ):
+                if lease_state == "expired":
+                    issue_type = "career_loop_execution_lease_expired"
+                    severity = OperationalSeverity.ERROR
+                elif lease_state == "malformed":
+                    issue_type = "career_loop_execution_lease_malformed"
+                    severity = OperationalSeverity.ERROR
+                else:
+                    issue_type = "career_loop_stuck"
+                    severity = OperationalSeverity.WARNING
                 issues.append(
                     OperationalIssue(
-                        issue_type="career_loop_stuck",
+                        issue_type=issue_type,
                         entity_id=str(run_id),
-                        severity=OperationalSeverity.WARNING,
+                        severity=severity,
                         updated_at=updated,
-                        details={"phase": phase},
+                        details={
+                            "phase": phase,
+                            "execution_lease_state": lease_state,
+                        },
                     )
                 )
         return issues

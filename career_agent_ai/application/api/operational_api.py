@@ -2,13 +2,38 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 
+from career_agent_ai.application.career.autonomous_loop_models import CareerLoopPhase
+from career_agent_ai.application.external_actions.external_action_operation import (
+    ExternalActionStatus,
+)
 from career_agent_ai.application.observability import OperationalProbe
+
+
+_DEFAULT_ISSUE_LIMIT = 100
+_MAX_ISSUE_LIMIT = 200
+_MAX_ISSUE_OFFSET = 10_000
+_PUBLIC_DETAIL_FIELDS = frozenset({
+    "status",
+    "phase",
+    "execution_lease_state",
+})
+_PUBLIC_ISSUE_TYPES = frozenset({
+    "external_action_reconciliation_required",
+    "external_action_failed",
+    "external_action_stuck_in_progress",
+    "external_action_stale_prepared",
+    "career_loop_failed",
+    "career_loop_stuck",
+    "career_loop_execution_lease_expired",
+    "career_loop_execution_lease_malformed",
+})
 
 
 class OperationalApiService:
@@ -27,8 +52,14 @@ class OperationalApiService:
         """Return a minimal liveness payload without exposing secrets."""
         return {"status": "ok"}
 
-    def issues(self, *, stale_after_seconds: int) -> dict[str, Any]:
-        """Return failed/ambiguous/stuck work as a JSON-safe document."""
+    def issues(
+        self,
+        *,
+        stale_after_seconds: int,
+        limit: int = _DEFAULT_ISSUE_LIMIT,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Return one bounded page of failed, ambiguous, and stuck work."""
         if (
             not isinstance(stale_after_seconds, int)
             or isinstance(stale_after_seconds, bool)
@@ -36,16 +67,37 @@ class OperationalApiService:
             or stale_after_seconds > 604_800
         ):
             raise ValueError("stale_after_seconds must be between 1 and 604800.")
+        if (
+            not isinstance(limit, int)
+            or isinstance(limit, bool)
+            or limit < 1
+            or limit > _MAX_ISSUE_LIMIT
+        ):
+            raise ValueError(f"limit must be between 1 and {_MAX_ISSUE_LIMIT}.")
+        if (
+            not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or offset < 0
+            or offset > _MAX_ISSUE_OFFSET
+        ):
+            raise ValueError(f"offset must be between 0 and {_MAX_ISSUE_OFFSET}.")
         now = self._clock()
         if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("operational API clock must return a timezone-aware datetime.")
         now = now.astimezone(timezone.utc)
-        issues = self._probe.inspect(
+        all_issues = self._probe.inspect(
             now=now,
             stale_after_seconds=stale_after_seconds,
         )
+        issue_count = len(all_issues)
+        page = all_issues[offset : offset + limit]
+        next_position = offset + len(page)
+        has_more = next_position < issue_count and next_position < _MAX_ISSUE_OFFSET
         return {
             "generated_at": now.isoformat(),
+            "issue_count": issue_count,
+            "has_more": has_more,
+            "next_offset": next_position if has_more else None,
             "issues": [
                 {
                     "issue_type": issue.issue_type,
@@ -54,7 +106,7 @@ class OperationalApiService:
                     "updated_at": issue.updated_at.astimezone(timezone.utc).isoformat(),
                     "details": dict(issue.details),
                 }
-                for issue in issues
+                for issue in page
             ],
         }
 
@@ -81,6 +133,112 @@ class OperationalWSGIApp:
         except UnicodeEncodeError as exc:
             raise ValueError("bearer_token must contain ASCII characters only.") from exc
         return token_bytes
+
+    def _public_issue_page(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Replace private durable IDs with token-bound opaque references."""
+        raw_issues = payload.get("issues")
+        if not isinstance(raw_issues, list):
+            raise TypeError("operational issue page must contain an issues list.")
+        issue_count = payload.get("issue_count", len(raw_issues))
+        has_more = payload.get("has_more", False)
+        next_offset = payload.get("next_offset")
+        generated_at = payload.get("generated_at")
+        if (
+            not isinstance(issue_count, int)
+            or isinstance(issue_count, bool)
+            or issue_count < len(raw_issues)
+            or not isinstance(has_more, bool)
+            or (next_offset is not None and (
+                not isinstance(next_offset, int)
+                or isinstance(next_offset, bool)
+                or next_offset < len(raw_issues)
+                or next_offset > _MAX_ISSUE_OFFSET
+                or next_offset >= issue_count
+            ))
+            or has_more != (next_offset is not None)
+            or not isinstance(generated_at, str)
+        ):
+            raise ValueError("operational issue page metadata is malformed.")
+        try:
+            generated = datetime.fromisoformat(generated_at)
+        except ValueError as exc:
+            raise ValueError("operational issue generation time is malformed.") from exc
+        if generated.tzinfo is None or generated.utcoffset() is None:
+            raise ValueError("operational issue generation time must be timezone-aware.")
+        public_issues: list[dict[str, Any]] = []
+        for issue in raw_issues:
+            if not isinstance(issue, Mapping):
+                raise TypeError("operational issue entry must be an object.")
+            issue_type = issue.get("issue_type")
+            entity_id = issue.get("entity_id")
+            severity = issue.get("severity")
+            updated_at = issue.get("updated_at")
+            details = issue.get("details", {})
+            if (
+                not isinstance(issue_type, str)
+                or not issue_type
+                or issue_type not in _PUBLIC_ISSUE_TYPES
+                or not isinstance(entity_id, str)
+                or not entity_id
+                or severity not in {"warning", "error"}
+                or not isinstance(updated_at, str)
+                or not isinstance(details, Mapping)
+            ):
+                raise ValueError("operational issue entry is malformed.")
+            try:
+                updated = datetime.fromisoformat(updated_at)
+            except ValueError as exc:
+                raise ValueError("operational issue timestamp is malformed.") from exc
+            if updated.tzinfo is None or updated.utcoffset() is None:
+                raise ValueError("operational issue timestamp must be timezone-aware.")
+            # Validate the complete internal object before applying the public allowlist.
+            json.dumps(dict(details), ensure_ascii=False, allow_nan=False)
+            safe_details: dict[str, str] = {}
+            for field in _PUBLIC_DETAIL_FIELDS:
+                value = details.get(field)
+                if value is not None:
+                    if not isinstance(value, str):
+                        raise TypeError("operational issue detail is malformed.")
+                    if field == "status" and value not in {
+                        item.value for item in ExternalActionStatus
+                    }:
+                        raise ValueError("operational action status is unknown.")
+                    if field == "phase" and value not in {
+                        item.value for item in CareerLoopPhase
+                    }:
+                        raise ValueError("operational career phase is unknown.")
+                    if field == "execution_lease_state" and value not in {
+                        "unclaimed",
+                        "expired",
+                        "malformed",
+                    }:
+                        raise ValueError("operational lease state is unknown.")
+                    safe_details[field] = value
+            reference_material = (
+                b"career-agent-operational-issue-v1\0"
+                + issue_type.encode("utf-8")
+                + b"\0"
+                + entity_id.encode("utf-8")
+            )
+            reference = hmac.new(
+                self._bearer_token,
+                reference_material,
+                hashlib.sha256,
+            ).hexdigest()[:24]
+            public_issues.append({
+                "issue_ref": "oi_" + reference,
+                "issue_type": issue_type,
+                "severity": severity,
+                "updated_at": updated_at,
+                "details": safe_details,
+            })
+        return {
+            "generated_at": generated_at,
+            "issue_count": issue_count,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "issues": public_issues,
+        }
 
     def __call__(
         self,
@@ -140,12 +298,37 @@ class OperationalWSGIApp:
                     raise ValueError(
                         "stale_after_seconds must be between 1 and 604800."
                     )
+                limit_values = query.get("limit", [str(_DEFAULT_ISSUE_LIMIT)])
+                if len(limit_values) != 1:
+                    raise ValueError("limit must be supplied at most once.")
                 try:
-                    payload = self._service.issues(stale_after_seconds=stale)
+                    limit = int(limit_values[0])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("limit must be an integer.") from exc
+                if limit < 1 or limit > _MAX_ISSUE_LIMIT:
+                    raise ValueError(f"limit must be between 1 and {_MAX_ISSUE_LIMIT}.")
+                offset_values = query.get("offset", ["0"])
+                if len(offset_values) != 1:
+                    raise ValueError("offset must be supplied at most once.")
+                try:
+                    offset = int(offset_values[0])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("offset must be an integer.") from exc
+                if offset < 0 or offset > _MAX_ISSUE_OFFSET:
+                    raise ValueError(
+                        f"offset must be between 0 and {_MAX_ISSUE_OFFSET}."
+                    )
+                try:
+                    payload = self._service.issues(
+                        stale_after_seconds=stale,
+                        limit=limit,
+                        offset=offset,
+                    )
+                    public_payload = self._public_issue_page(payload)
                     return self._respond(
                         start_response,
                         "200 OK",
-                        payload,
+                        public_payload,
                     )
                 except Exception:
                     return self._respond(
@@ -196,13 +379,36 @@ def openapi_document() -> dict[str, Any]:
     """Return the OpenAPI 3.1 contract for the read-only operational endpoints."""
     issue_schema = {
         "type": "object",
-        "required": ["issue_type", "entity_id", "severity", "updated_at", "details"],
+        "required": ["issue_ref", "issue_type", "severity", "updated_at", "details"],
         "properties": {
-            "issue_type": {"type": "string"},
-            "entity_id": {"type": "string"},
+            "issue_ref": {
+                "type": "string",
+                "pattern": "^oi_[0-9a-f]{24}$",
+            },
+            "issue_type": {
+                "type": "string",
+                "enum": sorted(_PUBLIC_ISSUE_TYPES),
+            },
             "severity": {"type": "string", "enum": ["warning", "error"]},
             "updated_at": {"type": "string", "format": "date-time"},
-            "details": {"type": "object", "additionalProperties": True},
+            "details": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": [item.value for item in ExternalActionStatus],
+                    },
+                    "phase": {
+                        "type": "string",
+                        "enum": [item.value for item in CareerLoopPhase],
+                    },
+                    "execution_lease_state": {
+                        "type": "string",
+                        "enum": ["unclaimed", "expired", "malformed"],
+                    },
+                },
+                "additionalProperties": False,
+            },
         },
         "additionalProperties": False,
     }
@@ -258,7 +464,29 @@ def openapi_document() -> dict[str, Any]:
                                 "maximum": 604800,
                                 "default": 3600,
                             },
-                        }
+                        },
+                        {
+                            "name": "limit",
+                            "in": "query",
+                            "required": False,
+                            "schema": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 200,
+                                "default": 100,
+                            },
+                        },
+                        {
+                            "name": "offset",
+                            "in": "query",
+                            "required": False,
+                            "schema": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 10000,
+                                "default": 0,
+                            },
+                        },
                     ],
                     "responses": {
                         "200": {
@@ -267,11 +495,27 @@ def openapi_document() -> dict[str, Any]:
                                 "application/json": {
                                     "schema": {
                                         "type": "object",
-                                        "required": ["generated_at", "issues"],
+                                        "required": [
+                                            "generated_at",
+                                            "issue_count",
+                                            "has_more",
+                                            "next_offset",
+                                            "issues",
+                                        ],
                                         "properties": {
                                             "generated_at": {
                                                 "type": "string",
                                                 "format": "date-time",
+                                            },
+                                            "issue_count": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                            },
+                                            "has_more": {"type": "boolean"},
+                                            "next_offset": {
+                                                "type": ["integer", "null"],
+                                                "minimum": 0,
+                                                "maximum": 10000,
                                             },
                                             "issues": {
                                                 "type": "array",
