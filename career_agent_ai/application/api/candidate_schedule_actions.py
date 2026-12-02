@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from hashlib import sha256
 from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import parse_qsl
 
 from career_agent_ai.application.external_actions import (
     ExternalActionService,
@@ -17,6 +19,9 @@ from career_agent_ai.application.external_actions.external_action_repository imp
 from career_agent_ai.application.scheduling import (
     ScheduleStatus,
     SchedulingService,
+)
+from career_agent_ai.application.scheduling.calendar_adapter import (
+    CalendarReconciliationEvidenceError,
 )
 from career_agent_ai.application.scheduling.models import (
     normalize_aware_datetime,
@@ -419,6 +424,283 @@ class CandidateScheduleActionWSGIApp:
         )
         return [body]
 
+
+
+class CandidateScheduleRecoveryWSGIApp:
+    """Expose owner-scoped pending-action discovery and evidence-only reconciliation."""
+
+    DISCOVERY_PATH = "/v1/candidate/schedule-action"
+    RECONCILE_PATH = "/v1/candidate/schedule-action/reconcile"
+
+    def __init__(
+        self,
+        delegate: Callable[[Mapping[str, Any], Callable[..., Any]], Iterable[bytes]],
+        *,
+        database_path: str,
+        resolve_bearer: Callable[[str], str | None],
+        outcome_plan: SandboxCalendarOutcomePlan | None = None,
+    ) -> None:
+        if not callable(delegate):
+            raise TypeError("delegate must be callable.")
+        if not isinstance(database_path, str) or not database_path:
+            raise ValueError("database_path must be non-empty text.")
+        if not callable(resolve_bearer):
+            raise TypeError("resolve_bearer must be callable.")
+        self._delegate = delegate
+        self._database_path = database_path
+        self._resolve_bearer = resolve_bearer
+        self._outcome_plan = outcome_plan
+
+    def __call__(self, environ, start_response):
+        path = environ.get("PATH_INFO")
+        if path not in {self.DISCOVERY_PATH, self.RECONCILE_PATH}:
+            return self._delegate(environ, start_response)
+        method = environ.get("REQUEST_METHOD")
+        expected = "GET" if path == self.DISCOVERY_PATH else "POST"
+        if method != expected:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response,
+                "405 Method Not Allowed",
+                {"error": "method_not_allowed"},
+                [("Allow", expected)],
+            )
+        if path == self.DISCOVERY_PATH:
+            return self._discover(environ, start_response)
+        return self._reconcile(environ, start_response)
+
+    def _authorize(self, environ, start_response) -> str | None:
+        authorization = environ.get("HTTP_AUTHORIZATION", "")
+        scheme, separator, credentials = (
+            authorization.partition(" ")
+            if isinstance(authorization, str)
+            else ("", "", "")
+        )
+        token = credentials.strip() if separator and scheme.casefold() == "bearer" else ""
+        try:
+            user_id = self._resolve_bearer(token) if token else None
+        except Exception:
+            CandidateScheduleActionWSGIApp._respond(
+                start_response, "500 Internal Server Error", {"error": "internal_error"}
+            )
+            return None
+        if not isinstance(user_id, str) or not user_id:
+            CandidateScheduleActionWSGIApp._respond(
+                start_response,
+                "401 Unauthorized",
+                {"error": "unauthorized"},
+                [("WWW-Authenticate", "Bearer")],
+            )
+            return None
+        try:
+            canonical = validate_schedule_identifier(user_id, "user_id")
+            if canonical != user_id:
+                raise ValueError("user identity is not canonical.")
+        except (TypeError, ValueError):
+            CandidateScheduleActionWSGIApp._respond(
+                start_response,
+                "401 Unauthorized",
+                {"error": "unauthorized"},
+                [("WWW-Authenticate", "Bearer")],
+            )
+            return None
+        return user_id
+
+    def _discover(self, environ, start_response):
+        user_id = self._authorize(environ, start_response)
+        if user_id is None:
+            return []
+        query = environ.get("QUERY_STRING", "")
+        try:
+            if (
+                not isinstance(query, str)
+                or len(query) > 2500
+                or re.search(r"%(?![0-9A-Fa-f]{2})", query)
+            ):
+                raise ValueError("invalid query")
+            pairs = parse_qsl(
+                query,
+                keep_blank_values=True,
+                strict_parsing=True,
+                max_num_fields=1,
+                errors="strict",
+            )
+            if len(pairs) != 1 or pairs[0][0] != "event_id":
+                raise ValueError("event_id is required")
+            event_id = pairs[0][1]
+            if validate_schedule_identifier(event_id, "event_id") != event_id:
+                raise ValueError("event_id is not canonical")
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "400 Bad Request", {"error": "invalid_request"}
+            )
+        try:
+            projection = SQLiteCandidateSchedule(self._database_path).get_pending_action(
+                event_id, user_id=user_id
+            )
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "200 OK", projection
+            )
+        except KeyError:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "404 Not Found", {"error": "not_found"}
+            )
+        except (TypeError, ValueError):
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "409 Conflict", {"error": "schedule_action_unavailable"}
+            )
+        except Exception:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "500 Internal Server Error", {"error": "internal_error"}
+            )
+
+    def _reconcile(self, environ, start_response):
+        if environ.get("QUERY_STRING", "") != "":
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "400 Bad Request", {"error": "invalid_request"}
+            )
+        user_id = self._authorize(environ, start_response)
+        if user_id is None:
+            return []
+        media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
+        if media_type.strip().casefold() != "application/json":
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "415 Unsupported Media Type",
+                {"error": "unsupported_media_type"},
+            )
+        try:
+            payload = CandidateScheduleActionWSGIApp._read_json(environ)
+            if "completed" not in payload or type(payload["completed"]) is not bool:
+                raise ValueError("completed must be a boolean")
+            completed = payload["completed"]
+            decision_payload = dict(payload)
+            del decision_payload["completed"]
+            decision = CandidateScheduleActionWSGIApp._validate_payload(decision_payload)
+        except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "400 Bad Request", {"error": "invalid_request"}
+            )
+
+        event_id = decision["event_id"]
+        operation_id = CandidateScheduleActionWSGIApp._operation_id(user_id, decision)
+        try:
+            # Authenticate ownership before opening writable provider storage.
+            SQLiteCandidateSchedule(self._database_path).get_snapshot(
+                event_id, user_id=user_id
+            )
+        except KeyError:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "404 Not Found", {"error": "not_found"}
+            )
+        except Exception:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "500 Internal Server Error", {"error": "internal_error"}
+            )
+
+        database = None
+        try:
+            database = SQLiteDatabase(self._database_path)
+            repository = SQLiteSchedulingRepository(database)
+            event = repository.get(event_id)
+            if event is None or event.candidate_id != user_id:
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "404 Not Found", {"error": "not_found"}
+                )
+            operations = SQLiteExternalActionOperationRepository(database)
+            operation = operations.get(operation_id)
+            if operation is None:
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "404 Not Found", {"error": "not_found"}
+                )
+            if operation.status == ExternalActionStatus.SUCCEEDED and completed:
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "200 OK",
+                    {"schema_version": 1, "outcome": "completed"},
+                )
+            if operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED:
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "409 Conflict",
+                    {"error": "schedule_action_conflict"},
+                )
+
+            projection = SQLiteCandidateSchedule(self._database_path).get_pending_action(
+                event_id, user_id=user_id
+            )
+            if (
+                projection.get("outcome") != "pending"
+                or projection.get("action") != decision["decision"]
+                or projection.get("source_state_version") != decision["state_version"]
+                or projection.get("operation_status") != "reconciliation_required"
+            ):
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "409 Conflict",
+                    {"error": "schedule_action_conflict"},
+                )
+            if decision["decision"] == "reschedule":
+                target = projection.get("target")
+                expected_target = {
+                    "start_at": decision["start_at"].isoformat(),
+                    "end_at": None if decision["end_at"] is None else decision["end_at"].isoformat(),
+                    "timezone_name": decision["timezone_name"],
+                }
+                if target != expected_target:
+                    return CandidateScheduleActionWSGIApp._respond(
+                        start_response, "409 Conflict",
+                        {"error": "schedule_action_conflict"},
+                    )
+            elif projection.get("target") is not None:
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "409 Conflict",
+                    {"error": "schedule_action_conflict"},
+                )
+
+            provider = SQLiteSandboxCalendarProvider(database, self._outcome_plan)
+            service = SchedulingService(
+                repository,
+                provider,
+                ExternalActionService(
+                    operations,
+                    SchedulingService.action_adapter(provider, repository),
+                ),
+                require_provider_evidence=True,
+            )
+            resolved = service.resolve_reconciliation(
+                operation_id, completed=completed
+            )
+            if resolved.status == ExternalActionStatus.SUCCEEDED:
+                outcome = "completed"
+            elif resolved.status == ExternalActionStatus.PREPARED:
+                outcome = "not_completed"
+            else:
+                return CandidateScheduleActionWSGIApp._respond(
+                    start_response, "409 Conflict",
+                    {"error": "schedule_action_conflict"},
+                )
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "200 OK",
+                {"schema_version": 1, "outcome": outcome},
+            )
+        except (
+            CalendarReconciliationEvidenceError,
+            OperationConflictError,
+            SchedulingOperationConflict,
+            SchedulingConflictError,
+            ValueError,
+        ):
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "409 Conflict",
+                {"error": "schedule_action_conflict"},
+            )
+        except KeyError:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "404 Not Found", {"error": "not_found"}
+            )
+        except Exception:
+            return CandidateScheduleActionWSGIApp._respond(
+                start_response, "500 Internal Server Error", {"error": "internal_error"}
+            )
+        finally:
+            if database is not None:
+                database.close()
 
 def candidate_schedule_action_openapi_paths() -> dict[str, Any]:
     """Return the strict OpenAPI path for candidate-approved calendar decisions."""
