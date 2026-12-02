@@ -656,7 +656,12 @@ class SchedulingService:
         return delivered.provider_event_id
 
     def accept(
-        self, operation_id: str, event_id: str, *, human_approved: bool
+        self,
+        operation_id: str,
+        event_id: str,
+        *,
+        human_approved: bool,
+        expected_version: int | None = None,
     ) -> ScheduleEvent | None:
         """Accept one exact persisted slot after explicit human approval.
 
@@ -697,7 +702,12 @@ class SchedulingService:
         return self._execute(operation_id, human_approved)
 
     def decline(
-        self, operation_id: str, event_id: str, *, human_approved: bool
+        self,
+        operation_id: str,
+        event_id: str,
+        *,
+        human_approved: bool,
+        expected_version: int | None = None,
     ) -> ScheduleEvent | None:
         """Decline one exact persisted proposal after explicit human approval."""
         self._validate_human_approval(human_approved)
@@ -732,6 +742,7 @@ class SchedulingService:
         end_at: datetime | None,
         timezone_name: str,
         human_approved: bool,
+        expected_version: int | None = None,
     ) -> ScheduleEvent | None:
         """Request one exact replacement slot after explicit human approval.
 
