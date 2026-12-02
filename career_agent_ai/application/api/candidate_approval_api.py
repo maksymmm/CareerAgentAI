@@ -1057,7 +1057,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                         "required": ["run_id", "state_version", "phase", "action_kind", "title", "event_id", "employer", "event_type", "location", "local_date", "local_start_time", "timezone", "status"],
                                         "properties": {
                                             "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                                            "state_version": {"type": "integer", "minimum": 0, "maximum": (1 << 63) - 1},
+                                            "state_version": {"type": "integer", "minimum": 1, "maximum": (1 << 63) - 1},
                                             "phase": {"enum": ["interview_approval", "interview_reconciliation"]},
                                             "action_kind": {"enum": ["approve_interview", "reconcile_interview_response"]},
                                             "title": {"type": "string", "minLength": 1, "maxLength": 500},
