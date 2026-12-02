@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -73,6 +73,37 @@ def validate_timezone_name(value: str) -> str:
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise ValueError("timezone_name must be a valid IANA timezone.") from exc
     return normalized
+
+
+def validate_datetime_timezone_offset(
+    value: datetime, timezone_name: str, field: str
+) -> datetime:
+    """Require an explicit local timestamp offset to match its IANA timezone."""
+    if not isinstance(value, datetime):
+        raise TypeError(f"{field} must be a datetime.")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field} must include an explicit UTC offset.")
+    normalized_timezone = validate_timezone_name(timezone_name)
+    if normalized_timezone != timezone_name:
+        raise ValueError("timezone_name must be canonical.")
+    local = value.astimezone(ZoneInfo(normalized_timezone))
+    if (
+        local.replace(tzinfo=None) != value.replace(tzinfo=None)
+        or local.utcoffset() != value.utcoffset()
+    ):
+        raise ValueError(f"{field} offset does not match timezone_name.")
+    return value
+
+
+def validate_canonical_utc_datetime(value: datetime, field: str) -> datetime:
+    """Reject non-UTC offsets in durable timestamps before normalization hides them."""
+    if not isinstance(value, datetime):
+        raise TypeError(f"{field} must be a datetime.")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field} must be timezone-aware.")
+    if value.utcoffset() != timedelta(0):
+        raise ValueError(f"{field} must use the canonical UTC offset.")
+    return value
 
 
 class ScheduleEventType(str, Enum):
