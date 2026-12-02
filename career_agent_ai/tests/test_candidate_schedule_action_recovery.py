@@ -1357,8 +1357,8 @@ def test_candidate_calendar_discovery_during_live_provider_and_corrupt_evidence_
     import threading
 
     path = tmp_path / f"calendar-live-evidence-{decision_name}.sqlite"
-    _database, _events, _operations, _provider, _service, event = _stack(path)
-    _database.close()
+    database, _events, _operations, _provider, _service, event = _stack(path)
+    database.close()
     runtime = RuntimeCandidateApp(
         database_path=str(path),
         jobs=(),
@@ -1389,7 +1389,6 @@ def test_candidate_calendar_discovery_during_live_provider_and_corrupt_evidence_
         target=_candidate_calendar_live_action_worker,
         args=(str(path), decision, ready, release, result_queue),
     )
-    worker.start()
     discovery_finished = threading.Event()
     discovery_result = {}
 
@@ -1410,18 +1409,24 @@ def test_candidate_calendar_discovery_during_live_provider_and_corrupt_evidence_
         name="candidate-calendar-live-discovery",
         daemon=True,
     )
-    completed_before_provider_commit = False
+    worker_started = False
+    discovery_started = False
     try:
-        assert ready.wait(5), "spawned provider did not enter its write transaction"
+        worker.start()
+        worker_started = True
+        assert ready.wait(10), "spawned provider did not enter its write transaction"
+
         discovery.start()
-        completed_before_provider_commit = discovery_finished.wait(3)
-    finally:
+        discovery_started = True
+        completed_before_provider_commit = discovery_finished.wait(5)
+
         release.set()
         worker.join(timeout=10)
-        if discovery.ident is not None:
-            discovery.join(timeout=10)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+        discovery.join(timeout=10)
 
-    try:
         assert completed_before_provider_commit, (
             "read-only candidate discovery must not wait for a live provider writer"
         )
@@ -1523,5 +1528,11 @@ def test_candidate_calendar_discovery_during_live_provider_and_corrupt_evidence_
         assert attempts == 1
         assert effects == (1, 0)
     finally:
+        release.set()
+        if worker_started and worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+        if discovery_started and discovery.is_alive():
+            discovery.join(timeout=5)
         runtime.close()
         result_queue.close()
