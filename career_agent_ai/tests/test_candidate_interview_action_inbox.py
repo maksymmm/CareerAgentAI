@@ -138,6 +138,13 @@ def test_projection_lists_only_owned_interview_actions_in_bounded_keyset_pages(t
     assert second["next_after"] is None
     approval = first["items"][0]
     reconciliation = second["items"][0]
+    expected_item_fields = {
+        "run_id", "state_version", "phase", "action_kind", "title", "event_id",
+        "employer", "event_type", "location", "local_date", "local_start_time",
+        "timezone", "status",
+    }
+    assert set(approval) == expected_item_fields
+    assert set(reconciliation) == expected_item_fields
     assert approval["action_kind"] == "approve_interview"
     assert approval["state_version"] == 1
     assert approval["event_id"] == APPROVAL_DETAILS["event_id"]
@@ -276,9 +283,9 @@ def test_openapi_publishes_strict_interview_action_inbox_without_private_identif
     assert operation["responses"]["200"]["headers"]["Cache-Control"]["schema"] == {
         "const": "no-store"
     }
-    item = operation["responses"]["200"]["content"]["application/json"]["schema"][
-        "properties"
-    ]["items"]["items"]
+    response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert response_schema["additionalProperties"] is False
+    item = response_schema["properties"]["items"]["items"]
     assert item["additionalProperties"] is False
     assert "operation_id" not in item["properties"]
     assert "provider_event_id" not in item["properties"]
@@ -429,3 +436,87 @@ def test_projection_uses_two_indexed_phase_ranges_with_a_bounded_limit(tmp_path)
     assert selects[0].count("LIMIT 3") == 3
     assert "phase IN" not in selects[0]
     assert [item["run_id"] for item in page["items"]] == ["run-approval", "run-reconcile"]
+
+
+@pytest.mark.parametrize(
+    ("target", "field"),
+    [
+        ("item", "operation_id"),
+        ("item", "provider_event_id"),
+        ("item", "unexpected"),
+        ("page", "operation_id"),
+        ("version", "zero"),
+    ],
+)
+def test_candidate_browser_rejects_non_closed_interview_action_responses(
+    target, field
+):
+    pytest.importorskip("playwright.sync_api")
+    from threading import Thread
+    from wsgiref.simple_server import make_server
+
+    from playwright.sync_api import sync_playwright
+
+    item = {
+        "run_id": "run-browser-closed-contract",
+        "state_version": 7,
+        "phase": "interview_approval",
+        "action_kind": "approve_interview",
+        "title": "Approve interview calendar response",
+        "event_id": "event-browser-closed-contract",
+        "employer": "Sandbox GmbH",
+        "event_type": "interview",
+        "location": "Sandbox video room",
+        "local_date": "2026-12-08",
+        "local_start_time": "10:00:00",
+        "timezone": "Europe/Berlin",
+        "status": "proposed",
+    }
+    payload = {"schema_version": 1, "items": [item], "next_after": None}
+    if target == "item":
+        item[field] = "private-value"
+    elif target == "page":
+        payload[field] = "private-value"
+    else:
+        item["state_version"] = 0
+
+    def wsgi(environ, start_response):
+        if environ.get("PATH_INFO") == "/sandbox/candidate":
+            start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+            return [candidate_sandbox_html()]
+        start_response("404 Not Found", [("Content-Type", "application/json")])
+        return [b'{"error":"not_found"}']
+
+    server = make_server("127.0.0.1", 0, wsgi)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+
+            def fulfill_inbox(route):
+                assert route.request.headers.get("authorization") == "Bearer owner-token"
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(payload),
+                )
+
+            page.route("**/v1/candidate/interview-actions*", fulfill_inbox)
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.fill("#token", "owner-token")
+            page.click("#load-interview-actions")
+            page.wait_for_function(
+                "document.querySelector('#interview-actions-state').textContent === "
+                "'Load interview actions to retry.'"
+            )
+
+            assert page.locator("#interview-actions li button").count() == 0
+            assert page.locator("#next-interview-actions").is_disabled()
+            assert "Interview actions request failed." in page.locator("#result").text_content()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
