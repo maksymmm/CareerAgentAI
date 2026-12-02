@@ -604,3 +604,16 @@ def test_candidate_browser_rejects_impossible_interview_datetime():
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+
+def test_projection_rejects_ambiguous_reconciliation_wall_time_without_offset(tmp_path):
+    details = dict(RECONCILIATION_DETAILS)
+    details.update(local_date="2026-10-25", local_start_time="02:30:00")
+    _assert_projection_rejects_interview_details(
+        tmp_path,
+        run_id="run-ambiguous-reconciliation-time",
+        phase=CareerLoopPhase.INTERVIEW_RECONCILIATION,
+        kind=HumanActionKind.RECONCILE_INTERVIEW_RESPONSE,
+        details=details,
+    )

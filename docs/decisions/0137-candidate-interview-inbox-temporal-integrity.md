@@ -27,7 +27,8 @@ commit. Coverage evidence must identify the exact PR head.
   require all optional end fields together; when present, the end instant must
   be strictly later than the start.
 - Apply date/time/zone validation to reconciliation summaries even though they
-  do not expose an offset.
+  do not expose an offset; reject ambiguous local times there because no stored
+  offset is available to identify the intended fold.
 - Independently validate calendar date, wall-time syntax and IANA zone in the
   browser before rendering an inbox item.
 - Check out `github.event.pull_request.head.sha || github.sha` in the CI test

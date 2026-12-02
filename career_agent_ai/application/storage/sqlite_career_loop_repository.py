@@ -825,9 +825,10 @@ class SQLiteCandidateRunStatusProjection:
             if expected_offset is None:
                 raise ValueError("Interview UTC offset is missing.")
 
-        # Test both folds: an ambiguous fall-back wall time is valid when the
-        # explicit offset selects either real occurrence; a spring-forward gap
-        # is invalid because neither fold round-trips to the requested wall time.
+        # Test both folds: an explicit offset selects one occurrence of an
+        # ambiguous fall-back wall time. Without an offset, reconciliation
+        # summaries must be unambiguous; a spring-forward gap never round-trips.
+        valid_instants = []
         for fold in (0, 1):
             candidate = wall_time.replace(tzinfo=zone, fold=fold)
             instant = candidate.astimezone(timezone.utc)
@@ -838,9 +839,14 @@ class SQLiteCandidateRunStatusProjection:
                     expected_offset is None
                     or candidate.utcoffset() == expected_offset
                 )
+                and instant not in valid_instants
             ):
-                return instant
-        raise ValueError("Interview wall time does not match its IANA timezone and offset.")
+                valid_instants.append(instant)
+        if not valid_instants:
+            raise ValueError("Interview wall time does not match its IANA timezone and offset.")
+        if expected_offset is None and len(valid_instants) > 1:
+            raise ValueError("Ambiguous interview wall time requires an explicit UTC offset.")
+        return valid_instants[0]
 
     def list_interview_actions(
         self, *, user_id: str, limit: int = 25, after: str | None = None

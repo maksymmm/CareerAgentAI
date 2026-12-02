@@ -60,8 +60,9 @@ must contain a real ISO calendar date, a canonical seconds-precision local
 wall time, and a resolvable IANA timezone. Approval rows must also bind the
 explicit start/end UTC offsets to an actual occurrence in that timezone.
 Ambiguous fall-back times are accepted only when the stored offset selects a
-real fold; nonexistent spring-forward times, mismatched offsets, partial end
-timestamps, and non-positive intervals fail closed.
+real fold; reconciliation rows without an explicit offset reject ambiguous
+fall-back times. Nonexistent spring-forward times, mismatched offsets, partial
+end timestamps, and non-positive intervals fail closed.
 
 The browser independently rejects impossible calendar dates, malformed wall
 times, and unknown IANA zones before rendering an inbox item. Discovery remains
