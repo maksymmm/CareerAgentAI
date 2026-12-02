@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import multiprocessing as mp
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -40,6 +41,41 @@ class BlockingAdapter:
         if not self.release.wait(timeout=10):
             raise TimeoutError("test adapter was not released")
         return {"provider_reference": "sandbox-effect-1"}
+
+
+class ProcessBlockingAdapter:
+    def __init__(self, entered, release) -> None:
+        self.entered = entered
+        self.release = release
+
+    def execute(
+        self,
+        operation_id: str,
+        action_type: str,
+        payload: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        self.entered.set()
+        if not self.release.wait(timeout=10):
+            raise TimeoutError("spawned provider adapter was not released")
+        return {"provider_reference": "spawned-sandbox-effect"}
+
+
+def _spawn_execute_under_lease(path: str, entered, release, results) -> None:
+    database = SQLiteDatabase(path)
+    try:
+        repository = SQLiteExternalActionOperationRepository(database)
+        service = ExternalActionService(
+            repository,
+            ProcessBlockingAdapter(entered, release),
+            execution_lease_seconds=1.5,
+        )
+        service.prepare("calendar:spawned:1", "calendar_accept", {"event": "spawned"})
+        result = service.execute("calendar:spawned:1", human_approved=True)
+        results.put(("ok", result.status.value))
+    except BaseException as exc:
+        results.put(("error", repr(exc)))
+    finally:
+        database.close()
 
 
 class CountingAdapter:
@@ -149,6 +185,41 @@ def test_live_execution_lease_is_renewed_and_duplicate_cannot_steal_it(tmp_path)
     assert first_result[0].execution_fence == 1
     assert adapter.calls == ["calendar:interview:1"]
     probe_database.close()
+
+
+def test_spawned_process_duplicate_observes_live_lease_without_second_effect(tmp_path):
+    path = str(tmp_path / "spawned-live-lease.sqlite")
+    context = mp.get_context("spawn")
+    entered = context.Event()
+    release = context.Event()
+    results = context.Queue()
+    process = context.Process(
+        target=_spawn_execute_under_lease,
+        args=(path, entered, release, results),
+    )
+    process.start()
+    assert entered.wait(timeout=10)
+
+    database = SQLiteDatabase(path)
+    repository = SQLiteExternalActionOperationRepository(database)
+    duplicate = ExternalActionService(repository, ForbiddenAdapter()).execute(
+        "calendar:spawned:1",
+        human_approved=True,
+    )
+    assert duplicate.status == ExternalActionStatus.IN_PROGRESS
+    assert duplicate.execution_owner
+
+    release.set()
+    process.join(timeout=10)
+    assert not process.is_alive()
+    assert process.exitcode == 0
+    assert results.get(timeout=2) == ("ok", ExternalActionStatus.SUCCEEDED.value)
+
+    completed = repository.get("calendar:spawned:1")
+    assert completed is not None
+    assert completed.status == ExternalActionStatus.SUCCEEDED
+    assert completed.execution_fence == 1
+    database.close()
 
 
 def test_expired_execution_is_reconciled_without_provider_replay(tmp_path):
