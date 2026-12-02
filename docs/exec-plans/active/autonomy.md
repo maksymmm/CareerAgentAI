@@ -1601,3 +1601,12 @@ identities, attempt gaps, contradictory effect outcomes, and invalid replay coun
 fail closed. Rejected replay does not mutate the replay count. The fingerprint remains
 an integrity checksum rather than a keyed MAC. Next: verify this exact branch head with
 full pytest and both coverage gates, then obtain independent code/security review.
+
+Candidate application evidence corruption over HTTP: a production-composed sandbox run now
+commits one synthetic timeout-after-effect, corrupts only the persisted provider-effect
+fingerprint, and proves both submitted=true and submitted=false candidate reconciliation
+claims return the sanitized 409 conflict. The candidate run version/phase, external-action
+status, provider attempt, effect count, and replay counter remain unchanged. The test uses
+request-local SQLite connections and the no-network sandbox submission provider; it never
+retries or replays the provider. Next: extend the same corruption boundary across runtime
+restart and spawned-process reconciliation contention.
