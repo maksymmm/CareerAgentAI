@@ -16,6 +16,9 @@ from career_agent_ai.application.career import (
 )
 from career_agent_ai.application.career.application_submission import PreSubmissionError
 from career_agent_ai.application.external_actions import ExternalActionStatus
+from career_agent_ai.application.external_actions.external_action_repository import (
+    OperationConflictError,
+)
 from career_agent_ai.application.storage.sqlite_sandbox_submission_provider import (
     SandboxOutcome,
     SQLiteSandboxSubmissionProvider,
@@ -385,11 +388,33 @@ def _run_parallel(path, work):
 def test_concurrent_submissions_through_the_service_yield_one_provider_effect(path):
     Stack(path).close()
     outcomes = _run_parallel(path, lambda s: s.service.submit(OP, **_submit_kwargs()))
-    assert any(isinstance(o, dict) for o in outcomes)
-    verifier = Stack(path)
-    assert len(verifier.provider.ledger_entries()) == 1
-    assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
-    verifier.close()
+    assert all(
+        outcome is None
+        or isinstance(outcome, (dict, OperationConflictError))
+        for outcome in outcomes
+    )
+    verifier = Stack(path, evidence=True)
+    try:
+        initial_status = verifier.status()
+        # A concurrent observer can conservatively mark an in-progress call
+        # reconciliation-required before its provider call returns. Accept that
+        # safe outcome only when the authoritative ledger proves PRESENT.
+        assert any(isinstance(outcome, dict) for outcome in outcomes) or (
+            initial_status == REQUIRED
+        )
+        if initial_status == REQUIRED:
+            evidence = verifier.provider.verify_submission(OP)
+            assert evidence.state == EvidenceState.PRESENT
+            verifier.service.resolve_reconciliation(
+                OP,
+                submitted=True,
+                provider_submission_id=evidence.provider_submission_id,
+            )
+        assert verifier.status() == ExternalActionStatus.SUCCEEDED
+        assert len(verifier.provider.ledger_entries()) == 1
+        assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+    finally:
+        verifier.close()
 
 
 def test_concurrent_reconciliations_resolve_once_with_one_provider_effect(path):
