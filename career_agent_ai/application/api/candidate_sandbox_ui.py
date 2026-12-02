@@ -43,6 +43,7 @@ _HTML = r"""<!doctype html>
   <nav aria-label="Candidate dashboard">
     <a href="#start-panel">Start run</a>
     <a href="#inspect-panel">Inspect runs</a>
+    <a href="#interview-actions-title">Interview actions</a>
     <a href="#decision-panel">Pending decision</a>
     <a href="#overview-title">Run overview</a>
     <a href="#applications-title">My applications</a>
@@ -86,6 +87,14 @@ _HTML = r"""<!doctype html>
       <button id="continue" type="button">Continue recovery</button>
     </div>
   </fieldset>
+  <section aria-labelledby="interview-actions-title">
+    <h2 id="interview-actions-title" tabindex="-1">My interview actions</h2>
+    <p class="muted">Owner-scoped interview approvals and reconciliation tasks. This inbox is read-only and never exposes provider or operation identifiers.</p>
+    <button id="load-interview-actions" type="button">Load my interview actions</button>
+    <ul id="interview-actions" aria-label="My interview actions" aria-busy="false"></ul>
+    <p id="interview-actions-state" role="status"></p>
+    <button id="next-interview-actions" type="button" disabled>Next interview actions</button>
+  </section>
   <fieldset id="decision-panel" tabindex="-1">
     <legend>Pending candidate decision</legend>
     <p id="action-title">Load a prompt before deciding.</p>
@@ -205,6 +214,8 @@ _HTML = r"""<!doctype html>
     let inputContextGeneration = 0;
     let listGeneration = 0;
     let nextRunCursor = null;
+    let interviewActionsGeneration = 0;
+    let nextInterviewActionsCursor = null;
     let selectedRunVersion = null;
     const byId = (id) => document.getElementById(id);
     const pageSummary = (count, singular, plural, hasMore, instruction = '') =>
@@ -652,6 +663,15 @@ _HTML = r"""<!doctype html>
       byId('list-state').textContent = '';
       byId('next-runs').disabled = true;
     }
+    function clearInterviewActions() {
+      interviewActionsGeneration += 1;
+      nextInterviewActionsCursor = null;
+      byId('load-interview-actions').disabled = false;
+      byId('interview-actions').setAttribute('aria-busy', 'false');
+      byId('interview-actions').replaceChildren();
+      byId('interview-actions-state').textContent = '';
+      byId('next-interview-actions').disabled = true;
+    }
     const runPhases = ['search', 'decision', 'resume', 'application_prepare', 'application_approval',
       'application_submit', 'application_reconciliation', 'message_prepare', 'message_approval',
       'message_send', 'message_reconciliation', 'track', 'interview_coordination',
@@ -816,6 +836,94 @@ _HTML = r"""<!doctype html>
         }
       }
     }
+    async function loadInterviewActions(after = null) {
+      clearInterviewActions();
+      const generation = interviewActionsGeneration;
+      byId('load-interview-actions').disabled = true;
+      byId('interview-actions').setAttribute('aria-busy', 'true');
+      byId('interview-actions-state').textContent = 'Loading…';
+      try {
+        const page = await call('/v1/candidate/interview-actions?limit=25' +
+          (after === null ? '' : '&after=' + encodeURIComponent(after)), {},
+          'Interview actions request failed.', true);
+        if (generation !== interviewActionsGeneration) return;
+        const validId = value => typeof value === 'string' &&
+          /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
+        const validText = (value, maximum) => typeof value === 'string' &&
+          value.length > 0 && value.length <= maximum && value.trim() === value;
+        const validItem = item => {
+          if (!item || typeof item !== 'object' || Array.isArray(item) ||
+              !validId(item.run_id) || !validId(item.event_id) ||
+              !Number.isSafeInteger(item.state_version) || item.state_version < 0 ||
+              !['interview_approval', 'interview_reconciliation'].includes(item.phase) ||
+              !['approve_interview', 'reconcile_interview_response'].includes(item.action_kind) ||
+              (item.phase === 'interview_approval') !== (item.action_kind === 'approve_interview') ||
+              !validText(item.title, 500) || !validText(item.employer, 500) ||
+              !/^\d{4}-\d{2}-\d{2}$/.test(item.local_date) ||
+              !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{6})?$/.test(item.local_start_time) ||
+              !validText(item.timezone, 200)) return false;
+          if (item.action_kind === 'approve_interview') {
+            return ['interview', 'trial_day', 'phone_call', 'video_call', 'other'].includes(item.event_type) &&
+              typeof item.location === 'string' && item.location.length <= 1000 &&
+              item.location.trim() === item.location &&
+              ['proposed', 'reschedule_requested'].includes(item.status);
+          }
+          return item.event_type === null && item.location === null && item.status === null;
+        };
+        if (page.schema_version !== 1 || !Array.isArray(page.items) || page.items.length > 25 ||
+            !(page.next_after === null || validId(page.next_after)) ||
+            !page.items.every(validItem) ||
+            !page.items.every((item, index) => item.run_id >
+              (index ? page.items[index - 1].run_id : (after || ''))) ||
+            (page.next_after !== null && page.next_after !== page.items.at(-1)?.run_id)) {
+          throw new Error('Invalid interview action page.');
+        }
+        for (const item of page.items) {
+          const row = document.createElement('li');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = item.employer + ' — ' + item.local_date + ' ' +
+            item.local_start_time + ' (' + item.timezone + ') — ' +
+            item.action_kind.replaceAll('_', ' ');
+          button.addEventListener('click', () => {
+            if (generation !== interviewActionsGeneration) return;
+            latestStartRequest += 1;
+            selectRun(item.run_id, item.state_version);
+            byId('result').textContent = item.action_kind === 'approve_interview'
+              ? 'Interview approval selected. Load its current approval prompt before deciding.'
+              : 'Interview reconciliation selected. Refresh run status before recording independently verified calendar evidence.';
+          });
+          row.append(button);
+          byId('interview-actions').append(row);
+        }
+        nextInterviewActionsCursor = page.next_after;
+        byId('next-interview-actions').disabled = nextInterviewActionsCursor === null;
+        byId('interview-actions-state').textContent = pageSummary(
+          page.items.length, 'interview action', 'interview actions',
+          nextInterviewActionsCursor !== null,
+          page.items.length ? 'Select an action, then load its current prompt.' : '');
+      } catch (error) {
+        if (generation === interviewActionsGeneration) {
+          clearInterviewActions();
+          nextInterviewActionsCursor = after;
+          byId('next-interview-actions').disabled = after === null;
+          byId('interview-actions-state').textContent =
+            after === null ? 'Load interview actions to retry.' : 'Next page failed. Retry Next interview actions.';
+        }
+        throw error;
+      } finally {
+        if (generation === interviewActionsGeneration) {
+          byId('load-interview-actions').disabled = false;
+          byId('interview-actions').setAttribute('aria-busy', 'false');
+        }
+      }
+    }
+    byId('load-interview-actions').addEventListener(
+      'click', () => guarded(() => loadInterviewActions(), true));
+    byId('next-interview-actions').addEventListener('click', () => guarded(() => {
+      if (nextInterviewActionsCursor !== null) return loadInterviewActions(nextInterviewActionsCursor);
+    }, true));
+    byId('token').addEventListener('input', clearInterviewActions);
     byId('list-runs').addEventListener('click', () => guarded(() => loadRunList(), true));
     byId('next-runs').addEventListener('click', () => guarded(() => {
       if (nextRunCursor !== null) return loadRunList(nextRunCursor);
@@ -1028,7 +1136,7 @@ _HTML = r"""<!doctype html>
     }
     byId('clear-session').addEventListener('click', () => {
       for (const id of ['token', 'profile', 'keyword', 'location', 'run-id', 'start-run-id', 'run-phase', 'application-status', 'event-status']) byId(id).value = '';
-      clearEvents(); clearApplications(); clearRunList(); invalidateInputContext();
+      clearEvents(); clearApplications(); clearRunList(); clearInterviewActions(); invalidateInputContext();
       byId('result').textContent = 'Session cleared from this tab. Enter credentials again to continue.';
     });
     byId('status').addEventListener('click', () => guarded(async () => {

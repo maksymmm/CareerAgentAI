@@ -189,6 +189,20 @@ class RuntimeCandidateApp:
         finally:
             database.close()
 
+    def list_interview_actions(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]:
+        """List authenticated candidate interview actions from read-only storage."""
+        if self._closed:
+            raise RuntimeError("Candidate sandbox runtime is closed.")
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            return SQLiteCandidateRunStatusProjection(database).list_interview_actions(
+                user_id=user_id, limit=limit, after=after)
+        finally:
+            database.close()
+
+
     def list_applications(self, *, user_id: str, limit: int = 25,
                           after: str | None = None,
                           status: JobApplicationStatus | None = None) -> dict[str, Any]:
@@ -288,6 +302,18 @@ class _RequestCandidateLoop:
                 user_id=user_id, limit=limit, after=after, phase=phase)
         finally:
             database.close()
+
+    def list_interview_actions(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]:
+        """Read authenticated interview actions without opening writable storage."""
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            return SQLiteCandidateRunStatusProjection(database).list_interview_actions(
+                user_id=user_id, limit=limit, after=after)
+        finally:
+            database.close()
+
 
     def start(self, request: CareerLoopRequest, *, run_id: str | None = None):
         """Start one authenticated sandbox run using request-thread storage."""
