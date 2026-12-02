@@ -33,7 +33,7 @@ APPROVAL_DETAILS = {
     "event_id": "event-approval-1",
     "employer": "Sandbox GmbH",
     "event_type": "interview",
-    "location": "Sandbox video room",
+    "location": "",
     "local_date": "2026-12-08",
     "local_start_time": "10:00:00",
     "local_end_date": "2026-12-08",
