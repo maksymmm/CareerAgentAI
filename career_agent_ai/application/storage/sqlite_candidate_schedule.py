@@ -215,7 +215,9 @@ class SQLiteCandidateSchedule:
                 if updated < created:
                     raise ValueError("Pending schedule action timestamps are malformed.")
                 if active_pointer is not None:
-                    if operation_status == "prepared" or not source_matches:
+                    # A verified no-effect reconciliation returns the same operation
+                    # to PREPARED while retaining its event claim for a same-intent retry.
+                    if not source_matches:
                         raise ValueError("Active schedule action does not match the source event.")
                     relation = "source"
                 elif operation_status == "prepared":
