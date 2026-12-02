@@ -29,7 +29,11 @@ from .models import (
     validate_schedule_identifier,
     validate_timezone_name,
 )
-from .scheduling_repository import SchedulingConflictError, SchedulingRepository
+from .scheduling_repository import (
+    SchedulingConflictError,
+    SchedulingOperationConflict,
+    SchedulingRepository,
+)
 
 
 def _serialize_schedule_event(event: ScheduleEvent) -> dict[str, Any]:
@@ -660,16 +664,19 @@ class SchedulingService:
         bound to the event version and slot that the human was asked to approve.
         """
         self._validate_human_approval(human_approved)
+        expected_version = self._validate_expected_version(expected_version)
         operation_id = validate_schedule_identifier(operation_id, "operation_id")
         event_id = validate_schedule_identifier(event_id, "event_id")
         event = self.get_event(event_id)
         existing = self._external_actions.get(operation_id)
         if existing is not None:
             self._validate_existing_operation(existing.action_type, existing.payload, "calendar.accept", event_id)
+            self._validate_existing_expected_version(existing.payload, expected_version)
             if existing.status == ExternalActionStatus.FAILED and human_approved:
                 _CalendarActionAdapter._validate_prepared_source(event, existing.payload)
                 self._external_actions.reopen_failed(operation_id)
             return self._execute(operation_id, human_approved)
+        self._require_current_version(event, expected_version)
         if event.status not in {
             ScheduleStatus.PROPOSED,
             ScheduleStatus.RESCHEDULE_REQUESTED,
@@ -694,16 +701,19 @@ class SchedulingService:
     ) -> ScheduleEvent | None:
         """Decline one exact persisted proposal after explicit human approval."""
         self._validate_human_approval(human_approved)
+        expected_version = self._validate_expected_version(expected_version)
         operation_id = validate_schedule_identifier(operation_id, "operation_id")
         event_id = validate_schedule_identifier(event_id, "event_id")
         event = self.get_event(event_id)
         existing = self._external_actions.get(operation_id)
         if existing is not None:
             self._validate_existing_operation(existing.action_type, existing.payload, "calendar.decline", event_id)
+            self._validate_existing_expected_version(existing.payload, expected_version)
             if existing.status == ExternalActionStatus.FAILED and human_approved:
                 _CalendarActionAdapter._validate_prepared_source(event, existing.payload)
                 self._external_actions.reopen_failed(operation_id)
             return self._execute(operation_id, human_approved)
+        self._require_current_version(event, expected_version)
         if event.status not in {
             ScheduleStatus.PROPOSED,
             ScheduleStatus.RESCHEDULE_REQUESTED,
@@ -729,6 +739,7 @@ class SchedulingService:
         requested target slot; execution is bound to the original source version.
         """
         self._validate_human_approval(human_approved)
+        expected_version = self._validate_expected_version(expected_version)
         operation_id = validate_schedule_identifier(operation_id, "operation_id")
         event_id = validate_schedule_identifier(event_id, "event_id")
         event = self.get_event(event_id)
@@ -750,10 +761,12 @@ class SchedulingService:
                 target_end=target_end,
                 target_timezone=target_timezone,
             )
+            self._validate_existing_expected_version(existing.payload, expected_version)
             if existing.status == ExternalActionStatus.FAILED and human_approved:
                 _CalendarActionAdapter._validate_prepared_source(event, existing.payload)
                 self._external_actions.reopen_failed(operation_id)
             return self._execute(operation_id, human_approved)
+        self._require_current_version(event, expected_version)
         if event.status not in {
             ScheduleStatus.PROPOSED,
             ScheduleStatus.ACCEPTED,
@@ -784,6 +797,36 @@ class SchedulingService:
         }
         self._external_actions.prepare(operation_id, "calendar.reschedule", payload)
         return self._execute(operation_id, human_approved)
+
+    @staticmethod
+    def _validate_expected_version(value: int | None) -> int | None:
+        """Validate an optional candidate-approved event version before intent work."""
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError("expected_version must be a positive integer.")
+        return value
+
+    @staticmethod
+    def _validate_existing_expected_version(
+        payload: Mapping[str, Any], expected_version: int | None
+    ) -> None:
+        """Bind an idempotent replay to the event version originally approved."""
+        if expected_version is None:
+            return
+        prepared_version = payload.get("event_version")
+        if type(prepared_version) is not int or prepared_version != expected_version:
+            raise SchedulingOperationConflict(
+                "Operation does not match the candidate-approved event version."
+            )
+
+    @staticmethod
+    def _require_current_version(
+        event: ScheduleEvent, expected_version: int | None
+    ) -> None:
+        """Reject a stale candidate view before preparing a new external action."""
+        if expected_version is not None and event.version != expected_version:
+            raise SchedulingOperationConflict(
+                "Candidate-approved event version is stale."
+            )
 
     @staticmethod
     def _validate_human_approval(value: bool) -> None:
