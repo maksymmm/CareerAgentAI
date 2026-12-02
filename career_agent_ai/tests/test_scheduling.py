@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import replace
 import json
+import multiprocessing
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -28,6 +29,9 @@ from career_agent_ai.application.storage.sqlite_external_action_repository impor
 )
 from career_agent_ai.application.storage.sqlite_scheduling_repository import (
     SQLiteSchedulingRepository,
+)
+from career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
+    SQLiteSandboxCalendarProvider,
 )
 
 
@@ -71,6 +75,48 @@ def stack(database: SQLiteDatabase, provider: FakeCalendarAdapter | None = None)
         operations, SchedulingService.action_adapter(provider, schedules)
     )
     return SchedulingService(schedules, provider, external), schedules, operations, provider
+
+def _competing_calendar_action_worker(
+    database_path, action, operation_id, ready, release, results
+):
+    """Run one approved calendar action after a cross-process claim barrier."""
+    original_claim_action = SQLiteSchedulingRepository.claim_action
+
+    def synchronized_claim_action(repository, *args, **kwargs):
+        ready.put((action, operation_id))
+        if not release.wait(timeout=30):
+            raise TimeoutError("peer calendar action did not reach the claim barrier")
+        return original_claim_action(repository, *args, **kwargs)
+
+    SQLiteSchedulingRepository.claim_action = synchronized_claim_action
+    database = SQLiteDatabase(database_path)
+    try:
+        provider = SQLiteSandboxCalendarProvider(database)
+        schedules = SQLiteSchedulingRepository(database)
+        operations = SQLiteExternalActionOperationRepository(database)
+        external = ExternalActionService(
+            operations, SchedulingService.action_adapter(provider, schedules)
+        )
+        service = SchedulingService(schedules, provider, external)
+        result = getattr(service, action)(
+            operation_id, "event-1", human_approved=True
+        )
+        operation = operations.get(operation_id)
+        if operation is None:
+            raise AssertionError("calendar operation was not durably prepared")
+        results.put(
+            (
+                action,
+                operation_id,
+                operation.status.value,
+                None if result is None else result.status.value,
+            )
+        )
+    except BaseException as exc:
+        results.put((action, operation_id, "worker_error", type(exc).__name__))
+        raise
+    finally:
+        database.close()
 
 
 @pytest.mark.parametrize(
@@ -1029,3 +1075,87 @@ def test_succeeded_calendar_reconciliation_replay_enriches_missing_provider_id()
     assert persisted is not None
     assert persisted.provider_event_id == opaque_id
     assert replay.result["event_snapshot"]["provider_event_id"] == opaque_id
+def test_competing_accept_and_decline_are_serialized_across_processes(tmp_path):
+    path = str(tmp_path / "competing-calendar-actions.sqlite")
+    seed_database = SQLiteDatabase(path)
+    seed_schedules = SQLiteSchedulingRepository(seed_database)
+    SQLiteExternalActionOperationRepository(seed_database)
+    SQLiteSandboxCalendarProvider(seed_database)
+    seed_schedules.create(event())
+    seed_database.close()
+
+    context = multiprocessing.get_context("spawn")
+    ready = context.Queue()
+    release = context.Event()
+    results = context.Queue()
+    actions = (
+        ("accept", "accept:cross-process-race"),
+        ("decline", "decline:cross-process-race"),
+    )
+    processes = [
+        context.Process(
+            target=_competing_calendar_action_worker,
+            args=(path, action, operation_id, ready, release, results),
+        )
+        for action, operation_id in actions
+    ]
+
+    try:
+        for process in processes:
+            process.start()
+        reached = {ready.get(timeout=30) for _ in processes}
+        assert reached == set(actions)
+    finally:
+        release.set()
+
+    outcomes = [results.get(timeout=30) for _ in processes]
+    for process in processes:
+        process.join(timeout=30)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+        assert process.exitcode == 0
+
+    assert all(outcome[2] != "worker_error" for outcome in outcomes), outcomes
+    winners = [outcome for outcome in outcomes if outcome[2] == "succeeded"]
+    losers = [outcome for outcome in outcomes if outcome[2] == "failed"]
+    assert len(winners) == 1
+    assert len(losers) == 1
+    winner = winners[0]
+    loser = losers[0]
+    assert winner[3] == (
+        ScheduleStatus.ACCEPTED.value
+        if winner[0] == "accept"
+        else ScheduleStatus.DECLINED.value
+    )
+    assert loser[3] is None
+
+    verification_database = SQLiteDatabase(path)
+    verification_schedules = SQLiteSchedulingRepository(verification_database)
+    verification_operations = SQLiteExternalActionOperationRepository(
+        verification_database
+    )
+    SQLiteSandboxCalendarProvider(verification_database)
+    persisted_event = verification_schedules.get("event-1")
+    assert persisted_event is not None
+    assert persisted_event.status.value == winner[3]
+    assert persisted_event.version == 2
+    assert verification_operations.get(winner[1]).status == ExternalActionStatus.SUCCEEDED
+    assert verification_operations.get(loser[1]).status == ExternalActionStatus.FAILED
+
+    attempt_rows = verification_database.connection.execute(
+        "SELECT operation_id, COUNT(*) FROM sandbox_calendar_attempts "
+        "GROUP BY operation_id"
+    ).fetchall()
+    effect_rows = verification_database.connection.execute(
+        "SELECT operation_id, replays FROM sandbox_calendar_effects"
+    ).fetchall()
+    active_pointer = verification_database.connection.execute(
+        "SELECT active_action_operation_id FROM scheduling_events WHERE event_id = ?",
+        ("event-1",),
+    ).fetchone()[0]
+    assert attempt_rows == [(winner[1], 1)]
+    assert effect_rows == [(winner[1], 0)]
+    assert active_pointer is None
+    verification_database.close()
+

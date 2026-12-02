@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Cross-process active-pointer accept/decline arbitration (ADR 0123): the per-event
+SQLite claim is the durable winner selector for competing responses to one proposal.
+A spawned-process regression opens independent provider and repository runtimes over
+the same file-backed SQLite database, synchronizes an accept and decline immediately
+before claim acquisition, and proves exactly one terminal operation, one provider
+attempt/effect, zero replays, an incremented event version, and a cleared active
+pointer. Integration CI now also runs an independent two-decimal coverage CLI gate
+after pytest, including when pytest fails unless the job is cancelled.
+Next: exact-head full CI with both 90% gates and independent review; then apply the
+same spawned-process acceptance to candidate-facing action endpoints and reschedule
+target reservations.
