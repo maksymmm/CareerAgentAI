@@ -887,8 +887,9 @@ _HTML = r"""<!doctype html>
             if (generation !== interviewActionsGeneration) return;
             latestStartRequest += 1;
             selectRun(item.run_id, item.state_version);
-            byId('result').textContent =
-              'Interview action selected. Load its current approval prompt before deciding.';
+            byId('result').textContent = item.action_kind === 'approve_interview'
+              ? 'Interview approval selected. Load its current approval prompt before deciding.'
+              : 'Interview reconciliation selected. Refresh run status before recording independently verified calendar evidence.';
           });
           row.append(button);
           byId('interview-actions').append(row);
