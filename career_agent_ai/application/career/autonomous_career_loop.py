@@ -388,8 +388,9 @@ class AutonomousCareerLoop:
 
         submitted=True confirms that the provider accepted the application and
         requires its provider submission identifier. submitted=False confirms
-        that no external effect occurred and safely reopens the same idempotent
-        operation for retry under the already approved application intent.
+        that no external effect occurred, releases the submission claim, and
+        returns to the application-approval gate. A new candidate approval is
+        required before the same immutable intent can be retried.
         """
         state = self._owned_state(run_id, user_id)
         self._validate_reconciliation_version(state, expected_state_version)
@@ -429,7 +430,19 @@ class AutonomousCareerLoop:
                 ) from exc
             state.pending_human_action = None
             state.last_error = None
-            state.phase = CareerLoopPhase.APPLICATION_SUBMIT
+            if submitted:
+                state.phase = CareerLoopPhase.APPLICATION_SUBMIT
+            else:
+                # A confirmed no-effect observation ends the prior approval's
+                # authority. Release the claim so a declined retry cannot strand
+                # the saved application, then prepare a new approval prompt.
+                self._applications.release_submission(
+                    state.application_id,
+                    operation_id,
+                    claim_owner_id=state.run_id,
+                )
+                state.approved_human_action = None
+                state.phase = CareerLoopPhase.APPLICATION_PREPARE
             state.touch()
             self._persist(state, expected_owner_id=resolution_owner)
         finally:
