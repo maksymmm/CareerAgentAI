@@ -13,6 +13,15 @@ from career_agent_ai.application.api.candidate_schedule_actions import (
     CandidateScheduleActionWSGIApp,
     candidate_schedule_action_openapi_paths,
 )
+from career_agent_ai.application.api.candidate_approval_api import (
+    candidate_approval_openapi_document,
+)
+from career_agent_ai.application.external_actions.external_action_operation import (
+    ExternalActionOperation,
+)
+from career_agent_ai.application.storage.sqlite_external_action_repository import (
+    SQLiteExternalActionOperationRepository,
+)
 from career_agent_ai.application.scheduling import (
     ScheduleEvent,
     ScheduleEventType,
@@ -198,7 +207,7 @@ def test_candidate_decision_executes_once_and_replays_without_provider_reexecuti
     assert _counts(path) == (1, 1)
 
 
-def test_candidate_decision_rejects_stale_version_before_provider_schema_or_intent(tmp_path):
+def test_candidate_decision_rejects_stale_version_before_provider_effect_or_intent(tmp_path):
     path = tmp_path / "stale.sqlite"
     _seed(path, _event(version=2))
     status, _, payload = _request(_app(path), body=_body(state_version=1))
@@ -248,6 +257,56 @@ def test_candidate_decision_fences_version_advance_after_owner_snapshot(monkeypa
         assert connection.execute(
             "SELECT COUNT(*) FROM external_action_operations"
         ).fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def test_candidate_decision_rejects_prepared_replay_after_source_version_advanced(tmp_path):
+    """A durable PREPARED intent cannot execute against a newer event version."""
+    path = tmp_path / "prepared-stale.sqlite"
+    _seed(path)
+    body = _body()
+    decision = CandidateScheduleActionWSGIApp._validate_payload(body)
+    operation_id = CandidateScheduleActionWSGIApp._operation_id(OWNER, decision)
+
+    database = SQLiteDatabase(str(path))
+    try:
+        event = SQLiteSchedulingRepository(database).get(EVENT_ID)
+        assert event is not None
+        operations = SQLiteExternalActionOperationRepository(database)
+        operations.create(
+            ExternalActionOperation(
+                operation_id=operation_id,
+                action_type="calendar.accept",
+                payload={
+                    "event_id": EVENT_ID,
+                    "event_version": event.version,
+                    "event_start_at": event.start_at.isoformat(),
+                    "event_end_at": event.end_at.isoformat(),
+                    "event_timezone_name": event.timezone_name,
+                    "event_status": event.status.value,
+                },
+            )
+        )
+        database.connection.execute(
+            "UPDATE scheduling_events SET version = version + 1 WHERE event_id = ?",
+            (EVENT_ID,),
+        )
+        database.connection.commit()
+    finally:
+        database.close()
+
+    status, _, payload = _request(_app(path), body=body)
+    assert status == "409 Conflict"
+    assert payload == {"error": "approval_conflict"}
+    assert _counts(path) == (0, 0)
+    connection = sqlite3.connect(path)
+    try:
+        row = connection.execute(
+            "SELECT status FROM external_action_operations WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        assert row == ("prepared",)
     finally:
         connection.close()
 
@@ -386,6 +445,8 @@ def test_candidate_decision_delegates_existing_candidate_routes(tmp_path):
 
 
 def test_candidate_decision_openapi_is_strict_and_version_bound():
+    document = candidate_approval_openapi_document()
+    assert CandidateScheduleActionWSGIApp.PATH in document["paths"]
     path = candidate_schedule_action_openapi_paths()[CandidateScheduleActionWSGIApp.PATH]["post"]
     schema = path["requestBody"]["content"]["application/json"]["schema"]
     assert path["security"] == [{"bearerAuth": []}]
