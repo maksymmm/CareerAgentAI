@@ -1062,3 +1062,16 @@ snapshot-consistent bounded CTE query; this avoids an unbounded sort over a
 multi-phase result set. The browser renders the inbox with
 text nodes, selects the run/version, loads a fresh prompt for approvals, and refreshes
 status before reconciliation.
+
+The browser also enforces the inbox wire format as a closed contract: the page envelope
+and every item must contain exactly the documented fields. Unknown fields—including
+provider-event or external-operation identifiers—cause the entire page to fail closed
+before any action button is rendered. Inbox state versions must be positive durable
+versions; the OpenAPI response schema publishes the same lower bound. This remains
+discovery only: selection still requires a fresh authenticated status/prompt read and
+version-bound action endpoint.
+
+The pull-request CI job checks out `github.event.pull_request.head.sha` before
+pytest and both coverage gates, then builds the candidate service container from that
+same checkout. This keeps the test/coverage evidence and container build tied to the
+reviewed source commit rather than GitHub's synthetic merge ref.

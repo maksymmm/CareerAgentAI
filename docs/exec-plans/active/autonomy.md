@@ -1622,3 +1622,19 @@ status before reconciliation. Inbox reads do not create storage, advance the loo
 acquire execution leases, or call the calendar provider.
 Next: add spawned-process and concurrent-version regressions for inbox discovery versus
 candidate prompt/reconciliation, then exact-head CI and independent code/security review.
+
+Candidate interview inbox closed-response integrity: the browser now validates the exact
+page-envelope and item key sets, rejects unexpected/private fields before rendering any
+selection control, and requires a positive durable state version. The OpenAPI schema and
+projection regression assert the same allowlisted response shape. Chromium regressions
+inject operation IDs, provider event IDs, unknown fields and a zero version; every page
+fails closed without rendering an action button. Inbox discovery remains read-only and
+selection still requires a fresh version-bound workflow read. Next: spawned-process
+concurrent-version regressions for inbox discovery and candidate approval/reconciliation.
+
+Candidate inbox exact-source CI: the test job now checks out the immutable pull-request
+head SHA before pytest and both coverage gates, then builds the candidate service image
+from that same source checkout. Workflow and container-contract regressions prevent a
+return to the synthetic merge-ref checkout or a PR path that skips the container build.
+Next: verify the exact final head with full pytest, both coverage gates, and the candidate
+image build; then obtain independent code/security review.
