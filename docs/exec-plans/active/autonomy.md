@@ -1607,3 +1607,15 @@ no-effect retry, browser reschedule, and one-attempt/one-effect invariants.
 
 Next: exact-head full CI and independent review, then harden candidate decline and
 reschedule reconciliation under spawned-process races and provider-evidence corruption.
+
+
+Candidate calendar live-provider and evidence-corruption boundary: a spawned runtime
+holds the sandbox provider transaction after the durable action becomes IN_PROGRESS.
+A second candidate runtime must discover the owner-scoped action as in_progress without
+blocking or invoking the provider. After the provider commits TIMEOUT_AFTER_EFFECT, the
+test corrupts the persisted event identity and requires both completed=true and
+completed=false HTTP reconciliation claims to return sanitized 409. The event status,
+version, active pointer, external-action status, attempt/effect counts and replay count
+must remain unchanged. Accept, decline and reschedule are covered with temporary SQLite
+and the no-network provider. Next: extend the same candidate boundary to malformed
+attempt history and reschedule-target corruption, preserving fail-closed recovery.
