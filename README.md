@@ -1045,3 +1045,26 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate calendar decisions and restart-safe recovery
+
+The candidate dashboard now exposes version-bound accept, decline, and reschedule controls
+for an owner-scoped event snapshot. Every decision requires explicit confirmation and
+the exact displayed event version. Reschedule timestamps must include an explicit UTC
+offset that matches the selected IANA time zone.
+
+Ambiguous sandbox outcomes are rediscovered after browser reload through a read-only,
+owner-scoped pending-action projection. The dashboard blocks new decisions while an
+action is in progress or awaiting reconciliation. Candidate reconciliation supplies
+the original action intent and an explicit outcome attestation, but the server accepts
+it only when the local SQLite sandbox calendar provider independently verifies PRESENT
+or ABSENT evidence. The request never supplies a provider event ID and never executes
+a provider action. A verified no-effect outcome returns the same operation to prepared;
+the dashboard permits only a fresh confirmation of that exact action. Unknown evidence
+remains blocked.
+
+Regression coverage includes authenticated WSGI discovery/reconciliation, owner
+isolation, strict request bodies, timeout-after-effect recovery across browser reload,
+verified no-effect retry, offset/time-zone validation, and one-attempt/one-effect
+assertions. All tests use temporary SQLite and the no-network sandbox calendar provider.
