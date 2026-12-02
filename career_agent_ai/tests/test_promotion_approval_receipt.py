@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from career_agent_ai.application.external_actions import ExternalActionOperation, ExternalActionStatus
@@ -19,7 +21,6 @@ def test_abrupt_process_loss_preserves_single_use_approval(tmp_path, boundary):
     import sys
     import textwrap
     from pathlib import Path
-    from datetime import datetime, timedelta, timezone
     from career_agent_ai.application.external_actions.external_action_repository import OperationConflictError
 
     database_path = tmp_path / "crash.sqlite"
