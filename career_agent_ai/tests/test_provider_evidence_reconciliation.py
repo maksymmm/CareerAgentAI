@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from threading import Barrier, Thread
+from threading import Barrier, Lock, Thread
 
 import pytest
 
@@ -364,10 +364,16 @@ def test_provider_busy_error_is_reported_as_pre_submission_error(path):
 
 def _run_parallel(path, work):
     barrier = Barrier(2)
+    initialization_lock = Lock()
     outcomes: list[object] = []
 
     def worker():
-        stack = Stack(path, evidence=True)
+        # Schema initialization is setup, not the concurrent operation under test.
+        # Serialize it so both fresh connections reach the barrier before either
+        # service call starts; otherwise simultaneous CREATE TABLE IF NOT EXISTS
+        # statements can consume SQLite's busy timeout and mask the real race.
+        with initialization_lock:
+            stack = Stack(path, evidence=True)
         try:
             barrier.wait(timeout=10)
             outcomes.append(work(stack))
