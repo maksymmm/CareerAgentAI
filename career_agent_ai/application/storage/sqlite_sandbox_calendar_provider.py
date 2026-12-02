@@ -19,6 +19,7 @@ from career_agent_ai.application.scheduling.models import (
     ScheduleEvent,
     ScheduleEventType,
     ScheduleStatus,
+    validate_canonical_utc_datetime,
     validate_schedule_identifier,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
@@ -224,16 +225,23 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         value = json.loads(encoded)
         if not isinstance(value, dict):
             raise ValueError("Sandbox calendar evidence is malformed.")
+        raw_start = datetime.fromisoformat(value["start_at"])
+        validate_canonical_utc_datetime(raw_start, "start_at")
+        raw_end = (
+            None if value["end_at"] is None else datetime.fromisoformat(value["end_at"])
+        )
+        if raw_end is not None:
+            validate_canonical_utc_datetime(raw_end, "end_at")
         return ScheduleEvent(
             event_id=value["event_id"],
             candidate_id=value["candidate_id"],
             employer_name=value["employer_name"],
             event_type=ScheduleEventType(value["event_type"]),
             location=value["location"],
-            start_at=datetime.fromisoformat(value["start_at"]),
+            start_at=raw_start,
             timezone_name=value["timezone_name"],
             status=ScheduleStatus(value["status"]),
-            end_at=None if value["end_at"] is None else datetime.fromisoformat(value["end_at"]),
+            end_at=raw_end,
             provider_event_id=value["provider_event_id"],
             application_id=value["application_id"],
             version=value["version"],
