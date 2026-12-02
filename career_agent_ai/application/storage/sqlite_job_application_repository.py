@@ -259,7 +259,8 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
         owner_id = self._required_filter(
             claim_owner_id or operation_id, "claim_owner_id"
         )
-        cursor = self._database.connection.execute(
+        connection = self._database.connection
+        cursor = connection.execute(
             """UPDATE job_applications
                SET submission_claim_operation_id = NULL,
                    submission_claim_owner_id = NULL
@@ -268,9 +269,19 @@ class SQLiteJobApplicationRepository(JobApplicationRepository):
                  AND submission_claim_owner_id = ?""",
             (application_id, operation_id, owner_id),
         )
-        self._database.connection.commit()
         if cursor.rowcount != 1:
-            raise ApplicationConflictError("Submission claim is no longer releasable.")
+            current = connection.execute(
+                """SELECT submission_claim_operation_id, submission_claim_owner_id
+                   FROM job_applications WHERE application_id = ?""",
+                (application_id,),
+            ).fetchone()
+            if current is None or current != (None, None):
+                connection.rollback()
+                raise ApplicationConflictError("Submission claim is no longer releasable.")
+            # A prior recovery attempt may have released this exact claim before
+            # its candidate snapshot write completed. Treat that state as success,
+            # but never clear a claim now owned by another operation or run.
+        connection.commit()
 
     def complete_submission(
         self,
