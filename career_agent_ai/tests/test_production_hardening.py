@@ -3805,7 +3805,7 @@ def test_operational_wsgi_serialization_failure_is_sanitized_500():
         def health(self):
             return {"status": "ok"}
 
-        def issues(self, *, stale_after_seconds):
+        def issues(self, *, stale_after_seconds, limit=100, offset=0):
             return {
                 "generated_at": NOW.isoformat(),
                 "issues": [

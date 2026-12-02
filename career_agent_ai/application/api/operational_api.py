@@ -9,6 +9,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 
+from career_agent_ai.application.career.autonomous_loop_models import CareerLoopPhase
+from career_agent_ai.application.external_actions.external_action_operation import (
+    ExternalActionStatus,
+)
 from career_agent_ai.application.observability import OperationalProbe
 
 
@@ -19,6 +23,16 @@ _PUBLIC_DETAIL_FIELDS = frozenset({
     "status",
     "phase",
     "execution_lease_state",
+})
+_PUBLIC_ISSUE_TYPES = frozenset({
+    "external_action_reconciliation_required",
+    "external_action_failed",
+    "external_action_stuck_in_progress",
+    "external_action_stale_prepared",
+    "career_loop_failed",
+    "career_loop_stuck",
+    "career_loop_execution_lease_expired",
+    "career_loop_execution_lease_malformed",
 })
 
 
@@ -154,6 +168,7 @@ class OperationalWSGIApp:
             if (
                 not isinstance(issue_type, str)
                 or not issue_type
+                or issue_type not in _PUBLIC_ISSUE_TYPES
                 or not isinstance(entity_id, str)
                 or not entity_id
                 or severity not in {"warning", "error"}
@@ -169,6 +184,20 @@ class OperationalWSGIApp:
                 if value is not None:
                     if not isinstance(value, str):
                         raise TypeError("operational issue detail is malformed.")
+                    if field == "status" and value not in {
+                        item.value for item in ExternalActionStatus
+                    }:
+                        raise ValueError("operational action status is unknown.")
+                    if field == "phase" and value not in {
+                        item.value for item in CareerLoopPhase
+                    }:
+                        raise ValueError("operational career phase is unknown.")
+                    if field == "execution_lease_state" and value not in {
+                        "unclaimed",
+                        "expired",
+                        "malformed",
+                    }:
+                        raise ValueError("operational lease state is unknown.")
                     safe_details[field] = value
             reference_material = (
                 b"career-agent-operational-issue-v1\\0"
@@ -341,14 +370,23 @@ def openapi_document() -> dict[str, Any]:
                 "type": "string",
                 "pattern": "^oi_[0-9a-f]{24}$",
             },
-            "issue_type": {"type": "string"},
+            "issue_type": {
+                "type": "string",
+                "enum": sorted(_PUBLIC_ISSUE_TYPES),
+            },
             "severity": {"type": "string", "enum": ["warning", "error"]},
             "updated_at": {"type": "string", "format": "date-time"},
             "details": {
                 "type": "object",
                 "properties": {
-                    "status": {"type": "string"},
-                    "phase": {"type": "string"},
+                    "status": {
+                        "type": "string",
+                        "enum": [item.value for item in ExternalActionStatus],
+                    },
+                    "phase": {
+                        "type": "string",
+                        "enum": [item.value for item in CareerLoopPhase],
+                    },
                     "execution_lease_state": {
                         "type": "string",
                         "enum": ["unclaimed", "expired", "malformed"],

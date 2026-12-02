@@ -257,13 +257,23 @@ def test_operational_probe_classifies_expired_and_malformed_candidate_leases(tmp
         )
     database.connection.execute(
         "UPDATE autonomous_career_loops SET execution_claim_owner = ?, "
-        "execution_claim_expires_at = ? WHERE run_id = ?",
-        ("worker-expired", (NOW - timedelta(minutes=1)).isoformat(), "expired-run"),
+        "execution_claim_expires_at = ?, updated_at = ? WHERE run_id = ?",
+        (
+            "worker-expired",
+            (NOW - timedelta(minutes=1)).isoformat(),
+            (NOW - timedelta(minutes=10)).isoformat(),
+            "expired-run",
+        ),
     )
     database.connection.execute(
         "UPDATE autonomous_career_loops SET execution_claim_owner = ?, "
-        "execution_claim_expires_at = ? WHERE run_id = ?",
-        ("worker-malformed", "not-a-timestamp", "malformed-run"),
+        "execution_claim_expires_at = ?, updated_at = ? WHERE run_id = ?",
+        (
+            "worker-malformed",
+            "not-a-timestamp",
+            (NOW - timedelta(minutes=10)).isoformat(),
+            "malformed-run",
+        ),
     )
     database.connection.execute(
         "UPDATE autonomous_career_loops SET execution_claim_owner = ?, "

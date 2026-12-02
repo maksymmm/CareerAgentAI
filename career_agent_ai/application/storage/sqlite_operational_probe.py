@@ -167,8 +167,11 @@ class SQLiteOperationalProbe:
             elif (
                 phase != "complete"
                 and pending is None
-                and updated < cutoff
                 and not active_claim
+                and (
+                    lease_state in {"expired", "malformed"}
+                    or updated < cutoff
+                )
             ):
                 if lease_state == "expired":
                     issue_type = "career_loop_execution_lease_expired"
