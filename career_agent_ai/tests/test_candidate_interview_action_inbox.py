@@ -405,10 +405,10 @@ def test_projection_uses_two_indexed_phase_ranges_with_a_bounded_limit(tmp_path)
         user_id="candidate-1", limit=2
     )
     database.connection.set_trace_callback(None)
-    selects = [statement for statement in statements if statement.lstrip().startswith("SELECT run_id")]
+    selects = [statement for statement in statements if statement.lstrip().startswith("WITH approval_rows")]
     database.close()
 
-    assert len(selects) == 2
-    assert all("LIMIT 3" in statement for statement in selects)
-    assert all("phase IN" not in statement for statement in selects)
+    assert len(selects) == 1
+    assert selects[0].count("LIMIT 3") == 3
+    assert "phase IN" not in selects[0]
     assert [item["run_id"] for item in page["items"]] == ["run-approval", "run-reconcile"]
