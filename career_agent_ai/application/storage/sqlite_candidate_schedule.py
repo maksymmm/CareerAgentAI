@@ -1,10 +1,21 @@
 """Owner-scoped read-only scheduling projections without schema initialization."""
 
+import json
 from dataclasses import asdict
+from datetime import datetime
 from typing import Any
 
-from career_agent_ai.application.scheduling.models import HumanScheduleView, ScheduleStatus, validate_schedule_identifier
+from career_agent_ai.application.scheduling.models import (
+    HumanScheduleView,
+    ScheduleStatus,
+    normalize_aware_datetime,
+    validate_schedule_identifier,
+    validate_timezone_name,
+)
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.storage.sqlite_external_action_repository import (
+    SQLiteExternalActionOperationRepository,
+)
 from career_agent_ai.application.storage.sqlite_scheduling_repository import SQLiteSchedulingRepository
 
 _VISIBLE_COLUMNS = (
@@ -38,6 +49,235 @@ class SQLiteCandidateSchedule:
             return {"schema_version": 1, "event": self._snapshot(row)}
         finally:
             database.close()
+
+    def get_pending_action(self, event_id: str, *, user_id: str) -> dict[str, Any]:
+        """Discover one durable candidate-owned calendar action without provider I/O."""
+        owner = validate_schedule_identifier(user_id, "user_id")
+        identifier = validate_schedule_identifier(event_id, "event_id")
+        database = SQLiteDatabase.open_read_only(self._database_path)
+        try:
+            row = database.connection.execute(
+                "SELECT " + _VISIBLE_COLUMNS + ", active_action_operation_id "
+                "FROM scheduling_events WHERE candidate_id = ? AND event_id = ?",
+                (owner, identifier),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Schedule event not found.")
+
+            try:
+                event = SQLiteSchedulingRepository._event_from_row(row[:16])
+                active_pointer = row[16]
+                if active_pointer is not None:
+                    active_pointer = validate_schedule_identifier(
+                        active_pointer, "active_action_operation_id"
+                    )
+                operations = database.connection.execute(
+                    """
+                    SELECT operation_id, action_type, payload_json, status,
+                           result_json, created_at, updated_at, resource_id,
+                           identity_fingerprint
+                    FROM external_action_operations
+                    WHERE resource_id = ?
+                      AND action_type IN (
+                        'calendar.accept', 'calendar.decline', 'calendar.reschedule'
+                      )
+                      AND status IN ('prepared', 'in_progress', 'reconciliation_required')
+                    ORDER BY operation_id
+                    LIMIT 2
+                    """,
+                    (identifier,),
+                ).fetchall()
+                if len(operations) > 1:
+                    raise ValueError("Multiple pending actions reference one schedule event.")
+                if not operations:
+                    if active_pointer is not None:
+                        raise ValueError("Active schedule action pointer has no pending operation.")
+                    return {"schema_version": 1, "outcome": "none"}
+
+                (
+                    operation_id,
+                    action_type,
+                    payload_json,
+                    operation_status,
+                    result_json,
+                    created_at,
+                    updated_at,
+                    resource_id,
+                    identity_fingerprint,
+                ) = operations[0]
+                operation_id = validate_schedule_identifier(operation_id, "operation_id")
+                if resource_id != identifier or (
+                    active_pointer is not None and active_pointer != operation_id
+                ):
+                    raise ValueError("Pending schedule action identity conflicts with its event.")
+                if operation_status not in {
+                    "prepared", "in_progress", "reconciliation_required"
+                } or result_json is not None:
+                    raise ValueError("Pending schedule action lifecycle is malformed.")
+
+                payload = self._load_unique_object(payload_json)
+                expected_fingerprint = SQLiteExternalActionOperationRepository._identity_fingerprint(
+                    operation_id, action_type, payload
+                )
+                if (
+                    expected_fingerprint is None
+                    or identity_fingerprint != expected_fingerprint
+                ):
+                    raise ValueError("Pending schedule action fingerprint is inconsistent.")
+                base_keys = {
+                    "event_id", "event_version", "event_start_at", "event_end_at",
+                    "event_timezone_name", "event_status",
+                }
+                if action_type == "calendar.reschedule":
+                    expected_keys = base_keys | {"start_at", "end_at", "timezone_name"}
+                elif action_type in {"calendar.accept", "calendar.decline"}:
+                    expected_keys = base_keys
+                else:
+                    raise ValueError("Pending schedule action type is unsupported.")
+                if set(payload) != expected_keys or payload.get("event_id") != identifier:
+                    raise ValueError("Pending schedule action payload identity is malformed.")
+
+                source_version = payload["event_version"]
+                if (
+                    not isinstance(source_version, int)
+                    or isinstance(source_version, bool)
+                    or source_version < 1
+                ):
+                    raise ValueError("Pending schedule action source version is malformed.")
+                source_start = self._parse_timestamp(
+                    payload["event_start_at"], "event_start_at"
+                )
+                source_end = self._parse_optional_timestamp(
+                    payload["event_end_at"], "event_end_at"
+                )
+                source_timezone = validate_timezone_name(
+                    payload["event_timezone_name"]
+                )
+                source_status = ScheduleStatus(payload["event_status"])
+                allowed_sources = (
+                    {ScheduleStatus.PROPOSED, ScheduleStatus.ACCEPTED,
+                     ScheduleStatus.RESCHEDULE_REQUESTED}
+                    if action_type == "calendar.reschedule"
+                    else {ScheduleStatus.PROPOSED, ScheduleStatus.RESCHEDULE_REQUESTED}
+                )
+                if source_status not in allowed_sources:
+                    raise ValueError("Pending schedule action source status is invalid.")
+
+                source_matches = (
+                    event.version == source_version
+                    and event.status == source_status
+                    and event.start_at == source_start
+                    and event.end_at == source_end
+                    and event.timezone_name == source_timezone
+                )
+                target = None
+                if action_type == "calendar.reschedule":
+                    target_start = self._parse_timestamp(payload["start_at"], "start_at")
+                    target_end = self._parse_optional_timestamp(payload["end_at"], "end_at")
+                    target_timezone = validate_timezone_name(payload["timezone_name"])
+                    if target_end is not None and target_end <= target_start:
+                        raise ValueError("Pending reschedule target interval is invalid.")
+                    target = {
+                        "start_at": target_start.isoformat(),
+                        "end_at": None if target_end is None else target_end.isoformat(),
+                        "timezone_name": target_timezone,
+                    }
+                    target_matches = (
+                        event.version == source_version + 1
+                        and event.status == ScheduleStatus.RESCHEDULE_REQUESTED
+                        and event.start_at == target_start
+                        and event.end_at == target_end
+                        and event.timezone_name == target_timezone
+                    )
+                else:
+                    target_status = (
+                        ScheduleStatus.ACCEPTED
+                        if action_type == "calendar.accept"
+                        else ScheduleStatus.DECLINED
+                    )
+                    target_matches = (
+                        event.version == source_version + 1
+                        and event.status == target_status
+                        and event.start_at == source_start
+                        and event.end_at == source_end
+                        and event.timezone_name == source_timezone
+                    )
+
+                created = self._parse_timestamp(created_at, "created_at")
+                updated = self._parse_timestamp(updated_at, "updated_at")
+                if updated < created:
+                    raise ValueError("Pending schedule action timestamps are malformed.")
+                if active_pointer is not None:
+                    if operation_status == "prepared" or not source_matches:
+                        raise ValueError("Active schedule action does not match the source event.")
+                    relation = "source"
+                elif operation_status == "prepared":
+                    if not source_matches:
+                        raise ValueError("Prepared schedule action is stale.")
+                    relation = "source"
+                elif source_matches:
+                    relation = "source"
+                elif target_matches:
+                    relation = "applied"
+                else:
+                    raise ValueError("Pending schedule action does not match the event version.")
+
+                return {
+                    "schema_version": 1,
+                    "outcome": "pending",
+                    "event_id": identifier,
+                    "action": action_type.removeprefix("calendar."),
+                    "operation_status": operation_status,
+                    "source_state_version": source_version,
+                    "current_state_version": event.version,
+                    "event_status": event.status.value,
+                    "state_relation": relation,
+                    "target": target,
+                }
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("Persisted candidate schedule action is malformed.") from exc
+        finally:
+            database.close()
+
+    @staticmethod
+    def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Persisted candidate schedule action contains duplicate JSON keys.")
+            result[key] = value
+        return result
+
+    @classmethod
+    def _load_unique_object(cls, value: str) -> dict[str, Any]:
+        try:
+            loaded = json.loads(
+                value,
+                object_pairs_hook=cls._unique_json_object,
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError(f"Invalid JSON constant: {token}.")
+                ),
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("Persisted candidate schedule action JSON is malformed.") from exc
+        if not isinstance(loaded, dict):
+            raise ValueError("Persisted candidate schedule action must be a JSON object.")
+        return loaded
+
+    @staticmethod
+    def _parse_timestamp(value: Any, field: str) -> datetime:
+        if not isinstance(value, str):
+            raise ValueError(f"{field} must be a timestamp.")
+        try:
+            return normalize_aware_datetime(datetime.fromisoformat(value), field)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field} is malformed.") from exc
+
+    @classmethod
+    def _parse_optional_timestamp(cls, value: Any, field: str) -> datetime | None:
+        if value is None:
+            return None
+        return cls._parse_timestamp(value, field)
 
     def list_page(self, *, user_id: str, limit: int = 25,
                   after: str | None = None,
