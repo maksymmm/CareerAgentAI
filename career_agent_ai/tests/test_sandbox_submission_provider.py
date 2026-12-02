@@ -480,7 +480,10 @@ def test_http_interrupted_before_effect_reconciles_not_submitted_and_retries_onc
             "submitted": False,
         },
     )
-    assert (status, resolved["phase"]) == ("200 OK", "complete")
+    assert (status, resolved["phase"]) == ("200 OK", "application_approval")
+    assert second.ledger() == ()
+    status, retried = _approve_current_prompt(second, run_id)
+    assert (status, retried["phase"]) == ("200 OK", "complete")
     assert len(second.ledger()) == 1
     second.app.close()
 
@@ -490,6 +493,24 @@ def _reconcile(http, run_id, snapshot, **claim):
         f"/v1/candidate/runs/{run_id}/application-reconciliation",
         method="POST",
         body={"schema_version": 1, "state_version": snapshot["state_version"], **claim},
+    )
+
+
+def _approve_current_prompt(http, run_id):
+    route = f"/v1/candidate/runs/{run_id}/approval"
+    status, prompt = http.call(route)
+    assert status == "200 OK"
+    assert prompt["action_kind"] == "approve_application"
+    return http.call(
+        route,
+        method="POST",
+        body={
+            "schema_version": 1,
+            "run_id": run_id,
+            "state_version": prompt["state_version"],
+            "action_fingerprint": prompt["action_fingerprint"],
+            "decision": "approve",
+        },
     )
 
 
@@ -539,7 +560,10 @@ def test_http_submitted_claim_without_provider_record_is_rejected_then_no_effect
     ) == ("409 Conflict", {"error": "approval_conflict"})
     assert http.ledger() == ()
     status, resolved = _reconcile(http, run_id, before, submitted=False)
-    assert (status, resolved["phase"]) == ("200 OK", "complete")
+    assert (status, resolved["phase"]) == ("200 OK", "application_approval")
+    assert http.ledger() == ()
+    status, retried = _approve_current_prompt(http, run_id)
+    assert (status, retried["phase"]) == ("200 OK", "complete")
     assert len(http.ledger()) == 1
     http.app.close()
 
