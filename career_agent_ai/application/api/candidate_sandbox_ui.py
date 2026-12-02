@@ -184,7 +184,36 @@ _HTML = r"""<!doctype html>
       <pre id="pending-schedule-action" role="region" aria-labelledby="pending-schedule-action-title" aria-busy="false"></pre>
       <p class="muted">Discovery is read-only. It does not attest provider evidence, reconcile, retry, or execute a calendar action.</p>
     </fieldset>
-    <p class="muted">Read-only schedule. No accept, decline, reschedule or calendar actions.</p>
+    <fieldset id="calendar-decision-panel" tabindex="-1" aria-busy="false">
+      <legend>Candidate calendar decision</legend>
+      <p id="calendar-decision-state" role="status">Select an event and review its current version before deciding.</p>
+      <label class="attestation"><input id="calendar-decision-confirm" type="checkbox" disabled> I explicitly approve this exact calendar action for the displayed event version.</label>
+      <div class="actions">
+        <button id="calendar-accept" type="button" disabled>Accept interview</button>
+        <button id="calendar-decline" type="button" disabled>Decline interview</button>
+      </div>
+      <label>Replacement start (ISO-8601 with explicit UTC offset)
+        <input id="calendar-start-at" type="text" autocomplete="off" placeholder="2026-12-10T10:00:00+01:00" disabled>
+      </label>
+      <label>Replacement end (ISO-8601 with explicit UTC offset; optional)
+        <input id="calendar-end-at" type="text" autocomplete="off" placeholder="2026-12-10T11:00:00+01:00" disabled>
+      </label>
+      <label>Time zone (IANA name)
+        <input id="calendar-timezone-name" type="text" autocomplete="off" placeholder="Europe/Berlin" disabled>
+      </label>
+      <button id="calendar-reschedule" type="button" disabled>Request reschedule</button>
+      <button id="calendar-retry-pending" type="button" disabled>Retry same prepared action</button>
+    </fieldset>
+    <fieldset id="calendar-reconciliation-panel" tabindex="-1" aria-busy="false">
+      <legend>Pending calendar action reconciliation</legend>
+      <p id="calendar-reconciliation-state" role="status">No unresolved calendar action is selected.</p>
+      <label class="attestation"><input id="calendar-reconciliation-confirm" type="checkbox" disabled> I independently checked the calendar provider outcome for this exact pending action.</label>
+      <div class="actions">
+        <button id="calendar-reconcile-completed" type="button" disabled>Confirm provider action completed</button>
+        <button id="calendar-reconcile-not-completed" type="button" disabled>Confirm no provider action occurred</button>
+      </div>
+      <p class="muted">The server independently verifies PRESENT or ABSENT evidence from its local sandbox provider. Unknown evidence remains blocked; this panel never executes or retries a provider action.</p>
+    </fieldset>
   </section>
   <h2 id="result-title">Result</h2>
   <pre id="result" role="region" aria-labelledby="result-title" aria-live="polite">Ready.</pre>
@@ -225,6 +254,11 @@ _HTML = r"""<!doctype html>
     let selectedEventVersion = null;
     let pendingScheduleActionGeneration = 0;
     let pendingScheduleActionInFlight = false;
+    let selectedEventSnapshot = null;
+    let pendingScheduleActionProjection = null;
+    let pendingScheduleActionUnavailable = false;
+    let calendarDecisionInFlight = false;
+    let calendarReconciliationInFlight = false;
     const eventId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
     const calendarDate = value => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -306,15 +340,99 @@ _HTML = r"""<!doctype html>
     }
     let eventVersionFloorId = null;
     let eventVersionFloor = null;
+    function calendarInstantMicros(value, zoneName) {
+      if (typeof value !== 'string' || !timezoneName(zoneName)) return null;
+      const match = /^(\\d{4}-\\d{2}-\\d{2})T(\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{6})?)([+-](?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?)$/.exec(value);
+      if (!match || !calendarDate(match[1]) || !localTime(match[2]) || !utcOffset(match[3])) return null;
+      const micros = localEpoch(match[1], match[2], match[3]);
+      return timezoneMatches(zoneName, micros, match[1], match[2]) ? micros : null;
+    }
+    function calendarRescheduleTarget() {
+      const startAt = byId('calendar-start-at').value;
+      const endAt = byId('calendar-end-at').value;
+      const zoneName = byId('calendar-timezone-name').value;
+      const startMicros = calendarInstantMicros(startAt, zoneName);
+      const endMicros = endAt === '' ? null : calendarInstantMicros(endAt, zoneName);
+      if (startMicros === null || (endAt !== '' && (endMicros === null || endMicros <= startMicros))) {
+        throw new Error('Enter valid replacement timestamps with explicit offsets matching the IANA time zone.');
+      }
+      return {start_at: startAt, end_at: endAt === '' ? null : endAt, timezone_name: zoneName};
+    }
+    function updateCalendarDecisionControls() {
+      const snapshot = selectedEventSnapshot;
+      const pending = pendingScheduleActionProjection;
+      const busy = calendarDecisionInFlight || calendarReconciliationInFlight || pendingScheduleActionInFlight;
+      const retryPrepared = !!pending && pending.operation_status === 'prepared' &&
+        pending.state_relation === 'source';
+      const noPending = !!snapshot && !pending && !pendingScheduleActionUnavailable;
+      const selectable = noPending || retryPrepared;
+      const confirmed = byId('calendar-decision-confirm').checked;
+      const status = snapshot ? snapshot.status : null;
+      const canAcceptDecline = ['proposed', 'reschedule_requested'].includes(status);
+      const canReschedule = ['proposed', 'accepted', 'reschedule_requested'].includes(status);
+      byId('calendar-decision-confirm').disabled = !selectable || busy;
+      byId('calendar-accept').disabled = !noPending || !confirmed || !canAcceptDecline || busy;
+      byId('calendar-decline').disabled = !noPending || !confirmed || !canAcceptDecline || busy;
+      for (const id of ['calendar-start-at', 'calendar-end-at', 'calendar-timezone-name']) {
+        byId(id).disabled = !noPending || !canReschedule || busy;
+      }
+      let targetValid = false;
+      if (noPending && canReschedule) {
+        try { calendarRescheduleTarget(); targetValid = true; } catch (error) { targetValid = false; }
+      }
+      byId('calendar-reschedule').disabled = !noPending || !confirmed || !canReschedule || !targetValid || busy;
+      byId('calendar-retry-pending').disabled = !retryPrepared || !confirmed || busy;
+      byId('calendar-decision-panel').setAttribute('aria-busy', calendarDecisionInFlight ? 'true' : 'false');
+      if (!snapshot) {
+        byId('calendar-decision-state').textContent = 'Select an event and review its current version before deciding.';
+      } else if (pendingScheduleActionUnavailable) {
+        byId('calendar-decision-state').textContent = 'Pending action state is unavailable. New calendar decisions are blocked until it can be verified.';
+      } else if (pending && pending.operation_status === 'prepared') {
+        byId('calendar-decision-state').textContent = 'A prepared action is awaiting a fresh explicit confirmation. Only the exact same action can be retried.';
+      } else if (pending) {
+        byId('calendar-decision-state').textContent = 'A calendar action is pending. New decisions are blocked until provider evidence is reconciled.';
+      } else {
+        byId('calendar-decision-state').textContent = 'Review the displayed event version, then explicitly confirm one action.';
+      }
+    }
+    function updateCalendarReconciliationControls() {
+      const pending = pendingScheduleActionProjection;
+      const available = !!pending && pending.operation_status === 'reconciliation_required';
+      const busy = calendarDecisionInFlight || calendarReconciliationInFlight || pendingScheduleActionInFlight;
+      const checked = byId('calendar-reconciliation-confirm').checked;
+      byId('calendar-reconciliation-confirm').disabled = !available || busy;
+      byId('calendar-reconcile-completed').disabled = !available || !checked || busy;
+      byId('calendar-reconcile-not-completed').disabled =
+        !available || !checked || pending.state_relation === 'applied' || busy;
+      byId('calendar-reconciliation-panel').setAttribute('aria-busy', calendarReconciliationInFlight ? 'true' : 'false');
+      if (!pending) {
+        byId('calendar-reconciliation-state').textContent = 'No unresolved calendar action is selected.';
+      } else if (pending.operation_status === 'reconciliation_required') {
+        byId('calendar-reconciliation-state').textContent =
+          pending.state_relation === 'applied'
+            ? 'The event transition is already present. Only positive provider evidence can complete reconciliation.'
+            : 'The provider outcome is ambiguous. Verify the provider outcome before recording either result.';
+      } else if (pending.operation_status === 'in_progress') {
+        byId('calendar-reconciliation-state').textContent = 'The provider operation is still in progress. Do not retry; recheck its status later.';
+      } else {
+        byId('calendar-reconciliation-state').textContent = 'No-effect was verified or the operation is still prepared. A fresh confirmation is required to retry the same action.';
+      }
+    }
     function clearPendingScheduleAction() {
       pendingScheduleActionGeneration += 1;
       pendingScheduleActionInFlight = false;
+      pendingScheduleActionProjection = null;
+      pendingScheduleActionUnavailable = false;
+      byId('calendar-decision-confirm').checked = false;
+      byId('calendar-reconciliation-confirm').checked = false;
       byId('load-pending-schedule-action').disabled = true;
       byId('pending-schedule-action-panel').setAttribute('aria-busy', 'false');
       byId('pending-schedule-action').setAttribute('aria-busy', 'false');
       byId('pending-schedule-action').textContent = '';
       byId('pending-schedule-action-state').textContent =
         'Select an event before checking for a pending calendar action.';
+      updateCalendarDecisionControls();
+      updateCalendarReconciliationControls();
     }
     function clearEventDetail() {
       if (eventDetailTrigger && eventDetailTrigger.isConnected) eventDetailTrigger.disabled = false;
@@ -322,6 +440,7 @@ _HTML = r"""<!doctype html>
       eventDetailGeneration += 1;
       selectedEventId = null;
       selectedEventVersion = null;
+      selectedEventSnapshot = null;
       clearPendingScheduleAction();
       byId('event-detail').setAttribute('aria-busy', 'false');
       byId('event-detail').textContent = '';
@@ -354,13 +473,21 @@ _HTML = r"""<!doctype html>
         if (snapshot.state_version < versionFloor) throw new Error('Stale event detail.');
         selectedEventId = identifier;
         selectedEventVersion = snapshot.state_version;
+        selectedEventSnapshot = snapshot;
         eventVersionFloorId = identifier;
         eventVersionFloor = snapshot.state_version;
+        byId('calendar-timezone-name').value = snapshot.timezone_name;
+        byId('calendar-start-at').value = '';
+        byId('calendar-end-at').value = '';
+        byId('calendar-decision-confirm').checked = false;
+        byId('calendar-reconciliation-confirm').checked = false;
         byId('event-detail').textContent = JSON.stringify(snapshot, null, 2);
         byId('event-detail-state').textContent = 'Read-only event detail.';
         byId('load-pending-schedule-action').disabled = false;
         byId('pending-schedule-action-state').textContent =
-          'Event loaded. Check whether a calendar action needs reconciliation.';
+          'Event loaded. Checking durable calendar action state…';
+        updateCalendarDecisionControls();
+        await loadPendingScheduleAction();
       } catch (error) {
         if (generation === eventDetailGeneration) {
           clearEventDetail(); byId('event-detail-state').textContent = 'Select the event again to retry.';
@@ -383,6 +510,12 @@ _HTML = r"""<!doctype html>
       if (pendingScheduleActionInFlight) return;
       const generation = ++pendingScheduleActionGeneration;
       pendingScheduleActionInFlight = true;
+      pendingScheduleActionProjection = null;
+      pendingScheduleActionUnavailable = true;
+      byId('calendar-decision-confirm').checked = false;
+      byId('calendar-reconciliation-confirm').checked = false;
+      updateCalendarDecisionControls();
+      updateCalendarReconciliationControls();
       byId('load-pending-schedule-action').disabled = true;
       byId('pending-schedule-action-panel').setAttribute('aria-busy', 'true');
       byId('pending-schedule-action').setAttribute('aria-busy', 'true');
@@ -400,10 +533,15 @@ _HTML = r"""<!doctype html>
           expected.every(key => Object.hasOwn(value, key));
         if (exactKeys(result, ['schema_version', 'outcome']) &&
             result.schema_version === 1 && result.outcome === 'none') {
+          pendingScheduleActionProjection = null;
+          pendingScheduleActionUnavailable = false;
+          byId('calendar-reconciliation-confirm').checked = false;
           byId('pending-schedule-action').textContent =
             JSON.stringify({outcome: 'none'}, null, 2);
           byId('pending-schedule-action-state').textContent =
             'No pending calendar action was found for this event.';
+          updateCalendarDecisionControls();
+          updateCalendarReconciliationControls();
           return;
         }
         const fields = [
@@ -461,6 +599,15 @@ _HTML = r"""<!doctype html>
             throw new Error('Invalid applied calendar state.');
           }
         }
+        if (result.state_relation === 'applied' && result.action === 'reschedule' &&
+            (result.target.start_at !== selectedSnapshot.start_at ||
+             result.target.end_at !== selectedSnapshot.end_at ||
+             result.target.timezone_name !== selectedSnapshot.timezone_name)) {
+          throw new Error('Applied reschedule target does not match the selected event.');
+        }
+        pendingScheduleActionProjection = result;
+        pendingScheduleActionUnavailable = false;
+        byId('calendar-reconciliation-confirm').checked = false;
         const summary = {
           action: result.action,
           operation_status: result.operation_status,
@@ -471,24 +618,201 @@ _HTML = r"""<!doctype html>
           target: result.target
         };
         byId('pending-schedule-action').textContent = JSON.stringify(summary, null, 2);
+        updateCalendarDecisionControls();
+        updateCalendarReconciliationControls();
         byId('pending-schedule-action-state').textContent =
           'Pending calendar action found. This is read-only discovery; no provider action or retry was performed.';
       } catch (error) {
         if (generation === pendingScheduleActionGeneration) {
+          pendingScheduleActionProjection = null;
+          pendingScheduleActionUnavailable = true;
+          byId('calendar-decision-confirm').checked = false;
+          byId('calendar-reconciliation-confirm').checked = false;
           byId('pending-schedule-action').textContent = '';
           byId('pending-schedule-action-state').textContent =
-            'Pending calendar action unavailable. Reload the event and try again.';
+            'Pending calendar action unavailable. New decisions remain blocked until the durable state can be verified.';
+          updateCalendarDecisionControls();
+          updateCalendarReconciliationControls();
         }
-        throw error;
+        return null;
       } finally {
         if (generation === pendingScheduleActionGeneration) {
           pendingScheduleActionInFlight = false;
           byId('load-pending-schedule-action').disabled = selectedEventId === null;
           byId('pending-schedule-action-panel').setAttribute('aria-busy', 'false');
           byId('pending-schedule-action').setAttribute('aria-busy', 'false');
+          updateCalendarDecisionControls();
+          updateCalendarReconciliationControls();
         }
       }
     }
+    async function submitCalendarDecision(decision, retryProjection = null, trigger = null) {
+      if (calendarDecisionInFlight || calendarReconciliationInFlight) return;
+      if (!selectedEventSnapshot || selectedEventId === null || selectedEventVersion === null) {
+        throw new Error('Load an owned event before deciding.');
+      }
+      if (!byId('calendar-decision-confirm').checked) {
+        throw new Error('Explicit confirmation is required.');
+      }
+      const identifier = selectedEventId;
+      const snapshot = selectedEventSnapshot;
+      const version = retryProjection ? retryProjection.source_state_version : selectedEventVersion;
+      const action = retryProjection ? retryProjection.action : decision;
+      const request = {
+        schema_version: 1,
+        event_id: identifier,
+        state_version: version,
+        decision: action,
+        confirm: true
+      };
+      if (action === 'reschedule') {
+        if (retryProjection) {
+          request.start_at = retryProjection.target.start_at;
+          request.end_at = retryProjection.target.end_at;
+          request.timezone_name = retryProjection.target.timezone_name;
+        } else {
+          Object.assign(request, calendarRescheduleTarget());
+        }
+      }
+      calendarDecisionInFlight = true;
+      byId('calendar-decision-confirm').checked = false;
+      updateCalendarDecisionControls();
+      byId('calendar-decision-state').textContent = 'Submitting the candidate-approved calendar action…';
+      const button = trigger || byId('calendar-accept');
+      try {
+        const result = await call(
+          '/v1/candidate/schedule-event/decision',
+          {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)},
+          'Calendar decision request failed.', true
+        );
+        const exactKeys = (value, expected) => value && typeof value === 'object' &&
+          !Array.isArray(value) && Object.keys(value).length === expected.length &&
+          expected.every(key => Object.hasOwn(value, key));
+        if (!exactKeys(result, ['schema_version', 'outcome']) || result.schema_version !== 1) {
+          throw new Error('Invalid calendar decision response.');
+        }
+        if (result.outcome === 'completed') {
+          await loadEventDetail(identifier, version + 1, button);
+          byId('calendar-decision-state').textContent = 'Calendar action completed. Review the refreshed event snapshot.';
+        } else if (result.outcome === 'reconciliation_required') {
+          byId('calendar-decision-state').textContent =
+            'Provider outcome is ambiguous. No new action is available until provider evidence is reconciled.';
+          await loadPendingScheduleAction();
+        } else {
+          throw new Error('Invalid calendar decision outcome.');
+        }
+      } catch (error) {
+        if (error.status === 409 && error.code === 'approval_conflict') {
+          clearEventDetail();
+          byId('event-detail-state').textContent =
+            'The event changed or another action won. Reload the event list and review the latest snapshot before deciding again.';
+          byId('calendar-decision-state').textContent = 'Stale or conflicting decision rejected.';
+        } else if (error.status === 502 && error.code === 'calendar_action_failed') {
+          await loadEventDetail(identifier, version, button);
+          byId('calendar-decision-state').textContent =
+            'The sandbox provider confirmed no effect. Review the refreshed event and explicitly confirm before retrying.';
+        } else {
+          pendingScheduleActionUnavailable = true;
+          pendingScheduleActionProjection = null;
+          updateCalendarDecisionControls();
+          byId('calendar-decision-state').textContent =
+            'The result is uncertain. New decisions are blocked while the durable action state is checked.';
+          await loadPendingScheduleAction();
+        }
+        throw error;
+      } finally {
+        calendarDecisionInFlight = false;
+        updateCalendarDecisionControls();
+        updateCalendarReconciliationControls();
+      }
+    }
+    async function reconcileCalendarDecision(completed) {
+      const pending = pendingScheduleActionProjection;
+      if (!pending || pending.operation_status !== 'reconciliation_required' ||
+          selectedEventId === null || selectedEventVersion === null) {
+        throw new Error('No reconcilable calendar action is selected.');
+      }
+      if (!byId('calendar-reconciliation-confirm').checked) {
+        throw new Error('Independent provider-outcome confirmation is required.');
+      }
+      if (!completed && pending.state_relation === 'applied') {
+        throw new Error('The event transition is already applied; only positive reconciliation is allowed.');
+      }
+      if (calendarDecisionInFlight || calendarReconciliationInFlight) return;
+      const identifier = selectedEventId;
+      const currentVersion = selectedEventVersion;
+      const request = {
+        schema_version: 1,
+        event_id: identifier,
+        state_version: pending.source_state_version,
+        decision: pending.action,
+        confirm: true,
+        completed
+      };
+      if (pending.action === 'reschedule') {
+        request.start_at = pending.target.start_at;
+        request.end_at = pending.target.end_at;
+        request.timezone_name = pending.target.timezone_name;
+      }
+      calendarReconciliationInFlight = true;
+      byId('calendar-reconciliation-confirm').checked = false;
+      updateCalendarDecisionControls();
+      updateCalendarReconciliationControls();
+      byId('calendar-reconciliation-state').textContent = 'Verifying the exact pending action against sandbox provider evidence…';
+      try {
+        const result = await call(
+          '/v1/candidate/schedule-action/reconcile',
+          {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)},
+          'Calendar reconciliation request failed.', true
+        );
+        if (!result || typeof result !== 'object' || Array.isArray(result) ||
+            Object.keys(result).length !== 2 || result.schema_version !== 1 ||
+            !['completed', 'not_completed'].includes(result.outcome) ||
+            result.outcome !== (completed ? 'completed' : 'not_completed')) {
+          throw new Error('Invalid calendar reconciliation response.');
+        }
+        const minimumVersion = completed
+          ? Math.max(currentVersion, pending.source_state_version + 1)
+          : currentVersion;
+        await loadEventDetail(identifier, minimumVersion, byId('load-pending-schedule-action'));
+        byId('calendar-reconciliation-state').textContent = completed
+          ? 'Provider completion was verified and the event snapshot was refreshed.'
+          : 'Provider absence was verified. The same action is prepared for a fresh explicit retry.';
+      } catch (error) {
+        byId('calendar-reconciliation-confirm').checked = false;
+        byId('calendar-reconciliation-state').textContent =
+          error.status === 409
+            ? 'Provider evidence is inconclusive or the event changed. No action was retried; recheck the pending state later.'
+            : 'Reconciliation result is uncertain. Keep decisions blocked and recheck the pending state.';
+        await loadPendingScheduleAction();
+        throw error;
+      } finally {
+        calendarReconciliationInFlight = false;
+        updateCalendarDecisionControls();
+        updateCalendarReconciliationControls();
+      }
+    }
+    byId('calendar-decision-confirm').addEventListener('change', () => {
+      updateCalendarDecisionControls();
+    });
+    byId('calendar-reconciliation-confirm').addEventListener('change', () => {
+      updateCalendarReconciliationControls();
+    });
+    for (const id of ['calendar-start-at', 'calendar-end-at', 'calendar-timezone-name']) {
+      byId(id).addEventListener('input', updateCalendarDecisionControls);
+    }
+    byId('calendar-accept').addEventListener('click', () =>
+      guarded(() => submitCalendarDecision('accept', null, byId('calendar-accept')), true));
+    byId('calendar-decline').addEventListener('click', () =>
+      guarded(() => submitCalendarDecision('decline', null, byId('calendar-decline')), true));
+    byId('calendar-reschedule').addEventListener('click', () =>
+      guarded(() => submitCalendarDecision('reschedule', null, byId('calendar-reschedule')), true));
+    byId('calendar-retry-pending').addEventListener('click', () =>
+      guarded(() => submitCalendarDecision(null, pendingScheduleActionProjection, byId('calendar-retry-pending')), true));
+    byId('calendar-reconcile-completed').addEventListener('click', () =>
+      guarded(() => reconcileCalendarDecision(true), true));
+    byId('calendar-reconcile-not-completed').addEventListener('click', () =>
+      guarded(() => reconcileCalendarDecision(false), true));
     async function loadEvents(after = null) {
       clearEvents();
       const generation = eventsGeneration;
@@ -544,6 +868,8 @@ _HTML = r"""<!doctype html>
     }, true));
     byId('load-pending-schedule-action').addEventListener('click', () =>
       guarded(() => loadPendingScheduleAction(), true));
+    byId('calendar-retry-pending').disabled = true;
+    byId('calendar-reconciliation-confirm').checked = false;
     byId('token').addEventListener('input', clearEvents);
     const clearOverview = () => { byId('run-overview').textContent = 'Refresh status to load a snapshot.'; };
     const show = (value, preserveOverview = false) => {
