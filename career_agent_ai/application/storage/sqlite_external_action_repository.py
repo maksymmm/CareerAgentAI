@@ -33,8 +33,9 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 """
                 INSERT INTO external_action_operations (
                     operation_id, action_type, payload_json, status, result_json,
-                    error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)
+                    error, created_at, updated_at, execution_owner,
+                    execution_lease_expires_at, execution_fence
+                ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, 0)
                 """,
                 (
                     operation.operation_id,
@@ -71,7 +72,8 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         row = self._database.connection.execute(
             """
             SELECT operation_id, action_type, payload_json, status, result_json,
-                   error, created_at, updated_at
+                   error, created_at, updated_at, execution_owner,
+                   execution_lease_expires_at, execution_fence
             FROM external_action_operations WHERE operation_id = ?
             """,
             (normalized,),
@@ -90,6 +92,11 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 error=row[5],
                 created_at=datetime.fromisoformat(row[6]),
                 updated_at=datetime.fromisoformat(row[7]),
+                execution_owner=row[8],
+                execution_lease_expires_at=(
+                    None if row[9] is None else datetime.fromisoformat(row[9])
+                ),
+                execution_fence=row[10],
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ValueError("Persisted external-action operation is malformed.") from exc
@@ -109,8 +116,10 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         cursor = self._database.connection.execute(
             """
             UPDATE external_action_operations
-            SET status = ?, result_json = ?, error = ?, updated_at = ?
+            SET status = ?, result_json = ?, error = ?, updated_at = ?,
+                execution_owner = NULL, execution_lease_expires_at = NULL
             WHERE operation_id = ? AND status = ?
+              AND (status != 'in_progress' OR execution_owner IS NULL)
             """,
             (
                 status.value,
@@ -133,6 +142,189 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         operation = self.get(operation_id)
         if operation is None:  # Defensive: the successful update guarantees a row.
             raise OperationConflictError("Operation disappeared after transition.")
+        return operation
+
+    def claim_execution(
+        self,
+        operation_id: str,
+        owner: str,
+        lease_expires_at: datetime,
+    ) -> ExternalActionOperation:
+        """Claim a prepared intent and increment its monotonic fencing token."""
+        if not isinstance(owner, str) or not owner.strip() or len(owner.strip()) > 128:
+            raise ValueError("owner must contain 1 to 128 characters.")
+        if lease_expires_at.tzinfo is None:
+            raise ValueError("lease_expires_at must be timezone-aware.")
+        now = datetime.now(timezone.utc)
+        cursor = self._database.connection.execute(
+            """
+            UPDATE external_action_operations
+            SET status = ?, execution_owner = ?, execution_lease_expires_at = ?,
+                execution_fence = execution_fence + 1, updated_at = ?
+            WHERE operation_id = ? AND status = ?
+            """,
+            (
+                ExternalActionStatus.IN_PROGRESS.value,
+                owner.strip(),
+                lease_expires_at.astimezone(timezone.utc).isoformat(),
+                now.isoformat(),
+                operation_id,
+                ExternalActionStatus.PREPARED.value,
+            ),
+        )
+        try:
+            self._database.connection.commit()
+        except Exception:
+            self._database.connection.rollback()
+            raise
+        if cursor.rowcount != 1:
+            raise OperationConflictError(
+                "Operation is missing or is no longer prepared for execution."
+            )
+        operation = self.get(operation_id)
+        if operation is None:
+            raise OperationConflictError("Operation disappeared after execution claim.")
+        return operation
+
+    def renew_execution_lease(
+        self,
+        operation_id: str,
+        owner: str,
+        fencing_token: int,
+        lease_expires_at: datetime,
+    ) -> bool:
+        """Renew a live lease using a connection owned by the heartbeat thread."""
+        if self._database.is_memory:
+            return False
+        if lease_expires_at.tzinfo is None:
+            raise ValueError("lease_expires_at must be timezone-aware.")
+        now = datetime.now(timezone.utc)
+        heartbeat_database = SQLiteDatabase(self._database.path)
+        try:
+            cursor = heartbeat_database.connection.execute(
+                """
+                UPDATE external_action_operations
+                SET execution_lease_expires_at = ?, updated_at = ?
+                WHERE operation_id = ? AND status = ? AND execution_owner = ?
+                  AND execution_fence = ?
+                  AND julianday(execution_lease_expires_at) > julianday(?)
+                """,
+                (
+                    lease_expires_at.astimezone(timezone.utc).isoformat(),
+                    now.isoformat(),
+                    operation_id,
+                    ExternalActionStatus.IN_PROGRESS.value,
+                    owner,
+                    fencing_token,
+                    now.isoformat(),
+                ),
+            )
+            heartbeat_database.connection.commit()
+            return cursor.rowcount == 1
+        finally:
+            heartbeat_database.close()
+
+    def finish_execution(
+        self,
+        operation_id: str,
+        owner: str,
+        fencing_token: int,
+        status: ExternalActionStatus,
+        *,
+        result: Mapping[str, Any] | None = None,
+        error: str | None = None,
+    ) -> ExternalActionOperation:
+        """Commit an outcome only for the current owner before its lease expires."""
+        if status not in {
+            ExternalActionStatus.SUCCEEDED,
+            ExternalActionStatus.FAILED,
+            ExternalActionStatus.RECONCILIATION_REQUIRED,
+        }:
+            raise ValueError("Execution may finish only in a terminal or reconciliation state.")
+        if status == ExternalActionStatus.SUCCEEDED and result is None:
+            raise ValueError("A succeeded operation requires a result.")
+        if status == ExternalActionStatus.FAILED and not error:
+            raise ValueError("A failed operation requires an error.")
+        result_json = None if result is None else self._dump(result)
+        now = datetime.now(timezone.utc)
+        cursor = self._database.connection.execute(
+            """
+            UPDATE external_action_operations
+            SET status = ?, result_json = ?, error = ?, updated_at = ?,
+                execution_owner = NULL, execution_lease_expires_at = NULL
+            WHERE operation_id = ? AND status = ? AND execution_owner = ?
+              AND execution_fence = ?
+              AND julianday(execution_lease_expires_at) > julianday(?)
+            """,
+            (
+                status.value,
+                result_json,
+                error,
+                now.isoformat(),
+                operation_id,
+                ExternalActionStatus.IN_PROGRESS.value,
+                owner,
+                fencing_token,
+                now.isoformat(),
+            ),
+        )
+        try:
+            self._database.connection.commit()
+        except Exception:
+            self._database.connection.rollback()
+            raise
+        if cursor.rowcount != 1:
+            raise OperationConflictError(
+                "Execution lease expired, changed owner, or has a stale fencing token."
+            )
+        operation = self.get(operation_id)
+        if operation is None:
+            raise OperationConflictError("Operation disappeared after execution completion.")
+        return operation
+
+    def reconcile_expired_execution(
+        self,
+        operation_id: str,
+        now: datetime,
+        *,
+        error: str,
+    ) -> ExternalActionOperation:
+        """Move only expired or legacy unleased work to reconciliation atomically."""
+        if now.tzinfo is None:
+            raise ValueError("now must be timezone-aware.")
+        if not error:
+            raise ValueError("error must not be empty.")
+        instant = now.astimezone(timezone.utc).isoformat()
+        cursor = self._database.connection.execute(
+            """
+            UPDATE external_action_operations
+            SET status = ?, error = ?, updated_at = ?,
+                execution_owner = NULL, execution_lease_expires_at = NULL
+            WHERE operation_id = ? AND status = ?
+              AND (
+                execution_owner IS NULL
+                OR execution_lease_expires_at IS NULL
+                OR execution_fence < 1
+                OR julianday(execution_lease_expires_at) <= julianday(?)
+              )
+            """,
+            (
+                ExternalActionStatus.RECONCILIATION_REQUIRED.value,
+                error[:1000],
+                instant,
+                operation_id,
+                ExternalActionStatus.IN_PROGRESS.value,
+                instant,
+            ),
+        )
+        try:
+            self._database.connection.commit()
+        except Exception:
+            self._database.connection.rollback()
+            raise
+        operation = self.get(operation_id)
+        if operation is None:
+            raise KeyError(f"Unknown external-action operation: {operation_id!r}")
         return operation
 
     def replace_prepared_payload(
@@ -223,10 +415,31 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 result_json TEXT,
                 error TEXT,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                execution_owner TEXT,
+                execution_lease_expires_at TEXT,
+                execution_fence INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(external_action_operations)"
+            ).fetchall()
+        }
+        if "execution_owner" not in columns:
+            connection.execute(
+                "ALTER TABLE external_action_operations ADD COLUMN execution_owner TEXT"
+            )
+        if "execution_lease_expires_at" not in columns:
+            connection.execute(
+                "ALTER TABLE external_action_operations ADD COLUMN execution_lease_expires_at TEXT"
+            )
+        if "execution_fence" not in columns:
+            connection.execute(
+                "ALTER TABLE external_action_operations "
+                "ADD COLUMN execution_fence INTEGER NOT NULL DEFAULT 0"
+            )
         connection.execute(
             """CREATE INDEX IF NOT EXISTS idx_external_actions_status
                ON external_action_operations(status)"""
