@@ -309,7 +309,7 @@ def test_candidate_decision_rejects_prepared_replay_after_source_version_advance
             "SELECT status FROM external_action_operations WHERE operation_id = ?",
             (operation_id,),
         ).fetchone()
-        assert row == ("prepared",)
+        assert row == ("failed",)
     finally:
         connection.close()
 

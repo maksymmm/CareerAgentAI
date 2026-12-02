@@ -226,6 +226,14 @@ class CandidateScheduleActionWSGIApp:
                     {"schema_version": 1, "outcome": "reconciliation_required"},
                 )
             if operation.status == ExternalActionStatus.FAILED:
+                # A stale prepared intent or a concurrent event transition is a
+                # candidate conflict, not a provider failure. Reload after the
+                # adapter has durably classified its no-effect outcome.
+                current_event = service.get_event(event_id)
+                if current_event.version != state_version:
+                    return self._respond(
+                        start_response, "409 Conflict", {"error": "approval_conflict"}
+                    )
                 return self._respond(
                     start_response,
                     "502 Bad Gateway",

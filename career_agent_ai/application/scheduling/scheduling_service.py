@@ -677,13 +677,9 @@ class SchedulingService:
         if existing is not None:
             self._validate_existing_operation(existing.action_type, existing.payload, "calendar.accept", event_id)
             self._validate_existing_expected_version(existing.payload, expected_version)
-            if existing.status in {
-                ExternalActionStatus.PREPARED,
-                ExternalActionStatus.FAILED,
-            }:
+            if existing.status == ExternalActionStatus.FAILED and human_approved:
                 _CalendarActionAdapter._validate_prepared_source(event, existing.payload)
-                if existing.status == ExternalActionStatus.FAILED and human_approved:
-                    self._external_actions.reopen_failed(operation_id)
+                self._external_actions.reopen_failed(operation_id)
             return self._execute(operation_id, human_approved)
         self._require_current_version(event, expected_version)
         if event.status not in {
@@ -723,13 +719,9 @@ class SchedulingService:
         if existing is not None:
             self._validate_existing_operation(existing.action_type, existing.payload, "calendar.decline", event_id)
             self._validate_existing_expected_version(existing.payload, expected_version)
-            if existing.status in {
-                ExternalActionStatus.PREPARED,
-                ExternalActionStatus.FAILED,
-            }:
+            if existing.status == ExternalActionStatus.FAILED and human_approved:
                 _CalendarActionAdapter._validate_prepared_source(event, existing.payload)
-                if existing.status == ExternalActionStatus.FAILED and human_approved:
-                    self._external_actions.reopen_failed(operation_id)
+                self._external_actions.reopen_failed(operation_id)
             return self._execute(operation_id, human_approved)
         self._require_current_version(event, expected_version)
         if event.status not in {
@@ -781,13 +773,9 @@ class SchedulingService:
                 target_timezone=target_timezone,
             )
             self._validate_existing_expected_version(existing.payload, expected_version)
-            if existing.status in {
-                ExternalActionStatus.PREPARED,
-                ExternalActionStatus.FAILED,
-            }:
+            if existing.status == ExternalActionStatus.FAILED and human_approved:
                 _CalendarActionAdapter._validate_prepared_source(event, existing.payload)
-                if existing.status == ExternalActionStatus.FAILED and human_approved:
-                    self._external_actions.reopen_failed(operation_id)
+                self._external_actions.reopen_failed(operation_id)
             return self._execute(operation_id, human_approved)
         self._require_current_version(event, expected_version)
         if event.status not in {
