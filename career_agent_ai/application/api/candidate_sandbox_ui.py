@@ -859,8 +859,8 @@ _HTML = r"""<!doctype html>
               !['approve_interview', 'reconcile_interview_response'].includes(item.action_kind) ||
               (item.phase === 'interview_approval') !== (item.action_kind === 'approve_interview') ||
               !validText(item.title, 500) || !validText(item.employer, 500) ||
-              !/^\\d{4}-\\d{2}-\\d{2}$/.test(item.local_date) ||
-              !/^(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{6})?$/.test(item.local_start_time) ||
+              !/^\d{4}-\d{2}-\d{2}$/.test(item.local_date) ||
+              !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{6})?$/.test(item.local_start_time) ||
               !validText(item.timezone, 200)) return false;
           if (item.action_kind === 'approve_interview') {
             return ['interview', 'trial_day', 'phone_call', 'video_call', 'other'].includes(item.event_type) &&
