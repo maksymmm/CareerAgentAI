@@ -1696,6 +1696,11 @@ def test_candidate_sandbox_browser_submits_versioned_application_reconciliation(
             page.locator("#application-reconciliation-verified").check()
             page.locator("#confirm-submitted:not([disabled])").wait_for()
             page.locator("#provider-submission-id").fill("provider-confirmed-7")
+            assert page.locator("#application-reconciliation-verified").is_checked() is False
+            assert page.locator("#confirm-submitted").is_disabled()
+            assert page.locator("#confirm-not-submitted").is_disabled()
+            page.locator("#application-reconciliation-verified").check()
+            page.locator("#confirm-submitted:not([disabled])").wait_for()
             page.locator("#confirm-submitted").click()
             page.locator("#result").get_by_text('"phase": "complete"').wait_for()
             assert page.locator("#provider-submission-id").input_value() == ""
