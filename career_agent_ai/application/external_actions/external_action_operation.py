@@ -52,11 +52,13 @@ class ExternalActionOperation:
             raise ValueError("A failed operation must contain an error.")
         if isinstance(self.execution_fence, bool) or not isinstance(self.execution_fence, int):
             raise ValueError("execution_fence must be an integer.")
-        if self.execution_fence < 0:
-            raise ValueError("execution_fence must not be negative.")
+        if self.execution_fence < 0 or self.execution_fence > 9223372036854775807:
+            raise ValueError("execution_fence is outside SQLite's signed 64-bit range.")
         if (self.execution_owner is None) != (self.execution_lease_expires_at is None):
             raise ValueError("Execution lease owner and expiry must be present together.")
         if self.execution_owner is not None:
+            if not isinstance(self.execution_owner, str):
+                raise ValueError("execution_owner must be a string.")
             owner = self.execution_owner.strip()
             if not owner or len(owner) > 128:
                 raise ValueError("execution_owner must contain 1 to 128 characters.")
