@@ -16,7 +16,7 @@ The SQLite external-action repository now stores an execution owner, lease expir
 
 - Claiming a `PREPARED` operation atomically changes it to `IN_PROGRESS`, records a unique owner, sets a future expiry and increments the fencing token.
 - A concurrent caller observes a still-live lease and returns the existing `IN_PROGRESS` operation without invoking the provider or changing its status.
-- A worker renews its file-backed lease from a separate SQLite connection while the provider call is active.
+- A worker renews its file-backed lease from a separate SQLite connection while the provider call is active, but only until a configured maximum execution duration.
 - Terminal success, definite failure and ambiguous outcomes are committed only when operation ID, owner, fencing token and unexpired lease all match.
 - An expired lease, or a legacy `IN_PROGRESS` row without lease metadata, is atomically moved to `RECONCILIATION_REQUIRED`.
 - Reconciliation never calls the provider. A confirmed no-effect decision returns the operation to `PREPARED`; the next deliberate execution receives a higher fencing token.
@@ -26,7 +26,7 @@ The existing provider idempotency key remains the stable operation ID. The fenci
 
 ## Consequences and limits
 
-A stale worker cannot overwrite a newer owner or a reconciled operation. A live duplicate cannot prematurely classify a running provider call as abandoned. If the lease expires while the provider is still executing, the terminal write is rejected and the operation remains or becomes reconciliation-required; the system does not automatically replay the provider call.
+A stale worker cannot overwrite a newer owner or a reconciled operation. A live duplicate cannot prematurely classify a running provider call as abandoned. If the provider remains blocked beyond the maximum execution duration, heartbeat renewal stops and the lease expires. If the lease expires while the provider is still executing, the terminal write is rejected and the operation remains or becomes reconciliation-required; the system does not automatically replay the provider call.
 
 Heartbeat renewal uses a separate connection to the same file-backed SQLite database. In-memory SQLite is intentionally not treated as supporting cross-thread lease renewal. This is a single-host SQLite coordination contract, not a distributed lock for independent hosts or network filesystems. Provider-side idempotency and authoritative reconciliation remain necessary.
 
