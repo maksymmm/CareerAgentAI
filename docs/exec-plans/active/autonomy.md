@@ -1590,3 +1590,7 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+Candidate-approved scheduling version fencing (ADR 0124): `SchedulingService` now accepts an optional exact `expected_version` for accept, decline, and reschedule. New intents fail before preparation when the candidate's displayed version is stale; idempotent replays must present the operation's original source version, so a replay remains valid after a later event transition without authorizing a different intent. The existing SQLite claim compare-and-swap remains the second fence for a concurrent update after the service's initial read. Regression tests cover stale and malformed versions for all three actions, source-version-bound replay, and a concurrent provider-ID attachment between read and claim. The public candidate HTTP action workflow is still a separate unfinished unit.
+Next: expose owner-scoped candidate accept/decline/reschedule actions that always pass the displayed event version and derive operation identity server-side; keep explicit human approval and sandbox-only provider execution.
+

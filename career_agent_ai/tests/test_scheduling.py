@@ -20,6 +20,7 @@ from career_agent_ai.application.scheduling import (
     ScheduleEventType,
     ScheduleStatus,
     SchedulingConflictError,
+    SchedulingOperationConflict,
     SchedulingService,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
@@ -1029,3 +1030,157 @@ def test_succeeded_calendar_reconciliation_replay_enriches_missing_provider_id()
     assert persisted is not None
     assert persisted.provider_event_id == opaque_id
     assert replay.result["event_snapshot"]["provider_event_id"] == opaque_id
+
+@pytest.mark.parametrize(
+    ("action", "kwargs"),
+    [
+        ("accept", {}),
+        ("decline", {}),
+        (
+            "reschedule",
+            {
+                "start_at": BASE_START + timedelta(days=1),
+                "end_at": BASE_START + timedelta(days=1, hours=1),
+                "timezone_name": "Europe/Berlin",
+            },
+        ),
+    ],
+)
+def test_candidate_approved_version_rejects_stale_new_calendar_action(
+    action, kwargs
+):
+    """A stale candidate snapshot must not prepare a new calendar intent."""
+    service, repository, operations, provider = stack(SQLiteDatabase())
+    stale = replace(event(), version=2)
+    service.add_event(stale)
+
+    with pytest.raises(SchedulingOperationConflict, match="version is stale"):
+        getattr(service, action)(
+            f"{action}:stale-candidate-version",
+            "event-1",
+            human_approved=True,
+            expected_version=1,
+            **kwargs,
+        )
+
+    assert repository.get("event-1") == stale
+    assert operations.get(f"{action}:stale-candidate-version") is None
+    assert provider.calls == []
+
+
+@pytest.mark.parametrize("action", ["accept", "decline", "reschedule"])
+@pytest.mark.parametrize("expected_version", [True, 0, -1, 1.0, "1"])
+def test_calendar_action_rejects_malformed_expected_version_before_intent(
+    action, expected_version
+):
+    """Only a positive plain integer can bind a candidate-approved event version."""
+    service, _, operations, provider = stack(SQLiteDatabase())
+    service.add_event(event())
+    kwargs = {}
+    if action == "reschedule":
+        target_start = BASE_START + timedelta(days=1)
+        kwargs = {
+            "start_at": target_start,
+            "end_at": target_start + timedelta(hours=1),
+            "timezone_name": "Europe/Berlin",
+        }
+
+    with pytest.raises(ValueError, match="expected_version"):
+        getattr(service, action)(
+            f"{action}:invalid-candidate-version",
+            "event-1",
+            human_approved=True,
+            expected_version=expected_version,
+            **kwargs,
+        )
+
+    assert operations.get(f"{action}:invalid-candidate-version") is None
+    assert provider.calls == []
+
+
+def test_candidate_version_binding_preserves_original_operation_replay():
+    """A replay is tied to its approved source version, not the current event."""
+    service, repository, operations, provider = stack(SQLiteDatabase())
+    service.add_event(event())
+
+    accepted = service.accept(
+        "accept:version-bound-replay",
+        "event-1",
+        human_approved=True,
+        expected_version=1,
+    )
+    assert accepted is not None and accepted.version == 2
+
+    next_start = BASE_START + timedelta(days=3)
+    rescheduled = service.reschedule(
+        "reschedule:version-bound-replay",
+        "event-1",
+        start_at=next_start,
+        end_at=next_start + timedelta(hours=1),
+        timezone_name="Europe/Berlin",
+        human_approved=True,
+        expected_version=2,
+    )
+    assert rescheduled is not None and rescheduled.version == 3
+
+    with pytest.raises(SchedulingOperationConflict, match="approved event version"):
+        service.accept(
+            "accept:version-bound-replay",
+            "event-1",
+            human_approved=True,
+            expected_version=2,
+        )
+
+    replay = service.accept(
+        "accept:version-bound-replay",
+        "event-1",
+        human_approved=True,
+        expected_version=1,
+    )
+
+    assert replay == accepted
+    assert repository.get("event-1") == rescheduled
+    assert operations.get("accept:version-bound-replay").status == ExternalActionStatus.SUCCEEDED
+    assert provider.calls == [
+        ("accept", "accept:version-bound-replay"),
+        ("reschedule", "reschedule:version-bound-replay"),
+    ]
+
+
+def test_candidate_version_is_rechecked_by_atomic_claim_after_concurrent_update(
+    monkeypatch,
+):
+    """A version change after preparation still prevents provider execution."""
+    service, repository, operations, provider = stack(SQLiteDatabase())
+    service.add_event(event())
+    original_claim = repository.claim_action
+
+    def advance_then_claim(event_id, operation_id, allowed_statuses, **kwargs):
+        repository.attach_provider_event_id(
+            event_id,
+            "calendar/concurrent-update",
+            expected_version=1,
+        )
+        return original_claim(
+            event_id, operation_id, allowed_statuses, **kwargs
+        )
+
+    monkeypatch.setattr(repository, "claim_action", advance_then_claim)
+
+    result = service.accept(
+        "accept:concurrent-version-update",
+        "event-1",
+        human_approved=True,
+        expected_version=1,
+    )
+
+    persisted = repository.get("event-1")
+    operation = operations.get("accept:concurrent-version-update")
+    assert result is None
+    assert persisted is not None
+    assert persisted.version == 2
+    assert persisted.provider_event_id == "calendar/concurrent-update"
+    assert operation is not None
+    assert operation.status == ExternalActionStatus.FAILED
+    assert provider.calls == []
+
