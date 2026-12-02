@@ -455,6 +455,12 @@ class ApplicationSubmissionService:
                 raise ValueError(
                     "provider_submission_id must be omitted when no submission occurred."
                 )
+            # Reconciliation may have persisted PREPARED before the candidate
+            # snapshot advanced. Recheck authoritative absence on every retry;
+            # never let a stale request bypass newly corrupted provider evidence.
+            self._verify_provider_evidence(
+                operation_id, operation.payload, submitted, provider_submission_id
+            )
             return operation
         if operation.status != ExternalActionStatus.RECONCILIATION_REQUIRED:
             raise ValueError("Application submission is not awaiting reconciliation.")

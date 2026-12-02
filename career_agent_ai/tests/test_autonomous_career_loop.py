@@ -3156,12 +3156,23 @@ def test_ambiguous_application_submission_confirmed_no_effect_retries_same_opera
     assert ambiguous.phase == CareerLoopPhase.APPLICATION_RECONCILIATION
     operation_id = ambiguous.human_action.details["operation_id"]
 
-    completed = loop.resolve_application_reconciliation(
+    awaiting_approval = loop.resolve_application_reconciliation(
         run_id,
         submitted=False,
         user_id="user-1",
     )
 
+    assert awaiting_approval.phase == CareerLoopPhase.APPLICATION_APPROVAL
+    assert awaiting_approval.human_action is not None
+    assert awaiting_approval.human_action.kind == HumanActionKind.APPROVE_APPLICATION
+    assert attempts["count"] == 1
+    assert submission_provider.calls == []
+    tracked = applications.get(f"{run_id}:application")
+    assert tracked is not None and tracked.status == JobApplicationStatus.SAVED
+
+    # The confirmed no-effect result is not a second authorization. A fresh
+    # ordinary application approval is required before attempt two.
+    completed = loop.resume(run_id, approved=True, user_id="user-1")
     assert completed.completed is True
     assert completed.error is None
     assert attempts["count"] == 2
@@ -3650,14 +3661,17 @@ def test_application_reconciliation_rejects_stale_observation_before_provider_re
         run_id, user_id="user-1", submitted=False,
         expected_state_version=observed_version,
     )
-    assert second_gate.phase == CareerLoopPhase.APPLICATION_RECONCILIATION
-    assert restarted_calls["count"] == 1
+    assert second_gate.phase == CareerLoopPhase.APPLICATION_APPROVAL
+    assert second_gate.human_action is not None
+    assert second_gate.human_action.kind == HumanActionKind.APPROVE_APPLICATION
+    # Resolving absence must not invoke the provider a second time.
+    assert restarted_calls["count"] == 0
     with pytest.raises(CareerLoopConflictError, match="state changed"):
         loop.resolve_application_reconciliation(
             run_id, user_id="user-1", submitted=False,
             expected_state_version=observed_version,
         )
-    assert restarted_calls["count"] == 1
+    assert restarted_calls["count"] == 0
     database.close()
 
 

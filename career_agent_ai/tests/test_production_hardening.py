@@ -718,7 +718,7 @@ def test_candidate_http_no_effect_reconciliation_retries_once_after_restart(
     assert status == "200 OK"
     assert unchanged["phase"] == CareerLoopPhase.APPLICATION_RECONCILIATION.value
     assert unchanged["state_version"] == snapshot["state_version"]
-    assert call(
+    status, reconciled = call(
         second,
         reconciliation_path,
         method="POST",
@@ -727,7 +727,32 @@ def test_candidate_http_no_effect_reconciliation_retries_once_after_restart(
             "state_version": snapshot["state_version"],
             "submitted": False,
         },
-    ) == ("200 OK", {"run_id": run_id, "phase": CareerLoopPhase.COMPLETE.value})
+    )
+    assert (status, reconciled) == (
+        "200 OK",
+        {"run_id": run_id, "phase": CareerLoopPhase.APPLICATION_APPROVAL.value},
+    )
+    assert len(attempts) == 1
+
+    # Restarted no-effect recovery exposes a new prompt; the previous approval
+    # cannot authorize another provider attempt by itself.
+    status, retry_prompt = call(second, approval_path)
+    assert status == "200 OK"
+    assert retry_prompt["action_kind"] == "approve_application"
+    status, retried = call(
+        second,
+        approval_path,
+        method="POST",
+        body={
+            "schema_version": 1,
+            "run_id": run_id,
+            "state_version": retry_prompt["state_version"],
+            "action_fingerprint": retry_prompt["action_fingerprint"],
+            "decision": "approve",
+        },
+    )
+    assert status == "200 OK"
+    assert retried["phase"] == CareerLoopPhase.COMPLETE.value
     assert len(attempts) == 2
     assert attempts[0][0][0] == attempts[1][0][0]
     second.close()

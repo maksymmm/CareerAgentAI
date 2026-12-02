@@ -1632,3 +1632,16 @@ add attempts, effects, or replays. The regression uses only synthetic digests, t
 file-backed SQLite, and the no-network provider. Next: carry the valid PRESENT/ABSENT
 assertions through candidate HTTP reconciliation and require a fresh human approval
 before any retry after confirmed absence.
+
+
+Confirmed application no-effect reconciliation now returns the candidate run to
+APPLICATION_APPROVAL instead of automatically retrying under the earlier approval.
+The exact saved application intent is retained, but the prior approved action is
+cleared, the submission claim is released, and the next retry requires a new
+state-version/action-fingerprint-bound candidate approval. Claim release is idempotent
+only when the row is already unclaimed; a different operation/run owner is never
+cleared. If recovery already moved the external operation to PREPARED but the
+candidate snapshot did not advance, the provider's ABSENT_CONFIRMED evidence is
+revalidated before recovery continues. HTTP regressions prove no second provider
+attempt occurs before fresh approval, stale approval replay conflicts, and the new
+approval produces exactly one subsequent sandbox effect.
