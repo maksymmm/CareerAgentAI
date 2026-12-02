@@ -573,3 +573,55 @@ def test_in_memory_repository_does_not_claim_cross_thread_heartbeat_support():
     )
     assert renewed is False
     database.close()
+
+
+def test_generic_transition_cannot_bypass_a_persisted_execution_lease(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "generic-transition-lease.sqlite"))
+    repository = SQLiteExternalActionOperationRepository(database)
+    repository.create(ExternalActionOperation("operation-transition-lease", "application", {}))
+    claimed = repository.claim_execution(
+        "operation-transition-lease",
+        "worker-current",
+        datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
+
+    with pytest.raises(OperationConflictError):
+        repository.transition(
+            "operation-transition-lease",
+            ExternalActionStatus.IN_PROGRESS,
+            ExternalActionStatus.RECONCILIATION_REQUIRED,
+            error="must use the lease-aware reconciliation path",
+        )
+
+    current = repository.get("operation-transition-lease")
+    assert current is not None
+    assert current.status == ExternalActionStatus.IN_PROGRESS
+    assert current.execution_owner == "worker-current"
+    assert current.execution_fence == claimed.execution_fence
+
+    database.connection.execute(
+        "UPDATE external_action_operations SET execution_lease_expires_at = ? "
+        "WHERE operation_id = ?",
+        (
+            (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+            "operation-transition-lease",
+        ),
+    )
+    database.connection.commit()
+    with pytest.raises(OperationConflictError):
+        repository.transition(
+            "operation-transition-lease",
+            ExternalActionStatus.IN_PROGRESS,
+            ExternalActionStatus.RECONCILIATION_REQUIRED,
+            error="expired leases still require the atomic expiry predicate",
+        )
+
+    recovered = repository.reconcile_expired_execution(
+        "operation-transition-lease",
+        datetime.now(timezone.utc),
+        error="expired execution requires provider reconciliation",
+    )
+    assert recovered.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert recovered.execution_owner is None
+    assert recovered.execution_lease_expires_at is None
+    database.close()
