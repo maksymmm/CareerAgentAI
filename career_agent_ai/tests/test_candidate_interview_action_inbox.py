@@ -369,3 +369,46 @@ def test_candidate_browser_loads_and_selects_an_owner_scoped_interview_action():
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+def test_projection_uses_two_indexed_phase_ranges_with_a_bounded_limit(tmp_path):
+    path = tmp_path / "candidate-inbox-index.sqlite"
+    database = SQLiteDatabase(str(path))
+    repository = SQLiteCareerLoopRepository(database)
+    _save_state(
+        repository, run_id="run-approval", owner="candidate-1",
+        phase=CareerLoopPhase.INTERVIEW_APPROVAL,
+        kind=HumanActionKind.APPROVE_INTERVIEW, details=APPROVAL_DETAILS,
+    )
+    _save_state(
+        repository, run_id="run-reconcile", owner="candidate-1",
+        phase=CareerLoopPhase.INTERVIEW_RECONCILIATION,
+        kind=HumanActionKind.RECONCILE_INTERVIEW_RESPONSE,
+        details=RECONCILIATION_DETAILS,
+    )
+
+    for phase in (
+        CareerLoopPhase.INTERVIEW_APPROVAL.value,
+        CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
+    ):
+        plan = database.connection.execute(
+            "EXPLAIN QUERY PLAN SELECT run_id FROM autonomous_career_loops "
+            "WHERE owner_user_id = ? AND phase = ? AND run_id > ? "
+            "ORDER BY run_id LIMIT ?",
+            ("candidate-1", phase, "", 3),
+        ).fetchall()
+        assert any("idx_autonomous_loop_owner_phase" in row[3] for row in plan)
+
+    statements = []
+    database.connection.set_trace_callback(statements.append)
+    page = SQLiteCandidateRunStatusProjection(database).list_interview_actions(
+        user_id="candidate-1", limit=2
+    )
+    database.connection.set_trace_callback(None)
+    selects = [statement for statement in statements if statement.lstrip().startswith("SELECT run_id")]
+    database.close()
+
+    assert len(selects) == 2
+    assert all("LIMIT 3" in statement for statement in selects)
+    assert all("phase IN" not in statement for statement in selects)
+    assert [item["run_id"] for item in page["items"]] == ["run-approval", "run-reconcile"]
