@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from hashlib import sha256
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -14,6 +15,7 @@ from career_agent_ai.application.external_actions.external_action_repository imp
     OperationConflictError,
 )
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+from career_agent_ai.application.scheduling.models import validate_schedule_identifier
 
 
 class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository):
@@ -28,13 +30,17 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         if operation.status != ExternalActionStatus.PREPARED:
             raise ValueError("A new external-action operation must be prepared.")
         payload_json = self._dump(operation.payload)
+        resource_id = self._resource_id(operation.action_type, operation.payload)
+        identity_fingerprint = self._identity_fingerprint(
+            operation.operation_id, operation.action_type, operation.payload
+        )
         try:
             self._database.connection.execute(
                 """
                 INSERT INTO external_action_operations (
                     operation_id, action_type, payload_json, status, result_json,
-                    error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)
+                    error, created_at, updated_at, resource_id, identity_fingerprint
+                ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
                 """,
                 (
                     operation.operation_id,
@@ -43,6 +49,8 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                     operation.status.value,
                     operation.created_at.isoformat(),
                     operation.updated_at.isoformat(),
+                    resource_id,
+                    identity_fingerprint,
                 ),
             )
             self._database.connection.commit()
@@ -144,18 +152,47 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         """Atomically replace a prepared payload using compare-and-swap semantics."""
         expected_json = self._dump(expected_payload)
         payload_json = self._dump(payload)
+        action_row = self._database.connection.execute(
+            "SELECT action_type, resource_id, identity_fingerprint "
+            "FROM external_action_operations "
+            "WHERE operation_id = ? AND status = ?",
+            (operation_id, ExternalActionStatus.PREPARED.value),
+        ).fetchone()
+        action_type = "" if action_row is None else action_row[0]
+        stored_resource_id = None if action_row is None else action_row[1]
+        stored_fingerprint = None if action_row is None else action_row[2]
+        expected_resource_id = self._resource_id(action_type, expected_payload)
+        resource_id = self._resource_id(action_type, payload)
+        expected_fingerprint = self._identity_fingerprint(
+            operation_id, action_type, expected_payload
+        )
+        identity_fingerprint = self._identity_fingerprint(
+            operation_id, action_type, payload
+        )
+        if (
+            expected_resource_id != resource_id
+            or expected_fingerprint != identity_fingerprint
+            or stored_resource_id != expected_resource_id
+            or stored_fingerprint != expected_fingerprint
+        ):
+            raise ValueError("A prepared calendar operation identity is inconsistent or changed.")
         cursor = self._database.connection.execute(
             """
             UPDATE external_action_operations
-            SET payload_json = ?, updated_at = ?
+            SET payload_json = ?, resource_id = ?, identity_fingerprint = ?, updated_at = ?
             WHERE operation_id = ? AND status = ? AND payload_json = ?
+              AND resource_id IS ? AND identity_fingerprint IS ?
             """,
             (
                 payload_json,
+                resource_id,
+                identity_fingerprint,
                 datetime.now(timezone.utc).isoformat(),
                 operation_id,
                 ExternalActionStatus.PREPARED.value,
                 expected_json,
+                expected_resource_id,
+                expected_fingerprint,
             ),
         )
         try:
@@ -223,7 +260,9 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                 result_json TEXT,
                 error TEXT,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                resource_id TEXT,
+                identity_fingerprint TEXT
             )
             """
         )
@@ -231,11 +270,128 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             """CREATE INDEX IF NOT EXISTS idx_external_actions_status
                ON external_action_operations(status)"""
         )
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(external_action_operations)"
+            ).fetchall()
+        }
+        if "resource_id" not in columns:
+            connection.execute(
+                "ALTER TABLE external_action_operations ADD COLUMN resource_id TEXT"
+            )
+        if "identity_fingerprint" not in columns:
+            connection.execute(
+                "ALTER TABLE external_action_operations ADD COLUMN identity_fingerprint TEXT"
+            )
+
+        # Backfill every legacy calendar operation once. A malformed persisted
+        # identity or a conflicting partial index must not disappear from recovery.
+        legacy_rows = connection.execute(
+            "SELECT operation_id, action_type, payload_json, resource_id, identity_fingerprint "
+            "FROM external_action_operations "
+            "WHERE action_type LIKE 'calendar.%' "
+            "AND (resource_id IS NULL OR identity_fingerprint IS NULL)"
+        ).fetchall()
+        for operation_id, action_type, payload_json, stored_resource_id, stored_fingerprint in legacy_rows:
+            payload = self._load_unique_object(payload_json, "payload_json")
+            resource_id = self._resource_id(action_type, payload)
+            fingerprint = self._identity_fingerprint(operation_id, action_type, payload)
+            if (
+                resource_id is None
+                or (stored_resource_id is not None and stored_resource_id != resource_id)
+                or (stored_fingerprint is not None and stored_fingerprint != fingerprint)
+            ):
+                raise ValueError("Persisted calendar action identity is malformed.")
+            connection.execute(
+                "UPDATE external_action_operations "
+                "SET resource_id = ?, identity_fingerprint = ? WHERE operation_id = ?",
+                (resource_id, fingerprint, operation_id),
+            )
+
         connection.execute(
             """CREATE INDEX IF NOT EXISTS idx_external_actions_type_status
                ON external_action_operations(action_type, status)"""
         )
+        connection.execute(
+            """CREATE INDEX IF NOT EXISTS idx_external_actions_resource_type_status
+               ON external_action_operations(resource_id, operation_id, action_type, status)"""
+        )
+        connection.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_external_action_identity_immutable
+            BEFORE UPDATE OF resource_id, identity_fingerprint
+            ON external_action_operations
+            WHEN OLD.resource_id IS NOT NEW.resource_id
+              OR OLD.identity_fingerprint IS NOT NEW.identity_fingerprint
+            BEGIN
+                SELECT RAISE(ABORT, 'external-action identity is immutable');
+            END
+            """
+        )
         connection.commit()
+
+    @staticmethod
+    def _resource_id(action_type: str, payload: Mapping[str, Any]) -> str | None:
+        """Return the indexed resource identity for a calendar operation."""
+        if not action_type.startswith("calendar."):
+            return None
+        try:
+            return validate_schedule_identifier(payload.get("event_id"), "event_id")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Calendar action requires a valid event_id.") from exc
+
+    @staticmethod
+    def _identity_fingerprint(
+        operation_id: str, action_type: str, payload: Mapping[str, Any]
+    ) -> str | None:
+        """Bind a calendar ledger row to its operation and complete action intent."""
+        if not action_type.startswith("calendar."):
+            return None
+        operation = validate_schedule_identifier(operation_id, "operation_id")
+        resource_id = SQLiteExternalActionOperationRepository._resource_id(
+            action_type, payload
+        )
+        version = payload.get("event_version")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ValueError("Calendar action requires a positive event_version.")
+        canonical = json.dumps(
+            {
+                "operation_id": operation,
+                "action_type": action_type,
+                "payload": dict(payload),
+            },
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return sha256(canonical.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _load_unique_object(value: str, field: str) -> dict[str, Any]:
+        """Load a persisted JSON object while rejecting duplicate keys and constants."""
+        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, item in pairs:
+                if key in result:
+                    raise ValueError(f"{field} contains a duplicate JSON key.")
+                result[key] = item
+            return result
+
+        try:
+            loaded = json.loads(
+                value,
+                object_pairs_hook=unique_object,
+                parse_constant=lambda token: (_ for _ in ()).throw(
+                    ValueError(f"Invalid JSON constant: {token}.")
+                ),
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{field} is malformed.") from exc
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{field} must contain a JSON object.")
+        return loaded
 
     @staticmethod
     def _dump(value: Mapping[str, Any]) -> str:
