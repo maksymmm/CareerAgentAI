@@ -153,7 +153,11 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         """Claim a prepared intent and increment its monotonic fencing token."""
         if not isinstance(owner, str) or not owner.strip() or len(owner.strip()) > 128:
             raise ValueError("owner must contain 1 to 128 characters.")
-        if lease_expires_at.tzinfo is None:
+        if (
+            not isinstance(lease_expires_at, datetime)
+            or lease_expires_at.tzinfo is None
+            or lease_expires_at.utcoffset() is None
+        ):
             raise ValueError("lease_expires_at must be timezone-aware.")
         now = datetime.now(timezone.utc)
         expiry = lease_expires_at.astimezone(timezone.utc)
@@ -200,10 +204,22 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         lease_expires_at: datetime,
     ) -> bool:
         """Renew a live lease using a connection owned by the heartbeat thread."""
+        if (
+            not isinstance(owner, str)
+            or not owner.strip()
+            or isinstance(fencing_token, bool)
+            or not isinstance(fencing_token, int)
+            or fencing_token < 1
+        ):
+            raise ValueError("A valid owner and positive fencing token are required.")
+        if (
+            not isinstance(lease_expires_at, datetime)
+            or lease_expires_at.tzinfo is None
+            or lease_expires_at.utcoffset() is None
+        ):
+            raise ValueError("lease_expires_at must be timezone-aware.")
         if self._database.is_memory:
             return False
-        if lease_expires_at.tzinfo is None:
-            raise ValueError("lease_expires_at must be timezone-aware.")
         now = datetime.now(timezone.utc)
         expiry = lease_expires_at.astimezone(timezone.utc)
         if expiry <= now:
@@ -244,6 +260,14 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         error: str | None = None,
     ) -> ExternalActionOperation:
         """Commit an outcome only for the current owner before its lease expires."""
+        if (
+            not isinstance(owner, str)
+            or not owner.strip()
+            or isinstance(fencing_token, bool)
+            or not isinstance(fencing_token, int)
+            or fencing_token < 1
+        ):
+            raise ValueError("A valid owner and positive fencing token are required.")
         if status not in {
             ExternalActionStatus.SUCCEEDED,
             ExternalActionStatus.FAILED,
@@ -304,9 +328,13 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         error: str,
     ) -> ExternalActionOperation:
         """Move only expired or legacy unleased work to reconciliation atomically."""
-        if now.tzinfo is None:
+        if (
+            not isinstance(now, datetime)
+            or now.tzinfo is None
+            or now.utcoffset() is None
+        ):
             raise ValueError("now must be timezone-aware.")
-        if not error:
+        if not isinstance(error, str) or not error:
             raise ValueError("error must not be empty.")
         instant = now.astimezone(timezone.utc).isoformat()
         cursor = self._database.connection.execute(
