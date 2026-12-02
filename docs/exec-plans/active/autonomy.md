@@ -1619,3 +1619,17 @@ version, active pointer, external-action status, attempt/effect counts and repla
 must remain unchanged. Accept, decline and reschedule are covered with temporary SQLite
 and the no-network provider. Next: extend the same candidate boundary to malformed
 attempt history and reschedule-target corruption, preserving fail-closed recovery.
+
+
+Candidate reschedule target integrity after restart (ADR 0133): candidate-entered
+timestamps are checked against the selected IANA zone before UTC normalization;
+durable candidate projections, prepared reschedule intents and sandbox provider
+event JSON must retain canonical UTC offsets. Reconciliation compares event identity,
+target instant, interval and exact timezone before accepting PRESENT or ABSENT.
+Spawned candidate HTTP regressions corrupt provider event identity, target instant,
+same-instant alternate offsets, and timezone identity after TIMEOUT_AFTER_EFFECT.
+Both positive and negative claims return sanitized 409 without changing the source
+event, action claim, attempt history, effect count or replay count. A valid PRESENT
+control still reconciles after restart with one effect and zero replays.
+Next: exact-head full CI and independent review, then extend the same canonical
+timestamp contract to any remaining provider event projections and recovery paths.
