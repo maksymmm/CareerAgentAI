@@ -1606,3 +1606,17 @@ cover the local SQLite sandbox only, not multi-host locking or remote provider
 consistency. Exact-head full CI and independent review are required before merge.
 Next: add bounded operator-facing visibility for expired candidate execution leases and
 reconciliation-required provider operations without exposing private candidate/provider IDs.
+
+
+Candidate interview-action inbox: authenticated
+`GET /v1/candidate/interview-actions` now returns bounded owner-scoped keyset pages for
+pending `interview_approval` and `interview_reconciliation` runs. The read-only SQLite
+projection filters by indexed owner/phase metadata before decoding only the selected
+page, validates durable row version plus exact phase/action-kind and closed detail
+shapes, rejects duplicate JSON members/non-finite values, and omits provider event IDs
+and external operation IDs. The browser renders safe summaries, selects the run and
+observed state version, and still requires a fresh version-bound approval prompt before
+any decision. Inbox reads do not create storage, advance the loop, acquire execution
+leases, or call the calendar provider.
+Next: add spawned-process and concurrent-version regressions for inbox discovery versus
+candidate prompt/reconciliation, then exact-head CI and independent code/security review.
