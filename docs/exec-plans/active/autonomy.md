@@ -16,6 +16,8 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Candidate calendar decision HTTP workflow (ADR 0125): an authenticated, strict POST route accepts candidate-confirmed accept, decline and reschedule actions against an exact owner-scoped event version. The server derives the stable operation identity, persists intent before execution, and uses only the SQLite sandbox calendar provider. The service checks the approved source version before preparing a new intent and the SQLite action claim remains the final compare-and-swap. Ambiguous outcomes return 202 without blind provider replay; definite no-effect failures can retry the same operation. Next: wire the dashboard controls to this route and complete pending-action reconciliation UX, then verify exact-head CI and independent review.
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory

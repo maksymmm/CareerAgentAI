@@ -995,6 +995,10 @@ The system should only cross consequential external-action boundaries through ex
 
 ---
 
+## Candidate calendar decisions
+
+Authenticated `POST /v1/candidate/schedule-event/decision` accepts one explicit candidate-confirmed `accept`, `decline`, or `reschedule` decision. The request must carry the exact `state_version` from the owner-scoped event snapshot; the server derives the durable operation ID and never accepts a caller-supplied provider or operation identity. SchedulingService checks the candidate-approved source version before preparing an intent and the SQLite repository claim remains the final compare-and-swap. The request-local runtime uses only `SQLiteSandboxCalendarProvider`; successful decisions return a minimal outcome, ambiguous provider outcomes return `202 reconciliation_required` without blind replay, and definite no-effect failures remain retryable with the same derived operation key. The OpenAPI contract rejects unknown/duplicate JSON members, stale versions, missing confirmation and malformed reschedule slots. No real calendar provider is configured or contacted.
+
 # License
 
 Private project.
