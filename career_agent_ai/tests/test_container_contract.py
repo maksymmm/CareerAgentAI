@@ -333,7 +333,7 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     release_job = workflow[workflow.index("release-evidence:") :]
     assert "python -m pytest" not in release_job
     test_job = workflow[: workflow.index("release-evidence:")]
-    assert "github.event.pull_request.head.sha || github.sha" not in test_job
+    assert "github.event.pull_request.head.sha || github.sha" in test_job
     assert "github.event.pull_request.head.sha || github.sha" in release_job
     assert "path: source" in release_job
     assert "working-directory: ${{ runner.temp }}" in release_job
@@ -364,3 +364,22 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     assert workflow.index("Smoke candidate service container") < workflow.index(
         "Upload immutable release evidence"
     )
+
+
+
+def test_candidate_container_installs_and_verifies_iana_timezone_data():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "apt-get install -y --no-install-recommends tzdata" in dockerfile
+    assert "ZoneInfo('Europe/Berlin')" in dockerfile
+
+
+
+def test_pull_request_ci_builds_the_candidate_container_after_coverage():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    test_job = workflow[: workflow.index("  release-evidence:")]
+    coverage_step = test_job.index("      - name: Run independent coverage threshold")
+    build_step = test_job.index("      - name: Build candidate service container")
+    build = test_job[build_step:]
+    assert coverage_step < build_step
+    assert "if: github.event_name == 'pull_request'" in build
+    assert "docker build --tag careeragentai:candidate ." in build

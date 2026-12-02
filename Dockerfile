@@ -11,7 +11,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CAREER_AGENT_ALLOW_NETWORK_PROVIDERS=false \
     CAREER_AGENT_ALLOW_CONSEQUENTIAL_ACTIONS=false
 
-RUN groupadd --gid 10001 careeragent \
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -c "from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin')" \
+    && groupadd --gid 10001 careeragent \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin careeragent \
     && mkdir -p /app \
     && install -d -m 0700 -o 10001 -g 10001 /var/lib/careeragent \

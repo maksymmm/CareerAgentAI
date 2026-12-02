@@ -355,11 +355,16 @@ profile/start inputs and all loaded run/application/event data, invalidates pend
 reads/starts and disables approval prompts without making a network request. This is
 local clearing, not server-side token revocation or cancellation of accepted work.
 
-Candidate sandbox My interviews and events loads owned event pages, supports
-next-page/retry and View event detail, and renders allowlisted text-only snapshots
-including exact UTC/local times and both offsets. Page loads/token edits invalidate
-pending details; token edits clear all schedule state. Malformed responses and raw
-backend errors never enter the result pane. No calendar action controls are added.
+The candidate sandbox's My interviews and events view loads owned event pages,
+supports next-page/retry and View event detail, and renders allowlisted text-only
+snapshots including exact UTC/local times and both offsets. The owner-scoped
+interview-action inbox lets candidates rediscover approval and reconciliation work
+after reload; selecting an item is discovery only and still requires a fresh prompt
+or status refresh at its observed state version. Persisted inbox summaries validate real calendar dates, local wall
+times, IANA zones and explicit approval offsets, including DST folds/gaps, before
+rendering. Page loads/token edits invalidate pending details; token edits clear all
+schedule state. Malformed responses and raw backend errors never enter the result
+pane. No calendar action controls are added.
 Sparse owner/status projections may carry a valid next cursor; the cursor must still
 identify the final visible event and event IDs must advance strictly without duplicates.
 The browser verifies the IANA zone's local date/time at both UTC instants. Unknown
@@ -702,7 +707,9 @@ permissions disabled, and stores mutable SQLite state only under
 `/var/lib/careeragent`. Supply the bearer token and candidate identity at runtime; they
 are never baked into the image. CI builds the image and proves it can serve liveness and
 readiness with a read-only root filesystem, a constrained `/tmp`, and an explicit
-persistent data volume.
+persistent data volume. The image installs Debian `tzdata` and verifies
+`ZoneInfo("Europe/Berlin")` at build time because candidate interview projections
+validate IANA timezone and DST semantics.
 CI also records the exact source commit and built image's content-addressed ID, generates
 a validated SPDX 2.3 SBOM, retains the vulnerability report, and verifies checksums for
 the complete release evidence bundle. A pinned scanner blocks fixed critical findings.
@@ -714,8 +721,12 @@ pytest code. Its validator uses isolated Python from runner-owned temporary stor
 outside the untrusted checkout, preventing module shadowing and workflow-environment
 poisoning. The release-evidence job runs only for reviewed pushes to the integration
 branch, so a pull request cannot replace the workflow instructions that create its own
-evidence. Pull requests still run the complete test and coverage gate against GitHub's
-synthetic merge result, and trusted evidence depends explicitly on that job succeeding.
+evidence. Pull requests explicitly check out `github.event.pull_request.head.sha`
+before full pytest and both coverage gates; the test job therefore measures the exact
+reviewed source commit rather than silently relying on GitHub's synthetic merge ref.
+The pull-request test job also builds the candidate container from that same source
+after both coverage gates. Trusted release evidence depends explicitly on that job
+succeeding.
 The bundle also contains a strict canonical pre-promotion manifest binding the reviewed
 source and candidate local image/config ID to SHA-256 digests of every evidence input. Its
 parser rejects duplicate or unknown fields, incomplete evidence, non-digest image

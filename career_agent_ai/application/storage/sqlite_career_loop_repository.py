@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from math import isfinite
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
@@ -770,6 +772,85 @@ class SQLiteCandidateRunStatusProjection:
         return {"schema_version": 1, "items": items,
                 "next_after": rows[limit - 1][0] if len(rows) > limit else None}
 
+    @staticmethod
+    def _validate_interview_local_datetime(
+        *,
+        local_date: Any,
+        local_time: Any,
+        timezone_name: Any,
+        utc_offset: Any | None = None,
+    ) -> datetime:
+        """Validate one persisted wall time against its IANA zone and optional offset."""
+        if (
+            not isinstance(local_date, str)
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", local_date)
+            or not isinstance(local_time, str)
+            or not re.fullmatch(
+                r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{6})?",
+                local_time,
+            )
+            or not isinstance(timezone_name, str)
+            or not timezone_name
+            or len(timezone_name) > 200
+            or timezone_name != timezone_name.strip()
+        ):
+            raise ValueError("Interview wall-time fields are malformed.")
+        try:
+            wall_time = datetime.fromisoformat(f"{local_date}T{local_time}")
+            zone = ZoneInfo(timezone_name)
+        except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("Interview wall-time fields are invalid.") from exc
+        if wall_time.tzinfo is not None:
+            raise ValueError("Interview wall time must not contain an embedded offset.")
+
+        expected_offset = None
+        if utc_offset is not None:
+            if (
+                not isinstance(utc_offset, str)
+                or not re.fullmatch(
+                    r"[+-](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",
+                    utc_offset,
+                )
+            ):
+                raise ValueError("Interview UTC offset is malformed.")
+            try:
+                offset_probe = datetime.fromisoformat(
+                    f"2000-01-01T00:00:00{utc_offset}"
+                )
+            except ValueError as exc:
+                raise ValueError("Interview UTC offset is invalid.") from exc
+            if offset_probe.isoformat() != f"2000-01-01T00:00:00{utc_offset}":
+                raise ValueError("Interview UTC offset is not canonical.")
+            expected_offset = offset_probe.utcoffset()
+            if expected_offset is None:
+                raise ValueError("Interview UTC offset is missing.")
+
+        # Test both folds: an explicit offset selects one occurrence of an
+        # ambiguous fall-back wall time. Without an offset, reconciliation
+        # summaries must be unambiguous; a spring-forward gap never round-trips.
+        valid_instants = []
+        try:
+            for fold in (0, 1):
+                candidate = wall_time.replace(tzinfo=zone, fold=fold)
+                instant = candidate.astimezone(timezone.utc)
+                round_trip = instant.astimezone(zone).replace(tzinfo=None)
+                if (
+                    round_trip == wall_time
+                    and (
+                        expected_offset is None
+                        or candidate.utcoffset() == expected_offset
+                    )
+                    and instant not in valid_instants
+                ):
+                    valid_instants.append(instant)
+        except OverflowError as exc:
+            raise ValueError("Interview wall time is outside the supported range.") from exc
+        if not valid_instants:
+            raise ValueError("Interview wall time does not match its IANA timezone and offset.")
+        if expected_offset is None and len(valid_instants) > 1:
+            raise ValueError("Ambiguous interview wall time requires an explicit UTC offset.")
+        return valid_instants[0]
+
     def list_interview_actions(
         self, *, user_id: str, limit: int = 25, after: str | None = None
     ) -> dict[str, Any]:
@@ -900,6 +981,28 @@ class SQLiteCandidateRunStatusProjection:
                             not isinstance(value, str) or not value.strip() or len(value) > maximum
                         ):
                             raise ValueError("Interview approval end details are malformed.")
+                    start_instant = self._validate_interview_local_datetime(
+                        local_date=details["local_date"],
+                        local_time=details["local_start_time"],
+                        timezone_name=details["timezone"],
+                        utc_offset=details["utc_offset"],
+                    )
+                    end_fields = (
+                        details["local_end_date"],
+                        details["local_end_time"],
+                        details["end_utc_offset"],
+                    )
+                    if any(value is not None for value in end_fields):
+                        if any(value is None for value in end_fields):
+                            raise ValueError("Interview end wall-time fields are incomplete.")
+                        end_instant = self._validate_interview_local_datetime(
+                            local_date=details["local_end_date"],
+                            local_time=details["local_end_time"],
+                            timezone_name=details["timezone"],
+                            utc_offset=details["end_utc_offset"],
+                        )
+                        if end_instant <= start_instant:
+                            raise ValueError("Interview end must follow its start.")
                     if event_type not in {"interview", "trial_day", "phone_call", "video_call", "other"}:
                         raise ValueError("Interview event type is unsupported.")
                     if event_status not in {"proposed", "reschedule_requested"}:
@@ -926,6 +1029,11 @@ class SQLiteCandidateRunStatusProjection:
                         value = details[field]
                         if not isinstance(value, str) or not value.strip() or len(value) > maximum:
                             raise ValueError("Interview reconciliation details are malformed.")
+                    self._validate_interview_local_datetime(
+                        local_date=details["local_date"],
+                        local_time=details["local_start_time"],
+                        timezone_name=details["timezone"],
+                    )
                     event_type = None
                     location = None
                     event_status = None
