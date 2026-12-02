@@ -335,6 +335,11 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     test_job = workflow[: workflow.index("release-evidence:")]
     assert "github.event.pull_request.head.sha || github.sha" in test_job
     assert "Check out exact source commit" in test_job
+    assert "- name: Run independent coverage report gate" in test_job
+    assert "if: always()" in test_job
+    assert "python -m coverage report --precision=2 --fail-under=90" in test_job
+    assert test_job.index("Run test suite") < test_job.index("Run independent coverage report gate")
+    assert test_job.index("Run independent coverage report gate") < workflow.index("release-evidence:")
     assert "github.event.pull_request.head.sha || github.sha" in release_job
     assert "path: source" in release_job
     assert "working-directory: ${{ runner.temp }}" in release_job
