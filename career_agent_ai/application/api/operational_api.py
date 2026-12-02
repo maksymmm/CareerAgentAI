@@ -151,11 +151,20 @@ class OperationalWSGIApp:
             or (next_offset is not None and (
                 not isinstance(next_offset, int)
                 or isinstance(next_offset, bool)
-                or next_offset < 0
+                or next_offset < len(raw_issues)
                 or next_offset > _MAX_ISSUE_OFFSET
+                or next_offset >= issue_count
             ))
+            or has_more != (next_offset is not None)
+            or not isinstance(generated_at, str)
         ):
             raise ValueError("operational issue page metadata is malformed.")
+        try:
+            generated = datetime.fromisoformat(generated_at)
+        except ValueError as exc:
+            raise ValueError("operational issue generation time is malformed.") from exc
+        if generated.tzinfo is None or generated.utcoffset() is None:
+            raise ValueError("operational issue generation time must be timezone-aware.")
         public_issues: list[dict[str, Any]] = []
         for issue in raw_issues:
             if not isinstance(issue, Mapping):
@@ -176,6 +185,12 @@ class OperationalWSGIApp:
                 or not isinstance(details, Mapping)
             ):
                 raise ValueError("operational issue entry is malformed.")
+            try:
+                updated = datetime.fromisoformat(updated_at)
+            except ValueError as exc:
+                raise ValueError("operational issue timestamp is malformed.") from exc
+            if updated.tzinfo is None or updated.utcoffset() is None:
+                raise ValueError("operational issue timestamp must be timezone-aware.")
             # Validate the complete internal object before applying the public allowlist.
             json.dumps(dict(details), ensure_ascii=False, allow_nan=False)
             safe_details: dict[str, str] = {}
@@ -200,9 +215,9 @@ class OperationalWSGIApp:
                         raise ValueError("operational lease state is unknown.")
                     safe_details[field] = value
             reference_material = (
-                b"career-agent-operational-issue-v1\\0"
+                b"career-agent-operational-issue-v1\0"
                 + issue_type.encode("utf-8")
-                + b"\\0"
+                + b"\0"
                 + entity_id.encode("utf-8")
             )
             reference = hmac.new(

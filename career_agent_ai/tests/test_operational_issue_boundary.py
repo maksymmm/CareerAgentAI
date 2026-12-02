@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
 import json
 
 import pytest
@@ -40,7 +39,13 @@ class StaticProbe:
     def __init__(self, issues: tuple[OperationalIssue, ...]) -> None:
         self._issues = issues
 
-    def inspect(self, *, now: datetime, stale_after_seconds: int):
+    def inspect(
+        self,
+        *,
+        now: datetime,
+        stale_after_seconds: int,
+    ) -> tuple[OperationalIssue, ...]:
+        """Return the prepared immutable issue set for one request."""
         assert now == NOW
         assert stale_after_seconds == 3600
         return self._issues
