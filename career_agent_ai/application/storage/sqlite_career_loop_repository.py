@@ -868,7 +868,12 @@ class SQLiteCandidateRunStatusProjection:
                         ("local_start_time", 20), ("timezone", 200), ("utc_offset", 10),
                     ):
                         value = details[field]
-                        if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+                        if (
+                            not isinstance(value, str)
+                            or len(value) > maximum
+                            or (field != "location" and not value.strip())
+                            or value != value.strip()
+                        ):
                             raise ValueError("Interview approval details are malformed.")
                     for field, maximum in (("local_end_date", 10), ("local_end_time", 20),
                                            ("end_utc_offset", 10)):
