@@ -1641,3 +1641,14 @@ deferred SQLite snapshot. Candidate HTTP regressions now prove malformed attempt
 cannot be converted into a positive or negative reconciliation result after process restart.
 Next: exercise reschedule-target corruption at the candidate HTTP boundary, including target
 identity and time-zone/offset consistency after restart.
+
+
+Candidate calendar concurrency regression: the shared `ExternalActionService` on the
+candidate sandbox branch now preserves a recent `IN_PROGRESS` operation for a
+five-minute live-execution grace. Concurrent duplicates return the durable in-progress
+row without invoking another adapter or changing its status; only a row older than
+the grace moves to `RECONCILIATION_REQUIRED`, still without provider replay. Added a
+blocking-adapter two-service regression and stale-restart coverage. This is a bounded
+local grace, not an owner-scoped lease/heartbeat and not a multi-host lock. Next:
+replace timestamp-only grace with a durable owner-scoped execution lease and fencing,
+including heartbeat/expiry and stale-owner completion regressions.
