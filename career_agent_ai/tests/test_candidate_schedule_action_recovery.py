@@ -1213,3 +1213,70 @@ def test_candidate_schedule_recovery_openapi_publishes_discovery_and_reconciliat
     assert "completed" in request["required"]
     assert request["properties"]["confirm"] == {"const": True}
     assert request["properties"]["completed"] == {"type": "boolean"}
+
+
+def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from threading import Thread
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+    path = tmp_path / "candidate-dashboard-stale-version.sqlite"
+    runtime, _event_value = _runtime_with_event(path)
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    server = make_server("127.0.0.1", 0, runtime, handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("secret")
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            assert '"state_version": 1' in page.locator("#event-detail").text_content()
+
+            mutation = sqlite3.connect(path)
+            try:
+                mutation.execute(
+                    "UPDATE scheduling_events SET version = 2 WHERE event_id = ?",
+                    ("interview-1",),
+                )
+                mutation.commit()
+            finally:
+                mutation.close()
+
+            page.locator("#calendar-decision-confirm").check()
+            page.locator("#calendar-accept").click()
+            page.get_by_text("Stale or conflicting decision rejected", exact=False).wait_for()
+            assert page.locator("#event-detail").text_content() == ""
+            assert page.locator("#calendar-accept").is_disabled()
+
+            page.locator("#list-events").click()
+            page.get_by_role("button", name="View event 1: interview-1").click()
+            assert '"state_version": 2' in page.locator("#event-detail").text_content()
+            assert page.locator("#calendar-decision-confirm").is_enabled()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+        server.server_close()
+        runtime.close()
+
+    check = sqlite3.connect(path)
+    try:
+        event_row = check.execute(
+            "SELECT status, version FROM scheduling_events WHERE event_id = ?",
+            ("interview-1",),
+        ).fetchone()
+        attempts = check.execute("SELECT COUNT(*) FROM sandbox_calendar_attempts").fetchone()[0]
+        effects = check.execute("SELECT COUNT(*) FROM sandbox_calendar_effects").fetchone()[0]
+    finally:
+        check.close()
+    assert event_row == ("proposed", 2)
+    assert attempts == 0
+    assert effects == 0
