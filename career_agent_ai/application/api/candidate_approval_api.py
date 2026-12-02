@@ -1389,4 +1389,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                             "type": "object", "additionalProperties": False,
                             "required": list(event_properties), "properties": event_properties}},
                         "next_after": {**event_properties["event_id"], "type": ["string", "null"]}}})}}}}
+    from .candidate_schedule_actions import candidate_schedule_action_openapi_paths
+
+    document["paths"].update(candidate_schedule_action_openapi_paths())
     return document

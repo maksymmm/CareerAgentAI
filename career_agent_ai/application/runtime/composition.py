@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from career_agent_ai.application.api import (
     CandidateApprovalWSGIApp,
+    CandidateScheduleActionWSGIApp,
     OperationalApiService,
     OperationalWSGIApp,
     start_owner_scoped_run,
@@ -68,6 +69,7 @@ from career_agent_ai.application.storage.sqlite_sandbox_communication_provider i
     SQLiteSandboxCommunicationProvider,
 )
 from career_agent_ai.application.storage.sqlite_sandbox_calendar_provider import (
+    SandboxCalendarOutcomePlan,
     SQLiteSandboxCalendarProvider,
 )
 from career_agent_ai.application.storage.sqlite_candidate_applications import SQLiteCandidateApplications
@@ -131,11 +133,13 @@ class RuntimeCandidateApp:
         jobs: tuple[Job, ...],
         resolve_bearer: Callable[[str], str | None],
         sandbox_outcome_plan: SandboxOutcomePlan | None = None,
+        sandbox_calendar_outcome_plan: SandboxCalendarOutcomePlan | None = None,
     ) -> None:
         self._database_path = database_path
         self._jobs = jobs
         self._resolve_bearer = resolve_bearer
         self._sandbox_outcome_plan = sandbox_outcome_plan
+        self._sandbox_calendar_outcome_plan = sandbox_calendar_outcome_plan
         self._closed = False
 
     def __call__(self, environ: Mapping[str, Any], start_response) -> Iterable[bytes]:
@@ -148,7 +152,12 @@ class RuntimeCandidateApp:
             ),
             resolve_bearer=self._resolve_bearer,
         )
-        return app(environ, start_response)
+        return CandidateScheduleActionWSGIApp(
+            app,
+            database_path=self._database_path,
+            resolve_bearer=self._resolve_bearer,
+            outcome_plan=self._sandbox_calendar_outcome_plan,
+        )(environ, start_response)
 
     def start(
         self, request: CareerLoopRequest, *, run_id: str | None = None
@@ -165,7 +174,8 @@ class RuntimeCandidateApp:
         database = SQLiteDatabase(self._database_path)
         try:
             loop = _build_candidate_loop(
-                database, self._jobs, self._sandbox_outcome_plan
+                database, self._jobs, self._sandbox_outcome_plan,
+                self._sandbox_calendar_outcome_plan,
             )
             if run_id is None:
                 return loop.start(request)
@@ -426,6 +436,7 @@ def build_candidate_sandbox_app_from_env(
     jobs: Iterable[Job] = (),
     environ: Mapping[str, str] | None = None,
     sandbox_outcome_plan: SandboxOutcomePlan | None = None,
+    sandbox_calendar_outcome_plan: SandboxCalendarOutcomePlan | None = None,
 ) -> RuntimeCandidateApp:
     """Compose a durable candidate API using only deterministic no-I/O adapters."""
     config = validate_candidate_sandbox_environment(environ)
@@ -440,7 +451,10 @@ def build_candidate_sandbox_app_from_env(
     try:
         if database.is_memory:
             raise ValueError("Candidate sandbox requires durable SQLite storage.")
-        _build_candidate_loop(database, configured_jobs, sandbox_outcome_plan)
+        _build_candidate_loop(
+            database, configured_jobs, sandbox_outcome_plan,
+            sandbox_calendar_outcome_plan,
+        )
     finally:
         database.close()
     return RuntimeCandidateApp(
@@ -448,6 +462,7 @@ def build_candidate_sandbox_app_from_env(
         jobs=configured_jobs,
         resolve_bearer=resolve_bearer,
         sandbox_outcome_plan=sandbox_outcome_plan,
+        sandbox_calendar_outcome_plan=sandbox_calendar_outcome_plan,
     )
 
 
@@ -477,6 +492,7 @@ def _build_candidate_loop(
     database: SQLiteDatabase,
     jobs: tuple[Job, ...],
     outcome_plan: SandboxOutcomePlan | None = None,
+    calendar_outcome_plan: SandboxCalendarOutcomePlan | None = None,
 ) -> AutonomousCareerLoop:
     """Build one loop whose repositories share a request-owned connection."""
     job_repository = InMemoryJobRepository()
@@ -512,7 +528,7 @@ def _build_candidate_loop(
         require_provider_evidence=True,
     )
     scheduling_repository = SQLiteSchedulingRepository(database)
-    calendar_adapter = SQLiteSandboxCalendarProvider(database)
+    calendar_adapter = SQLiteSandboxCalendarProvider(database, calendar_outcome_plan)
     scheduling = SchedulingService(
         scheduling_repository,
         calendar_adapter,
