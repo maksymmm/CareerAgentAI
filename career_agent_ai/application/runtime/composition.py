@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping
 from career_agent_ai.application.api import (
     CandidateApprovalWSGIApp,
     CandidateScheduleActionWSGIApp,
+    CandidateScheduleRecoveryWSGIApp,
     OperationalApiService,
     OperationalWSGIApp,
     start_owner_scoped_run,
@@ -152,8 +153,14 @@ class RuntimeCandidateApp:
             ),
             resolve_bearer=self._resolve_bearer,
         )
-        return CandidateScheduleActionWSGIApp(
+        action_app = CandidateScheduleActionWSGIApp(
             app,
+            database_path=self._database_path,
+            resolve_bearer=self._resolve_bearer,
+            outcome_plan=self._sandbox_calendar_outcome_plan,
+        )
+        return CandidateScheduleRecoveryWSGIApp(
+            action_app,
             database_path=self._database_path,
             resolve_bearer=self._resolve_bearer,
             outcome_plan=self._sandbox_calendar_outcome_plan,

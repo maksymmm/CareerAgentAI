@@ -2,6 +2,7 @@
 
 from .candidate_schedule_actions import (
     CandidateScheduleActionWSGIApp,
+    CandidateScheduleRecoveryWSGIApp,
     candidate_schedule_action_openapi_paths,
 )
 from .candidate_approval_api import (
@@ -19,6 +20,7 @@ from .promotion_approval_api import (
 
 __all__ = [
     "CandidateScheduleActionWSGIApp",
+    "CandidateScheduleRecoveryWSGIApp",
     "candidate_schedule_action_openapi_paths",
     "CandidateApprovalWSGIApp",
     "candidate_approval_openapi_document",
