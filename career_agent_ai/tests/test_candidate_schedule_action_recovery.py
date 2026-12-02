@@ -1244,6 +1244,9 @@ def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tm
             page.wait_for_function(
                 """() => document.querySelector("#event-detail")?.textContent.includes('"state_version": 1')"""
             )
+            page.wait_for_function(
+                """() => document.querySelector("#pending-schedule-action-state")?.textContent.includes("No pending calendar action was found")"""
+            )
             assert '"state_version": 1' in page.locator("#event-detail").text_content()
 
             mutation = sqlite3.connect(path)
@@ -1257,8 +1260,17 @@ def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tm
                 mutation.close()
 
             page.locator("#calendar-decision-confirm").check()
-            page.locator("#calendar-accept").click()
-            page.get_by_text("Stale or conflicting decision rejected", exact=False).wait_for()
+            page.wait_for_function("() => !document.querySelector('#calendar-accept')?.disabled")
+            with page.expect_response(
+                lambda response: response.url.endswith("/v1/candidate/schedule-event/decision")
+            ) as decision_response:
+                page.locator("#calendar-accept").click()
+            response = decision_response.value
+            assert response.status == 409
+            assert response.json() == {"error": "approval_conflict"}
+            page.wait_for_function(
+                """() => document.querySelector("#calendar-decision-state")?.textContent === "Stale or conflicting decision rejected." """
+            )
             assert page.locator("#event-detail").text_content() == ""
             assert page.locator("#calendar-accept").is_disabled()
 
@@ -1266,6 +1278,9 @@ def test_candidate_dashboard_stale_snapshot_conflict_clears_decision_controls(tm
             page.get_by_role("button", name="View event 1: interview-1").click()
             page.wait_for_function(
                 """() => document.querySelector("#event-detail")?.textContent.includes('"state_version": 2')"""
+            )
+            page.wait_for_function(
+                """() => document.querySelector("#pending-schedule-action-state")?.textContent.includes("No pending calendar action was found")"""
             )
             assert '"state_version": 2' in page.locator("#event-detail").text_content()
             assert page.locator("#calendar-decision-confirm").is_enabled()
