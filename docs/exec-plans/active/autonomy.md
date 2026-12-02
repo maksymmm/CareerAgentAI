@@ -1590,3 +1590,14 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Sandbox application-submission evidence integrity: the SQLite provider now cross-validates
+the durable intent, contiguous attempt ledger, and optional effect before reporting
+PRESENT/ABSENT, exposing observations, enumerating effects, or returning an idempotent
+replay. PRESENT requires one final effect-producing attempt and a recomputed matching
+intent fingerprint; ABSENT permits only no-effect attempts. Orphan rows, malformed
+identities, attempt gaps, contradictory effect outcomes, and invalid replay counters
+fail closed. Rejected replay does not mutate the replay count. The fingerprint remains
+an integrity checksum rather than a keyed MAC. Next: verify this exact branch head with
+full pytest and both coverage gates, then obtain independent code/security review.
