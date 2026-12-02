@@ -424,7 +424,7 @@ def test_failed_terminal_commit_rolls_back_before_reconciliation(tmp_path):
 
         def commit(self):
             self._commits += 1
-            if self._commits == 3:
+            if self._commits == 2:
                 raise sqlite3.OperationalError("simulated terminal commit failure")
             return self._inner.commit()
 
