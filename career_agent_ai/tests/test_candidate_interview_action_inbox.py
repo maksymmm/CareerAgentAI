@@ -291,21 +291,38 @@ def test_candidate_browser_loads_and_selects_an_owner_scoped_interview_action():
 
     from playwright.sync_api import sync_playwright
 
-    item = {
-        "run_id": "run-browser",
-        "state_version": 7,
-        "phase": "interview_approval",
-        "action_kind": "approve_interview",
-        "title": "Approve interview/trial-day calendar response",
-        "event_id": "event-browser",
-        "employer": "Sandbox GmbH",
-        "event_type": "interview",
-        "location": "Sandbox video room",
-        "local_date": "2026-12-08",
-        "local_start_time": "10:00:00",
-        "timezone": "Europe/Berlin",
-        "status": "proposed",
-    }
+    items = [
+        {
+            "run_id": "run-browser-approval",
+            "state_version": 7,
+            "phase": "interview_approval",
+            "action_kind": "approve_interview",
+            "title": "Approve interview/trial-day calendar response",
+            "event_id": "event-browser-approval",
+            "employer": "Sandbox GmbH",
+            "event_type": "interview",
+            "location": "Sandbox video room",
+            "local_date": "2026-12-08",
+            "local_start_time": "10:00:00",
+            "timezone": "Europe/Berlin",
+            "status": "proposed",
+        },
+        {
+            "run_id": "run-browser-reconcile",
+            "state_version": 9,
+            "phase": "interview_reconciliation",
+            "action_kind": "reconcile_interview_response",
+            "title": "Reconcile ambiguous interview/calendar response",
+            "event_id": "event-browser-reconcile",
+            "employer": "Sandbox GmbH",
+            "event_type": None,
+            "location": None,
+            "local_date": "2026-12-08",
+            "local_start_time": "10:00:00",
+            "timezone": "Europe/Berlin",
+            "status": None,
+        },
+    ]
 
     def wsgi(environ, start_response):
         path = environ.get("PATH_INFO")
@@ -316,7 +333,7 @@ def test_candidate_browser_loads_and_selects_an_owner_scoped_interview_action():
         if path == "/v1/candidate/interview-actions":
             assert environ.get("HTTP_AUTHORIZATION") == "Bearer owner-token"
             body = json.dumps({
-                "schema_version": 1, "items": [item], "next_after": None,
+                "schema_version": 1, "items": items, "next_after": None,
             }).encode()
             start_response("200 OK", [
                 ("Content-Type", "application/json"),
@@ -339,9 +356,14 @@ def test_candidate_browser_loads_and_selects_an_owner_scoped_interview_action():
             page.wait_for_selector("#interview-actions li button")
             assert "Sandbox GmbH" in page.locator("#interview-actions").text_content()
             assert "operation_id" not in page.locator("#interview-actions").text_content()
-            page.locator("#interview-actions li button").click()
-            assert page.locator("#run-id").input_value() == "run-browser"
-            assert "Load the current approval prompt" in page.locator("#action-title").text_content()
+            buttons = page.locator("#interview-actions li button")
+            assert buttons.count() == 2
+            buttons.nth(0).click()
+            assert page.locator("#run-id").input_value() == "run-browser-approval"
+            assert "Load its current approval prompt" in page.locator("#result").text_content()
+            buttons.nth(1).click()
+            assert page.locator("#run-id").input_value() == "run-browser-reconcile"
+            assert "Refresh run status" in page.locator("#result").text_content()
             browser.close()
     finally:
         server.shutdown()
