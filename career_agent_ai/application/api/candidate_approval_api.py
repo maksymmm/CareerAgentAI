@@ -1069,7 +1069,7 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                             "local_start_time": {"type": "string", "minLength": 1, "maxLength": 20},
                                             "timezone": {"type": "string", "minLength": 1, "maxLength": 200},
                                             "status": {"type": ["string", "null"], "enum": ["proposed", "reschedule_requested", None]},
-                                        }}}},
+                                        }}},
                                     "next_after": {"type": ["string", "null"]},
                                 }})},
                         **common_responses,
