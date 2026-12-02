@@ -555,9 +555,9 @@ class CandidateScheduleRecoveryWSGIApp:
             return CandidateScheduleActionWSGIApp._respond(
                 start_response, "400 Bad Request", {"error": "invalid_request"}
             )
-        user_id = self._authorize(environ, start_response)
-        if user_id is None:
-            return []
+        user_id, auth_response = self._authorize(environ, start_response)
+        if auth_response is not None:
+            return auth_response
         media_type = str(environ.get("CONTENT_TYPE", "")).partition(";")[0]
         if media_type.strip().casefold() != "application/json":
             return CandidateScheduleActionWSGIApp._respond(
