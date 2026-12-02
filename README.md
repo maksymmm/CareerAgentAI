@@ -92,6 +92,13 @@ Approval-prompt and status reads are mutually exclusive with each other and reco
 closing the remaining current-run overlap before any authenticated fetch begins.
 the selected-run context cannot change while another workflow operation is unresolved.
 
+Manual application and interview reconciliation attestations are bound to the exact
+provider identifier entered by the candidate. Editing a submission or event ID clears
+the attestation and disables both outcome controls until the candidate confirms the
+updated evidence again. The server still validates the claimed outcome against the
+sandbox provider ledger; this browser confirmation is not a substitute for provider
+evidence.
+
 Candidate ranking validates the selected score components, evidence count and
 decision reason before any of them enter durable workflow state. Non-finite,
 inconsistent, wrongly typed, negative or unbounded ranker metadata fails closed before
