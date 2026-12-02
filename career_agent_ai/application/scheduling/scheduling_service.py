@@ -572,6 +572,12 @@ class SchedulingService:
         completed: bool,
         claimed_provider_event_id: str | None,
     ) -> str | None:
+        action_type = operation.action_type
+        prepared_target = (
+            _prepared_reschedule_target(operation.payload)
+            if action_type == "calendar.reschedule"
+            else None
+        )
         if self._verifier is None:
             return claimed_provider_event_id
         try:
@@ -613,7 +619,6 @@ class SchedulingService:
             raise CalendarReconciliationEvidenceError(
                 "Calendar provider evidence conflicts with the prepared event."
             )
-        action_type = operation.action_type
         if action_type == "calendar.accept":
             expected_status = ScheduleStatus.ACCEPTED
             expected_start, expected_end, expected_timezone = (
@@ -626,9 +631,11 @@ class SchedulingService:
             )
         else:
             expected_status = ScheduleStatus.RESCHEDULE_REQUESTED
-            expected_start, expected_end, expected_timezone = _prepared_reschedule_target(
-                operation.payload
-            )
+            if prepared_target is None:
+                raise CalendarReconciliationEvidenceError(
+                    "Prepared reschedule target is unavailable."
+                )
+            expected_start, expected_end, expected_timezone = prepared_target
         if (
             delivered.status != expected_status
             or delivered.start_at != expected_start
