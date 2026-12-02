@@ -1590,3 +1590,15 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+Sandbox calendar evidence integrity: the provider now validates intent/effect fingerprint
+agreement, canonical event JSON, a domain-separated event digest, action/status consistency,
+and contiguous attempt history before reporting PRESENT or ABSENT_CONFIRMED. Existing
+legacy effect rows receive a digest only when their stored event snapshot is canonical;
+malformed legacy rows remain unverifiable. Replay validates the evidence before returning
+an existing effect, and verification uses one read-only SQLite snapshot. This detects
+partial and accidental evidence corruption without claiming tamper resistance against an
+actor who can rewrite both the database payload and its checksum.
+Next: add spawned-process decline/reschedule reconciliation races and provider-evidence
+corruption recovery tests at the candidate HTTP boundary.
