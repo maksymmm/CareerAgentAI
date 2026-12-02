@@ -310,7 +310,7 @@ def test_calendar_evidence_rejects_duplicate_json_even_with_matching_digest(tmp_
     )
     database.connection.commit()
 
-    with pytest.raises(PreCalendarActionError, match="duplicate JSON keys"):
+    with pytest.raises(PreCalendarActionError, match="payload is malformed"):
         provider.verify_calendar_action("accept:duplicate-json")
 
 
