@@ -259,6 +259,7 @@ _HTML = r"""<!doctype html>
     let pendingScheduleActionUnavailable = false;
     let calendarDecisionInFlight = false;
     let calendarReconciliationInFlight = false;
+    let calendarReconciliationNotice = null;
     const eventId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/.test(value);
     const calendarDate = value => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -405,7 +406,9 @@ _HTML = r"""<!doctype html>
       byId('calendar-reconcile-not-completed').disabled =
         !available || !checked || pending.state_relation === 'applied' || busy;
       byId('calendar-reconciliation-panel').setAttribute('aria-busy', calendarReconciliationInFlight ? 'true' : 'false');
-      if (!pending) {
+      if (calendarReconciliationNotice) {
+        byId('calendar-reconciliation-state').textContent = calendarReconciliationNotice;
+      } else if (!pending) {
         byId('calendar-reconciliation-state').textContent = 'No unresolved calendar action is selected.';
       } else if (pending.operation_status === 'reconciliation_required') {
         byId('calendar-reconciliation-state').textContent =
@@ -423,6 +426,7 @@ _HTML = r"""<!doctype html>
       pendingScheduleActionInFlight = false;
       pendingScheduleActionProjection = null;
       pendingScheduleActionUnavailable = false;
+      calendarReconciliationNotice = null;
       byId('calendar-decision-confirm').checked = false;
       byId('calendar-reconciliation-confirm').checked = false;
       byId('load-pending-schedule-action').disabled = true;
@@ -775,7 +779,7 @@ _HTML = r"""<!doctype html>
           ? Math.max(currentVersion, pending.source_state_version + 1)
           : currentVersion;
         await loadEventDetail(identifier, minimumVersion, byId('load-pending-schedule-action'));
-        byId('calendar-reconciliation-state').textContent = completed
+        calendarReconciliationNotice = completed
           ? 'Provider completion was verified and the event snapshot was refreshed.'
           : 'Provider absence was verified. The same action is prepared for a fresh explicit retry.';
       } catch (error) {
