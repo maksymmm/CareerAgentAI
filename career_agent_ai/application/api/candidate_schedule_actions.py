@@ -627,6 +627,7 @@ class CandidateScheduleRecoveryWSGIApp:
                 or projection.get("action") != decision["decision"]
                 or projection.get("source_state_version") != decision["state_version"]
                 or projection.get("operation_status") != "reconciliation_required"
+                or (not completed and projection.get("state_relation") == "applied")
             ):
                 return CandidateScheduleActionWSGIApp._respond(
                     start_response, "409 Conflict",
