@@ -1041,3 +1041,16 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Sandbox calendar evidence integrity
+
+The SQLite sandbox calendar stores a domain-separated SHA-256 digest beside each canonical
+provider event snapshot. Evidence reads validate the operation intent fingerprint, the
+effect action, the complete canonical event payload, the digest, and the contiguous
+attempt history from one SQLite read snapshot. Replays validate the same evidence before
+returning an existing effect. Legacy rows are backfilled only when their event payload
+decodes to the exact canonical schema; malformed legacy evidence remains unverifiable
+and fails closed. The digest detects payload corruption relative to the stored checksum;
+it is not a keyed MAC and does not claim protection against an actor who can rewrite the
+database and both values.
