@@ -429,3 +429,178 @@ def test_projection_uses_two_indexed_phase_ranges_with_a_bounded_limit(tmp_path)
     assert selects[0].count("LIMIT 3") == 3
     assert "phase IN" not in selects[0]
     assert [item["run_id"] for item in page["items"]] == ["run-approval", "run-reconcile"]
+
+
+
+def _assert_projection_rejects_interview_details(
+    tmp_path, *, run_id, phase, kind, details
+):
+    path = tmp_path / f"{run_id}.sqlite"
+    database = SQLiteDatabase(str(path))
+    _save_state(
+        SQLiteCareerLoopRepository(database),
+        run_id=run_id,
+        owner="candidate-1",
+        phase=phase,
+        kind=kind,
+        details=details,
+    )
+    database.close()
+    read_database = SQLiteDatabase.open_read_only(str(path))
+    try:
+        with pytest.raises(ValueError, match="Persisted interview action is malformed"):
+            SQLiteCandidateRunStatusProjection(read_database).list_interview_actions(
+                user_id="candidate-1"
+            )
+    finally:
+        read_database.close()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"local_date": "2026-02-30"}, id="invalid-calendar-date"),
+        pytest.param({"local_start_time": "25:00:00"}, id="invalid-wall-time"),
+        pytest.param({"timezone": "Mars/Olympus"}, id="unknown-iana-zone"),
+        pytest.param({"utc_offset": "+02:00"}, id="offset-does-not-match-zone"),
+        pytest.param(
+            {
+                "local_date": "2026-03-29",
+                "local_start_time": "02:30:00",
+                "utc_offset": "+01:00",
+            },
+            id="nonexistent-spring-forward-time",
+        ),
+        pytest.param({"local_end_time": None}, id="partial-end-time"),
+        pytest.param({"end_utc_offset": "+02:00"}, id="end-offset-does-not-match-zone"),
+        pytest.param({"local_end_time": "09:00:00"}, id="end-before-start"),
+    ],
+)
+def test_projection_rejects_invalid_interview_approval_wall_times(tmp_path, changes):
+    details = dict(APPROVAL_DETAILS)
+    details.update(changes)
+    _assert_projection_rejects_interview_details(
+        tmp_path,
+        run_id="run-invalid-approval-time",
+        phase=CareerLoopPhase.INTERVIEW_APPROVAL,
+        kind=HumanActionKind.APPROVE_INTERVIEW,
+        details=details,
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"local_date": "2026-02-30"}, id="invalid-calendar-date"),
+        pytest.param({"local_start_time": "25:00:00"}, id="invalid-wall-time"),
+        pytest.param({"timezone": "Mars/Olympus"}, id="unknown-iana-zone"),
+        pytest.param(
+            {"local_date": "2026-03-29", "local_start_time": "02:30:00"},
+            id="nonexistent-spring-forward-time",
+        ),
+    ],
+)
+def test_projection_rejects_invalid_interview_reconciliation_wall_times(tmp_path, changes):
+    details = dict(RECONCILIATION_DETAILS)
+    details.update(changes)
+    _assert_projection_rejects_interview_details(
+        tmp_path,
+        run_id="run-invalid-reconciliation-time",
+        phase=CareerLoopPhase.INTERVIEW_RECONCILIATION,
+        kind=HumanActionKind.RECONCILE_INTERVIEW_RESPONSE,
+        details=details,
+    )
+
+
+def test_projection_accepts_ambiguous_fall_back_time_selected_by_explicit_offset(tmp_path):
+    path = tmp_path / "ambiguous-fall-back-time.sqlite"
+    database = SQLiteDatabase(str(path))
+    details = dict(APPROVAL_DETAILS)
+    details.update(
+        local_date="2026-10-25",
+        local_start_time="02:30:00",
+        utc_offset="+01:00",
+        local_end_date="2026-10-25",
+        local_end_time="03:30:00",
+        end_utc_offset="+01:00",
+    )
+    _save_state(
+        SQLiteCareerLoopRepository(database),
+        run_id="run-valid-fall-back-time",
+        owner="candidate-1",
+        phase=CareerLoopPhase.INTERVIEW_APPROVAL,
+        kind=HumanActionKind.APPROVE_INTERVIEW,
+        details=details,
+    )
+    database.close()
+    read_database = SQLiteDatabase.open_read_only(str(path))
+    try:
+        page = SQLiteCandidateRunStatusProjection(read_database).list_interview_actions(
+            user_id="candidate-1"
+        )
+    finally:
+        read_database.close()
+    assert [item["run_id"] for item in page["items"]] == ["run-valid-fall-back-time"]
+
+
+def test_candidate_browser_rejects_impossible_interview_datetime():
+    pytest.importorskip("playwright.sync_api")
+    from threading import Thread
+    from wsgiref.simple_server import make_server
+
+    from playwright.sync_api import sync_playwright
+
+    malformed = {
+        "run_id": "run-browser-invalid-time",
+        "state_version": 1,
+        "phase": "interview_approval",
+        "action_kind": "approve_interview",
+        "title": "Review this interview",
+        "event_id": "event-browser-invalid-time",
+        "employer": "Sandbox GmbH",
+        "event_type": "interview",
+        "location": "",
+        "local_date": "2026-02-30",
+        "local_start_time": "10:00:00",
+        "timezone": "Europe/Berlin",
+        "status": "proposed",
+    }
+
+    def wsgi(environ, start_response):
+        if environ.get("PATH_INFO") == "/sandbox/candidate":
+            start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+            return [candidate_sandbox_html()]
+        if environ.get("PATH_INFO") == "/v1/candidate/interview-actions":
+            assert environ.get("HTTP_AUTHORIZATION") == "Bearer owner-token"
+            body = json.dumps({
+                "schema_version": 1, "items": [malformed], "next_after": None,
+            }).encode()
+            start_response("200 OK", [
+                ("Content-Type", "application/json"),
+                ("Cache-Control", "no-store"),
+            ])
+            return [body]
+        start_response("404 Not Found", [("Content-Type", "application/json")])
+        return [b'{"error":"not_found"}']
+
+    server = make_server("127.0.0.1", 0, wsgi)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.fill("#token", "owner-token")
+            page.click("#load-interview-actions")
+            page.wait_for_function(
+                "document.querySelector('#interview-actions-state').textContent.includes('Load interview actions to retry.')"
+            )
+            assert page.locator("#interview-actions li button").count() == 0
+            assert page.locator("#interview-actions").get_attribute("aria-busy") == "false"
+            assert page.locator("#load-interview-actions").is_enabled()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()

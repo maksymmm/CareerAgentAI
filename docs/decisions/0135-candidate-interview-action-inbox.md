@@ -50,3 +50,19 @@ or replay a calendar action.
 Regressions use synthetic candidate/run/event identifiers, temporary SQLite, and
 loopback WSGI/Chromium only. No production credentials, live calendar providers,
 real calendar changes, applications, or outbound messages are used.
+
+
+## Additional persisted-time integrity
+
+The inbox is a candidate-visible projection of persisted schedule state, so valid
+JSON and a closed field set are not sufficient. Approval and reconciliation rows
+must contain a real ISO calendar date, a canonical seconds-precision local
+wall time, and a resolvable IANA timezone. Approval rows must also bind the
+explicit start/end UTC offsets to an actual occurrence in that timezone.
+Ambiguous fall-back times are accepted only when the stored offset selects a
+real fold; nonexistent spring-forward times, mismatched offsets, partial end
+timestamps, and non-positive intervals fail closed.
+
+The browser independently rejects impossible calendar dates, malformed wall
+times, and unknown IANA zones before rendering an inbox item. Discovery remains
+read-only and never authorizes or executes an action.

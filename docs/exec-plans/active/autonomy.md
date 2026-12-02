@@ -1622,3 +1622,13 @@ status before reconciliation. Inbox reads do not create storage, advance the loo
 acquire execution leases, or call the calendar provider.
 Next: add spawned-process and concurrent-version regressions for inbox discovery versus
 candidate prompt/reconciliation, then exact-head CI and independent code/security review.
+
+
+Candidate interview-action inbox temporal integrity: the owner-scoped inbox now
+rejects impossible ISO dates, malformed local wall times, unknown IANA zones,
+nonexistent DST-gap times, UTC offsets that disagree with the zone, partial end
+timestamps, and non-positive intervals before projecting persisted approval or
+reconciliation work. Ambiguous fall-back times remain valid when the explicit
+offset selects a real fold. The browser independently validates date, time and
+zone before rendering. CI now checks out the exact pull-request head SHA before
+pytest and both coverage gates; a workflow-contract regression protects this.
