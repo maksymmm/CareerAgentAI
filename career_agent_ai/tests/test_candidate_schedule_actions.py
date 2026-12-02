@@ -207,14 +207,47 @@ def test_candidate_decision_rejects_stale_version_before_provider_schema_or_inte
     assert _counts(path) == (0, 0)
     connection = sqlite3.connect(path)
     try:
-        tables = {
-            row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
+        assert connection.execute(
+            "SELECT COUNT(*) FROM external_action_operations"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM sandbox_calendar_intents"
+        ).fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def test_candidate_decision_fences_version_advance_after_owner_snapshot(monkeypatch, tmp_path):
+    """The service version fence wins if a writer advances after the read-only owner gate."""
+    from career_agent_ai.application.storage.sqlite_candidate_schedule import SQLiteCandidateSchedule
+
+    path = tmp_path / "raced-version.sqlite"
+    _seed(path)
+    original = SQLiteCandidateSchedule.get_snapshot
+
+    def advance_after_snapshot(self, event_id, *, user_id):
+        snapshot = original(self, event_id, user_id=user_id)
+        database = SQLiteDatabase(str(path))
+        try:
+            database.connection.execute(
+                "UPDATE scheduling_events SET version = version + 1 WHERE event_id = ?",
+                (event_id,),
             )
-        }
-        assert "sandbox_calendar_intents" not in tables
-        assert "external_action_operations" not in tables
+            database.connection.commit()
+        finally:
+            database.close()
+        return snapshot
+
+    monkeypatch.setattr(SQLiteCandidateSchedule, "get_snapshot", advance_after_snapshot)
+    status, _, payload = _request(_app(path), body=_body(state_version=1))
+    assert status == "409 Conflict"
+    assert payload == {"error": "approval_conflict"}
+    assert _counts(path) == (0, 0)
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM external_action_operations"
+        ).fetchone()[0] == 0
     finally:
         connection.close()
 

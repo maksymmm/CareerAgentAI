@@ -661,7 +661,7 @@ class SchedulingService:
         event_id: str,
         *,
         human_approved: bool,
-        expected_version: int | None = None
+        expected_version: int | None = None,
     ) -> ScheduleEvent | None:
         """Accept one exact persisted slot after explicit human approval.
 
@@ -707,7 +707,7 @@ class SchedulingService:
         event_id: str,
         *,
         human_approved: bool,
-        expected_version: int | None = None
+        expected_version: int | None = None,
     ) -> ScheduleEvent | None:
         """Decline one exact persisted proposal after explicit human approval."""
         self._validate_human_approval(human_approved)

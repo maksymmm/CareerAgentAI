@@ -143,9 +143,12 @@ class CandidateScheduleActionWSGIApp:
         event_id = decision["event_id"]
         state_version = decision["state_version"]
         try:
-            snapshot = SQLiteCandidateSchedule(self._database_path).get_snapshot(
+            # This read is only an ownership/existence gate. Version and status
+            # checks belong to SchedulingService so a replay of an already-created
+            # operation remains valid after its event has advanced.
+            SQLiteCandidateSchedule(self._database_path).get_snapshot(
                 event_id, user_id=user_id
-            )["event"]
+            )
         except KeyError:
             return self._respond(
                 start_response, "404 Not Found", {"error": "not_found"}
@@ -153,23 +156,6 @@ class CandidateScheduleActionWSGIApp:
         except Exception:
             return self._respond(
                 start_response, "500 Internal Server Error", {"error": "internal_error"}
-            )
-
-        allowed_statuses = {
-            "accept": {ScheduleStatus.PROPOSED.value, ScheduleStatus.RESCHEDULE_REQUESTED.value},
-            "decline": {ScheduleStatus.PROPOSED.value, ScheduleStatus.RESCHEDULE_REQUESTED.value},
-            "reschedule": {
-                ScheduleStatus.PROPOSED.value,
-                ScheduleStatus.ACCEPTED.value,
-                ScheduleStatus.RESCHEDULE_REQUESTED.value,
-            },
-        }
-        if (
-            snapshot["state_version"] != state_version
-            or snapshot["status"] not in allowed_statuses[decision["decision"]]
-        ):
-            return self._respond(
-                start_response, "409 Conflict", {"error": "approval_conflict"}
             )
 
         operation_id = self._operation_id(user_id, decision)
@@ -365,6 +351,8 @@ class CandidateScheduleActionWSGIApp:
         if end_at is not None and end_at <= start_at:
             raise ValueError("end_at must be later than start_at.")
         timezone_name = validate_timezone_name(raw_timezone)
+        if timezone_name != raw_timezone:
+            raise ValueError("timezone_name must be canonical.")
         result.update(
             {
                 "start_at": start_at,
