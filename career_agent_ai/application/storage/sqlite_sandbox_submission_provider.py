@@ -45,7 +45,18 @@ SandboxOutcomePlan = Callable[[str, int], SandboxOutcome]
 """Pure function of ``(idempotency_key, attempt_number)`` returning the outcome."""
 
 _NO_EFFECT_OUTCOMES = frozenset(
-    {SandboxOutcome.NO_EFFECT, SandboxOutcome.RETRYABLE_NO_EFFECT}
+    {
+        SandboxOutcome.NO_EFFECT,
+        SandboxOutcome.RETRYABLE_NO_EFFECT,
+        SandboxOutcome.INTERRUPTED_BEFORE_EFFECT,
+    }
+)
+_EFFECT_OUTCOMES = frozenset(
+    {
+        SandboxOutcome.SUCCESS,
+        SandboxOutcome.TIMEOUT_AFTER_EFFECT,
+        SandboxOutcome.EVIDENCE_MISMATCH,
+    }
 )
 _SCHEMA = (
     """
@@ -155,8 +166,12 @@ class SQLiteSandboxSubmissionProvider:
         connection = self._database.connection
         self._begin(connection)
         try:
-            self._bind_intent(operation_id, fingerprint)
-            existing = self._load(operation_id)
+            new_intent = self._bind_intent(operation_id, fingerprint)
+            existing, _ = self._validated_records(
+                operation_id,
+                expected_fingerprint=fingerprint,
+                allow_unattempted=new_intent,
+            )
             if existing is not None:
                 result = self._replay(existing, fingerprint)
                 connection.commit()
@@ -186,33 +201,46 @@ class SQLiteSandboxSubmissionProvider:
         )
 
     def observe(self, operation_id: str) -> SandboxLedgerEntry | None:
-        """Return the durable provider-side evidence for one idempotency key."""
-        row = self._load(operation_id)
+        """Return one effect only after validating its complete durable evidence."""
+        row, _ = self._validated_records(operation_id)
         return None if row is None else _entry(row)
 
     def ledger_entries(self) -> tuple[SandboxLedgerEntry, ...]:
-        """Return every provider-side effect in deterministic key order."""
-        rows = self._database.connection.execute(
-            f"SELECT {_LEDGER_COLUMNS} FROM sandbox_submission_ledger "
-            "ORDER BY idempotency_key"
-        ).fetchall()
-        return tuple(_entry(row) for row in rows)
+        """Return every effect after validating all intent/attempt/effect relationships."""
+        connection = self._database.connection
+        if connection.in_transaction:
+            raise PreSubmissionError(
+                "Sandbox ledger cannot be enumerated inside an existing transaction."
+            )
+        connection.execute("BEGIN")
+        try:
+            keys = connection.execute(
+                "SELECT idempotency_key FROM sandbox_submission_intents "
+                "UNION SELECT idempotency_key FROM sandbox_submission_attempts "
+                "UNION SELECT idempotency_key FROM sandbox_submission_ledger "
+                "ORDER BY idempotency_key"
+            ).fetchall()
+            entries = []
+            for (operation_id,) in keys:
+                row, _ = self._validated_records(operation_id)
+                if row is not None:
+                    entries.append(_entry(row))
+            return tuple(entries)
+        finally:
+            connection.rollback()
 
     def attempts(self, operation_id: str) -> tuple[SandboxOutcome, ...]:
-        """Return the recorded outcomes of every attempt for one key, in order."""
-        rows = self._database.connection.execute(
-            "SELECT outcome FROM sandbox_submission_attempts "
-            "WHERE idempotency_key = ? ORDER BY attempt_no",
-            (operation_id,),
-        ).fetchall()
-        return tuple(SandboxOutcome(row[0]) for row in rows)
+        """Return a contiguous, validated attempt history for one idempotency key."""
+        _, outcomes = self._validated_records(operation_id)
+        return outcomes
 
     def verify_submission(self, operation_id: str) -> SubmissionEvidence:
-        """Return authoritative evidence for one key under the writer lock.
+        """Return authoritative evidence only when the complete ledger is consistent.
 
-        The sandbox commits the attempt and its effect atomically, so a missing row is
-        evidence of absence. Taking the writer lock first serializes this read with any
-        in-flight submit, so a pending effect can never be observed as absent.
+        The sandbox commits the attempt and its effect atomically. A missing effect is
+        authoritative absence only when any retained intent has a contiguous history of
+        no-effect attempts. Orphan, malformed, or contradictory rows fail closed.
+        Taking the writer lock serializes this read with any in-flight submit.
         """
         connection = self._database.connection
         if connection.in_transaction:
@@ -221,7 +249,7 @@ class SQLiteSandboxSubmissionProvider:
             )
         self._begin(connection)
         try:
-            row = self._load(operation_id)
+            row, _ = self._validated_records(operation_id)
         finally:
             connection.rollback()
         if row is None:
@@ -253,23 +281,127 @@ class SQLiteSandboxSubmissionProvider:
             (operation_id,),
         ).fetchone()
 
-    def _bind_intent(self, operation_id: str, fingerprint: str) -> None:
-        row = self._database.connection.execute(
+    def _bind_intent(self, operation_id: str, fingerprint: str) -> bool:
+        """Bind one key and reject orphan evidence before creating a new intent."""
+        connection = self._database.connection
+        row = connection.execute(
             "SELECT fingerprint FROM sandbox_submission_intents "
             "WHERE idempotency_key = ?",
             (operation_id,),
         ).fetchone()
         if row is None:
-            self._database.connection.execute(
+            orphan = connection.execute(
+                "SELECT 1 FROM sandbox_submission_attempts WHERE idempotency_key = ? "
+                "UNION ALL SELECT 1 FROM sandbox_submission_ledger "
+                "WHERE idempotency_key = ? LIMIT 1",
+                (operation_id, operation_id),
+            ).fetchone()
+            if orphan is not None:
+                raise PreSubmissionError("Sandbox provider evidence is inconsistent.")
+            connection.execute(
                 "INSERT INTO sandbox_submission_intents(idempotency_key, fingerprint) "
                 "VALUES (?, ?)",
                 (operation_id, fingerprint),
             )
-            return
+            return True
         if row[0] != fingerprint:
             raise PreSubmissionError(
                 "Sandbox idempotency key was reused with a different submission intent."
             )
+        return False
+
+    def _validated_records(
+        self,
+        operation_id: str,
+        *,
+        expected_fingerprint: str | None = None,
+        allow_unattempted: bool = False,
+    ) -> tuple[tuple[Any, ...] | None, tuple[SandboxOutcome, ...]]:
+        """Validate one intent, its contiguous attempts, and optional terminal effect."""
+        connection = self._database.connection
+        intent = connection.execute(
+            "SELECT fingerprint FROM sandbox_submission_intents "
+            "WHERE idempotency_key = ?",
+            (operation_id,),
+        ).fetchone()
+        effect = self._load(operation_id)
+        attempt_rows = connection.execute(
+            "SELECT attempt_no, outcome FROM sandbox_submission_attempts "
+            "WHERE idempotency_key = ? ORDER BY attempt_no",
+            (operation_id,),
+        ).fetchall()
+
+        if intent is None:
+            if effect is not None or attempt_rows:
+                raise PreSubmissionError("Sandbox provider evidence is inconsistent.")
+            return None, ()
+
+        intent_fingerprint = intent[0]
+        if not _is_sha256(intent_fingerprint):
+            raise PreSubmissionError("Sandbox provider evidence is malformed.")
+        if (
+            expected_fingerprint is not None
+            and intent_fingerprint != expected_fingerprint
+        ):
+            raise PreSubmissionError(
+                "Sandbox idempotency key was reused with a different submission intent."
+            )
+
+        outcomes: list[SandboxOutcome] = []
+        for expected_number, (attempt_number, raw_outcome) in enumerate(
+            attempt_rows, start=1
+        ):
+            if type(attempt_number) is not int or attempt_number != expected_number:
+                raise PreSubmissionError("Sandbox provider attempt history is inconsistent.")
+            try:
+                outcome = SandboxOutcome(raw_outcome)
+            except (TypeError, ValueError) as exc:
+                raise PreSubmissionError(
+                    "Sandbox provider attempt history is malformed."
+                ) from exc
+            outcomes.append(outcome)
+
+        if effect is None:
+            if any(outcome in _EFFECT_OUTCOMES for outcome in outcomes):
+                raise PreSubmissionError("Sandbox provider effect evidence is missing.")
+            if not outcomes and not allow_unattempted:
+                raise PreSubmissionError("Sandbox provider intent has no attempt evidence.")
+            return None, tuple(outcomes)
+
+        if not outcomes or [
+            number
+            for number, outcome in enumerate(outcomes, start=1)
+            if outcome in _EFFECT_OUTCOMES
+        ] != [len(outcomes)]:
+            raise PreSubmissionError("Sandbox provider effect and attempts disagree.")
+
+        if effect[0] != operation_id or effect[1] != intent_fingerprint:
+            raise PreSubmissionError("Sandbox provider effect fingerprint is inconsistent.")
+        job_id, application_id, artifact_digest, snapshot_digest, provider_id, replays = (
+            effect[2],
+            effect[3],
+            effect[4],
+            effect[5],
+            effect[6],
+            effect[7],
+        )
+        if (
+            not isinstance(job_id, str)
+            or not job_id
+            or not isinstance(application_id, str)
+            or not application_id
+            or not _is_sha256(artifact_digest)
+            or not _is_sha256(snapshot_digest)
+            or provider_id != f"fake:{application_id}"
+            or type(replays) is not int
+            or replays < 0
+        ):
+            raise PreSubmissionError("Sandbox provider effect payload is malformed.")
+        if _fingerprint(job_id, application_id, artifact_digest, snapshot_digest) != (
+            intent_fingerprint
+        ):
+            raise PreSubmissionError("Sandbox provider effect does not match its intent.")
+        return effect, tuple(outcomes)
 
     def _replay(
         self, row: tuple[Any, ...], fingerprint: str
@@ -354,6 +486,15 @@ class SQLiteSandboxSubmissionProvider:
             "artifact_sha256": returned_digest,
             "candidate_snapshot_sha256": candidate_snapshot_sha256,
         }
+
+
+def _is_sha256(value: Any) -> bool:
+    """Return whether value is a canonical lowercase SHA-256 hexadecimal digest."""
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
 
 
 def _fingerprint(*parts: str) -> str:
