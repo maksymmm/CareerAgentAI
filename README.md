@@ -1079,3 +1079,11 @@ the provider. After the provider commits an ambiguous effect, corrupted event id
 is rejected by both positive and negative candidate reconciliation claims with a
 sanitized conflict; the event version, active action, operation state, attempt count,
 effect count and replay count remain unchanged.
+
+
+Candidate calendar reconciliation also rejects malformed provider attempt history after
+a process restart. The authenticated workflow is exercised for accept, decline and
+reschedule when the durable attempt sequence has a gap or claims NO_EFFECT despite
+a committed provider effect. Both positive and negative candidate claims receive a
+sanitized conflict; the source event, active-action pointer, reconciliation-required
+operation, attempt row and single effect remain unchanged, with no provider replay.
