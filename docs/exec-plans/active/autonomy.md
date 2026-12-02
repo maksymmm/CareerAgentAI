@@ -1597,3 +1597,6 @@ Next: add spawned-process termination coverage for lease expiry/restart, then ve
 
 
 Execution lease bound: heartbeat renewal is capped by a configured maximum provider-execution duration. A still-alive worker blocked in an adapter cannot renew forever; after the cap, the last lease expires, a duplicate caller moves the operation to reconciliation, and the original worker's fenced terminal write is rejected. This bounds stuck-provider recovery without authorizing automatic replay.
+
+
+Lease-aware operator recovery: approval receipt validation now creates a temporary intent-only view without copying live execution ownership, so an idempotent receipt read cannot fail merely because the operation is currently executing. Recovery checks the durable lease through the repository's atomic expiry predicate; a live lease remains IN_PROGRESS and returns a conflict, while an expired or legacy unleased execution moves to reconciliation without provider replay. Generic lifecycle transitions cannot clear persisted lease metadata or bypass the fenced finish path. Spawned-process crash regressions cover live-lease refusal, expiry recovery, single-use approval preservation, and recovery after a durable success write.
