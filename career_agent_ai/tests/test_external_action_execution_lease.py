@@ -300,6 +300,12 @@ def test_sqlite_repository_adds_lease_columns_to_existing_schema():
             "execution_fence": 0,
             "status": ExternalActionStatus.PREPARED,
         },
+        {
+            "execution_owner": "worker",
+            "execution_lease_expires_at": "2026-12-02T00:00:00+00:00",
+            "execution_fence": 1,
+            "status": ExternalActionStatus.IN_PROGRESS,
+        },
         {"execution_fence": -1},
         {"execution_fence": True},
     ],
@@ -316,7 +322,7 @@ def test_operation_rejects_malformed_execution_lease(kwargs):
 
 def test_execution_lease_configuration_rejects_unbounded_values():
     repository = SQLiteExternalActionOperationRepository(SQLiteDatabase())
-    for invalid in (True, 0, -1, float("inf"), float("nan"), "60"):
+    for invalid in (True, 0, -1, float("inf"), float("nan"), "60", 10**1000):
         with pytest.raises(ValueError, match="execution_lease_seconds"):
             ExternalActionService(
                 repository,
@@ -394,6 +400,26 @@ def test_stuck_provider_lease_stops_renewing_at_maximum_execution_duration(tmp_p
     assert adapter.calls == ["calendar:stuck:1"]
     recovery_database.close()
     probe_database.close()
+
+
+def test_repository_rejects_expired_claim_and_invalid_lease_owner():
+    database = SQLiteDatabase()
+    repository = SQLiteExternalActionOperationRepository(database)
+    repository.create(ExternalActionOperation("invalid-claim", "application", {}))
+
+    with pytest.raises(ValueError, match="owner"):
+        repository.claim_execution(
+            "invalid-claim",
+            " ",
+            datetime.now(timezone.utc) + timedelta(minutes=1),
+        )
+    with pytest.raises(ValueError, match="future"):
+        repository.claim_execution(
+            "invalid-claim",
+            "worker",
+            datetime.now(timezone.utc) - timedelta(seconds=1),
+        )
+    database.close()
 
 
 def test_in_memory_repository_does_not_claim_cross_thread_heartbeat_support():
