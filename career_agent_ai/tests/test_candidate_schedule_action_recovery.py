@@ -1077,7 +1077,8 @@ def test_candidate_dashboard_submits_and_recovers_calendar_accept_after_browser_
             page.locator("#calendar-accept").click()
             page.get_by_text("Pending calendar action found", exact=False).wait_for()
             assert page.locator("#calendar-accept").is_disabled()
-            assert page.locator("#calendar-reconcile-completed").is_enabled()
+            assert page.locator("#calendar-reconciliation-confirm").is_enabled()
+            assert page.locator("#calendar-reconcile-completed").is_disabled()
 
             # A fresh browser document must rediscover the same durable ambiguity.
             page.reload()
