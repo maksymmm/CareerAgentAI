@@ -468,7 +468,7 @@ class CandidateScheduleRecoveryWSGIApp:
             return self._discover(environ, start_response)
         return self._reconcile(environ, start_response)
 
-    def _authorize(self, environ, start_response) -> str | None:
+    def _authorize(self, environ, start_response):
         authorization = environ.get("HTTP_AUTHORIZATION", "")
         scheme, separator, credentials = (
             authorization.partition(" ")
@@ -479,36 +479,33 @@ class CandidateScheduleRecoveryWSGIApp:
         try:
             user_id = self._resolve_bearer(token) if token else None
         except Exception:
-            CandidateScheduleActionWSGIApp._respond(
+            return None, CandidateScheduleActionWSGIApp._respond(
                 start_response, "500 Internal Server Error", {"error": "internal_error"}
             )
-            return None
         if not isinstance(user_id, str) or not user_id:
-            CandidateScheduleActionWSGIApp._respond(
+            return None, CandidateScheduleActionWSGIApp._respond(
                 start_response,
                 "401 Unauthorized",
                 {"error": "unauthorized"},
                 [("WWW-Authenticate", "Bearer")],
             )
-            return None
         try:
             canonical = validate_schedule_identifier(user_id, "user_id")
             if canonical != user_id:
                 raise ValueError("user identity is not canonical.")
         except (TypeError, ValueError):
-            CandidateScheduleActionWSGIApp._respond(
+            return None, CandidateScheduleActionWSGIApp._respond(
                 start_response,
                 "401 Unauthorized",
                 {"error": "unauthorized"},
                 [("WWW-Authenticate", "Bearer")],
             )
-            return None
-        return user_id
+        return user_id, None
 
     def _discover(self, environ, start_response):
-        user_id = self._authorize(environ, start_response)
-        if user_id is None:
-            return []
+        user_id, auth_response = self._authorize(environ, start_response)
+        if auth_response is not None:
+            return auth_response
         query = environ.get("QUERY_STRING", "")
         try:
             if (
