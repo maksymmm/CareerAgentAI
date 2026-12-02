@@ -166,11 +166,10 @@ class SQLiteOperationalProbe:
                 )
             elif (
                 phase != "complete"
-                and pending is None
                 and not active_claim
                 and (
                     lease_state in {"expired", "malformed"}
-                    or updated < cutoff
+                    or (pending is None and updated < cutoff)
                 )
             ):
                 if lease_state == "expired":

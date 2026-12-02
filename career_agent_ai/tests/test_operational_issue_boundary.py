@@ -16,6 +16,8 @@ from career_agent_ai.application.career.autonomous_loop_models import (
     CareerLoopPhase,
     CareerLoopRequest,
     CareerLoopState,
+    HumanActionEvent,
+    HumanActionKind,
 )
 from career_agent_ai.application.observability.models import (
     OperationalIssue,
@@ -260,6 +262,20 @@ def test_operational_probe_classifies_expired_and_malformed_candidate_leases(tmp
                 updated_at=old,
             )
         )
+    repository.save(
+        CareerLoopState(
+            run_id="expired-pending-run",
+            request=request,
+            phase=CareerLoopPhase.INTERVIEW_APPROVAL,
+            pending_human_action=HumanActionEvent(
+                kind=HumanActionKind.APPROVE_INTERVIEW,
+                title="Approve interview response",
+                details={"event_id": "private-event"},
+            ),
+            created_at=old,
+            updated_at=old,
+        )
+    )
     database.connection.execute(
         "UPDATE autonomous_career_loops SET execution_claim_owner = ?, "
         "execution_claim_expires_at = ?, updated_at = ? WHERE run_id = ?",
@@ -285,6 +301,16 @@ def test_operational_probe_classifies_expired_and_malformed_candidate_leases(tmp
         "execution_claim_expires_at = ? WHERE run_id = ?",
         ("worker-active", (NOW + timedelta(minutes=5)).isoformat(), "active-run"),
     )
+    database.connection.execute(
+        "UPDATE autonomous_career_loops SET execution_claim_owner = ?, "
+        "execution_claim_expires_at = ?, updated_at = ? WHERE run_id = ?",
+        (
+            "worker-pending",
+            (NOW - timedelta(minutes=1)).isoformat(),
+            (NOW - timedelta(minutes=10)).isoformat(),
+            "expired-pending-run",
+        ),
+    )
     database.connection.commit()
 
     issues = SQLiteOperationalProbe(database).inspect(
@@ -298,5 +324,7 @@ def test_operational_probe_classifies_expired_and_malformed_candidate_leases(tmp
     assert by_id["expired-run"].details["execution_lease_state"] == "expired"
     assert by_id["malformed-run"].issue_type == "career_loop_execution_lease_malformed"
     assert by_id["malformed-run"].details["execution_lease_state"] == "malformed"
+    assert by_id["expired-pending-run"].issue_type == "career_loop_execution_lease_expired"
+    assert by_id["expired-pending-run"].details["phase"] == "interview_approval"
     assert "active-run" not in by_id
     database.close()
