@@ -1043,3 +1043,18 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Candidate interview-action inbox
+
+Authenticated `GET /v1/candidate/interview-actions?limit=25&after=...` exposes a
+bounded, owner-scoped keyset page of pending interview approvals and interview-response
+reconciliation tasks. The projection reads the existing SQLite database read-only,
+filters by authenticated owner and the two interview-only workflow phases before
+decoding payloads, and returns the durable run state version so the candidate can load
+the current version-bound approval prompt. The inbox validates phase/action-kind
+agreement and a closed details shape; provider event IDs and durable operation IDs are
+never returned. Listing is not authorization: approval and reconciliation still use
+their separate authenticated endpoints and current state-version checks. The browser
+renders the inbox with text nodes, selects the run/version, and requires the candidate
+to load the current prompt before deciding.
