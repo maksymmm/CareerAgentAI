@@ -234,14 +234,15 @@ def test_two_effect_producing_attempts_are_rejected(path):
 
 def test_negative_replay_counter_is_rejected_even_if_sqlite_checks_were_bypassed(path):
     stack = _ambiguous(path)
-    _tamper(
-        path,
-        "PRAGMA ignore_check_constraints = ON",
-    )
-    _tamper(
-        path,
-        "UPDATE sandbox_submission_ledger SET replays = -1 WHERE idempotency_key = ?",
-        (OP,),
-    )
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("PRAGMA ignore_check_constraints = ON")
+        connection.execute(
+            "UPDATE sandbox_submission_ledger SET replays = -1 WHERE idempotency_key = ?",
+            (OP,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
     _assert_invalid(stack)
     stack.close()
