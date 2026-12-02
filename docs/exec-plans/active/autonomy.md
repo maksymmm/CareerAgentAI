@@ -1645,3 +1645,19 @@ candidate snapshot did not advance, the provider's ABSENT_CONFIRMED evidence is
 revalidated before recovery continues. HTTP regressions prove no second provider
 attempt occurs before fresh approval, stale approval replay conflicts, and the new
 approval produces exactly one subsequent sandbox effect.
+
+
+Confirmed-absence application recovery now has failure-injection coverage for both
+cross-repository crash windows: after the saved-application claim release commits but
+before the candidate-run snapshot advances, and after the APPLICATION_PREPARE snapshot
+commits but before the new approval prompt is persisted. A fresh runtime reopens the
+same file-backed SQLite database, revalidates PREPARED provider absence, and either
+repeats the owner-scoped idempotent claim release or resumes through the authenticated
+continue route. In both cases the original no-effect attempt remains the only provider
+attempt until a new state-version/action-fingerprint-bound approval; only that fresh
+approval may create the single subsequent sandbox effect. ADR 0130 records the crash
+contract. The CI test job now checks out the immutable pull_request.head.sha (falling back
+to github.sha for push events), and a regression guards this source-identity contract so
+test/coverage evidence is tied to the reviewed commit rather than GitHub's synthetic PR
+merge ref. Next: verify the exact branch head with full Python 3.12 CI and both coverage
+gates, then obtain independent code/security review.
