@@ -119,7 +119,9 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             SET status = ?, result_json = ?, error = ?, updated_at = ?,
                 execution_owner = NULL, execution_lease_expires_at = NULL
             WHERE operation_id = ? AND status = ?
-              AND (status != 'in_progress' OR execution_owner IS NULL)
+              AND (status != 'in_progress' OR (
+                  execution_owner IS NULL AND execution_lease_expires_at IS NULL
+              ))
             """,
             (
                 status.value,
