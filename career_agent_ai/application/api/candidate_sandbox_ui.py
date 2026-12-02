@@ -516,6 +516,7 @@ _HTML = r"""<!doctype html>
       pendingScheduleActionInFlight = true;
       pendingScheduleActionProjection = null;
       pendingScheduleActionUnavailable = true;
+      calendarReconciliationNotice = null;
       byId('calendar-decision-confirm').checked = false;
       byId('calendar-reconciliation-confirm').checked = false;
       updateCalendarDecisionControls();
