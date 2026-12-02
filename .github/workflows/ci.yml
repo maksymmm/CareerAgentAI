@@ -53,6 +53,10 @@ jobs:
         run: |
           python -m coverage report --precision=2 --fail-under=90
 
+      - name: Build candidate service container
+        if: github.event_name == 'pull_request'
+        run: docker build --tag careeragentai:candidate .
+
   release-evidence:
     needs: test
     # Use ref_name rather than the fully qualified ref so the trusted

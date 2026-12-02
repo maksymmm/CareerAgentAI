@@ -1645,3 +1645,10 @@ Documentation follow-up: README now describes the owner-scoped interview-action 
 as discovery-only and records the candidate image's IANA timezone database dependency.
 Its CI section states that pull-request pytest and both coverage gates check out the
 immutable PR head SHA rather than GitHub's synthetic merge ref.
+
+
+Pull-request container verification: after full pytest and both coverage gates,
+the test job now builds the candidate image from the same immutable PR-head
+checkout. This exercises the Dockerfile's tzdata installation and build-time
+IANA-zone assertion before review; trusted integration pushes still run the
+separate release-evidence container smoke and provenance workflow.

@@ -36,7 +36,8 @@ commit. Coverage evidence must identify the exact PR head.
 - Independently validate calendar date, wall-time syntax and IANA zone in the
   browser before rendering an inbox item.
 - Check out `github.event.pull_request.head.sha || github.sha` in the CI test
-  job before pytest and both coverage gates.
+  job before pytest and both coverage gates; build the candidate container from
+  that exact PR head after the independent coverage gate.
 
 ## Consequences
 

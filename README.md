@@ -355,12 +355,12 @@ profile/start inputs and all loaded run/application/event data, invalidates pend
 reads/starts and disables approval prompts without making a network request. This is
 local clearing, not server-side token revocation or cancellation of accepted work.
 
-Candidate sandbox My interviews and events loads owned event pages, supports
-next-page/retry and View event detail, and renders allowlisted text-only snapshots
-including exact UTC/local times and both offsets. The owner-scoped interview-action
-inbox rediscoveries approval and reconciliation work after reload; selecting an item
-is discovery only and still requires a fresh prompt or status refresh at its observed
-state version. Persisted inbox summaries validate real calendar dates, local wall
+The candidate sandbox's My interviews and events view loads owned event pages,
+supports next-page/retry and View event detail, and renders allowlisted text-only
+snapshots including exact UTC/local times and both offsets. The owner-scoped
+interview-action inbox lets candidates rediscover approval and reconciliation work
+after reload; selecting an item is discovery only and still requires a fresh prompt
+or status refresh at its observed state version. Persisted inbox summaries validate real calendar dates, local wall
 times, IANA zones and explicit approval offsets, including DST folds/gaps, before
 rendering. Page loads/token edits invalidate pending details; token edits clear all
 schedule state. Malformed responses and raw backend errors never enter the result
@@ -724,7 +724,9 @@ branch, so a pull request cannot replace the workflow instructions that create i
 evidence. Pull requests explicitly check out `github.event.pull_request.head.sha`
 before full pytest and both coverage gates; the test job therefore measures the exact
 reviewed source commit rather than silently relying on GitHub's synthetic merge ref.
-Trusted release evidence depends explicitly on that job succeeding.
+The pull-request test job also builds the candidate container from that same source
+after both coverage gates. Trusted release evidence depends explicitly on that job
+succeeding.
 The bundle also contains a strict canonical pre-promotion manifest binding the reviewed
 source and candidate local image/config ID to SHA-256 digests of every evidence input. Its
 parser rejects duplicate or unknown fields, incomplete evidence, non-digest image
