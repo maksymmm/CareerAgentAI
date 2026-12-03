@@ -25,6 +25,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
 
     def create(self, operation: ExternalActionOperation) -> ExternalActionOperation:
         """Persist intent idempotently while rejecting identifier reuse."""
+        self._require_idle_connection()
         if operation.status != ExternalActionStatus.PREPARED:
             raise ValueError("A new external-action operation must be prepared.")
         payload_json = self._dump(operation.payload)
@@ -65,6 +66,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
 
     def get(self, operation_id: str) -> ExternalActionOperation | None:
         """Load and strictly validate one persisted operation."""
+        self._require_idle_connection()
         normalized = operation_id.strip()
         if not normalized:
             raise ValueError("operation_id must not be empty.")
@@ -104,6 +106,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         error: str | None = None,
     ) -> ExternalActionOperation:
         """Atomically transition one operation using compare-and-swap semantics."""
+        self._require_idle_connection()
         self._validate_transition(expected_status, status, result, error)
         result_json = None if result is None else self._dump(result)
         cursor = self._database.connection.execute(
@@ -142,6 +145,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         payload: Mapping[str, Any],
     ) -> ExternalActionOperation:
         """Atomically replace a prepared payload using compare-and-swap semantics."""
+        self._require_idle_connection()
         expected_json = self._dump(expected_payload)
         payload_json = self._dump(payload)
         cursor = self._database.connection.execute(
@@ -178,6 +182,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         result: Mapping[str, Any],
     ) -> ExternalActionOperation:
         """Atomically replace the durable result of a succeeded operation."""
+        self._require_idle_connection()
         if not isinstance(result, Mapping):
             raise TypeError("result must be a mapping.")
         result_json = self._dump(result)
@@ -209,6 +214,7 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
         return operation
 
     def _create_schema(self) -> None:
+        self._require_idle_connection()
         connection = self._database.connection
         connection.execute(
             """
@@ -236,6 +242,14 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                ON external_action_operations(action_type, status)"""
         )
         connection.commit()
+
+    def _require_idle_connection(self) -> None:
+        """Fail closed rather than committing or rolling back a caller transaction."""
+        if self._database.connection.in_transaction:
+            raise RuntimeError(
+                "SQLite external-action repository requires an idle connection; "
+                "caller-owned transaction detected."
+            )
 
     @staticmethod
     def _dump(value: Mapping[str, Any]) -> str:
