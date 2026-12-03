@@ -684,6 +684,8 @@ class CandidateApprovalWSGIApp:
         if length < 1 or length > self.MAX_BODY_BYTES:
             raise ValueError("approval body size is invalid.")
         body = environ["wsgi.input"].read(length)
+        if not isinstance(body, bytes):
+            raise ValueError("approval body must be a byte stream.")
         if len(body) != length:
             raise ValueError("approval body is incomplete.")
         try:

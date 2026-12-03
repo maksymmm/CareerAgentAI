@@ -3030,6 +3030,40 @@ def test_status_storage_failure_is_sanitized():
 
 
 
+@pytest.mark.parametrize("returned_body", ["text", None, bytearray(b'{"schema_version":1}')])
+def test_candidate_json_boundary_rejects_non_bytes_wsgi_input(returned_body):
+    loop = Loop()
+    app_instance = app(loop)
+    raw = b'{"schema_version":1}'
+
+    class NonBytesInput:
+        def read(self, length):
+            assert length == len(raw)
+            if returned_body == "text":
+                return raw.decode("ascii")
+            return returned_body
+
+    statuses = []
+    environ = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": "/v1/candidate/runs",
+        "QUERY_STRING": "",
+        "HTTP_AUTHORIZATION": "Bearer valid",
+        "CONTENT_LENGTH": str(len(raw)),
+        "CONTENT_TYPE": "application/json",
+        "wsgi.input": NonBytesInput(),
+    }
+    response = b"".join(
+        app_instance(environ, lambda status, headers: statuses.append((status, headers)))
+    )
+
+    assert statuses[0][0] == "400 Bad Request"
+    payload = json.loads(response)
+    assert payload["error"] == "invalid_request"
+    assert payload["message"] == "approval body must be a byte stream."
+    assert loop.started is None
+
+
 def request_raw(app, *, path, raw_json, method="POST", token="valid"):
     """Send exact JSON bytes through the WSGI boundary without client re-encoding."""
     statuses = []
