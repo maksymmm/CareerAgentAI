@@ -808,7 +808,7 @@ def test_ci_enforces_independent_coverage_gate_after_full_pytest():
     pytest_step = workflow.index("name: Run test suite")
     coverage_step = workflow.index("name: Enforce independent coverage threshold")
     assert coverage_step > pytest_step
-    assert "python -m coverage report --fail-under=90" in workflow
+    assert "python -m coverage report --precision=2 --fail-under=90" in workflow
 
 
 def test_candidate_sandbox_browser_submits_and_reconciles_owned_interview_reschedule(tmp_path):
@@ -1751,10 +1751,10 @@ def test_candidate_sandbox_invalidates_pending_page_response_when_reschedule_is_
 
                 # Hold the second keyset response in the browser so selection races it.
                 page.route(
-                    "**/pending-reschedules*",
+                    "**/reschedule-intents*",
                     lambda route: held_routes.append(route),
                 )
-                with page.expect_request("**/pending-reschedules*"):
+                with page.expect_request("**/reschedule-intents*"):
                     next_page.click()
                 assert len(held_routes) == 1
 
@@ -1775,7 +1775,7 @@ def test_candidate_sandbox_invalidates_pending_page_response_when_reschedule_is_
                 assert items.count() == 0
                 assert next_page.is_disabled()
 
-                with page.expect_response("**/pending-reschedules*") as response_info:
+                with page.expect_response("**/reschedule-intents*") as response_info:
                     held_routes[0].continue_()
                 response = response_info.value
                 released = True
