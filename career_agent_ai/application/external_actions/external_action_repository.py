@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import Any, Mapping
 
 from .external_action_operation import ExternalActionOperation, ExternalActionStatus
@@ -33,6 +34,47 @@ class ExternalActionOperationRepository(ABC):
     ) -> ExternalActionOperation:
         """Atomically change an operation from the expected lifecycle state."""
 
+    def claim_execution(
+        self,
+        operation_id: str,
+        owner: str,
+        lease_expires_at: datetime,
+    ) -> ExternalActionOperation:
+        """Atomically claim a prepared operation and allocate a fencing token."""
+        raise NotImplementedError
+
+    def renew_execution_lease(
+        self,
+        operation_id: str,
+        owner: str,
+        fencing_token: int,
+        lease_expires_at: datetime,
+    ) -> bool:
+        """Extend a still-live lease owned by the exact worker and fencing token."""
+        raise NotImplementedError
+
+    def finish_execution(
+        self,
+        operation_id: str,
+        owner: str,
+        fencing_token: int,
+        status: ExternalActionStatus,
+        *,
+        result: Mapping[str, Any] | None = None,
+        error: str | None = None,
+    ) -> ExternalActionOperation:
+        """Persist an outcome only while the caller owns an unexpired lease."""
+        raise NotImplementedError
+
+    def reconcile_expired_execution(
+        self,
+        operation_id: str,
+        now: datetime,
+        *,
+        error: str,
+    ) -> ExternalActionOperation:
+        """Classify only an expired or legacy unleased execution as ambiguous."""
+        raise NotImplementedError
 
     def replace_prepared_payload(
         self,

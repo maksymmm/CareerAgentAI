@@ -997,7 +997,6 @@ project's 90% coverage floor.
 ## Completion definition
 
 ### Exact-head release review follow-up
-
 Review of `100acf2e8d` found an ownerless approval/reconciliation boundary (P1) and
 SQLite query casing that could disable durable heartbeat renewal (P2).
 
@@ -1643,3 +1642,26 @@ by evidence-based reconciliation with exactly one provider effect.
 Next: implement the same candidate-safe discovery contract for reschedule intents on
 an isolated branch, reusing the reschedule workflow's durable target snapshot and
 version-bound reconciliation only after its existing review findings are resolved.
+
+Candidate interview-decline discovery selection fencing: keyset pages share one collection
+generation, so a first-page row remains selectable while a later page is in flight. A fresh
+first-page load starts a new generation. Selecting a pending decline invalidates and clears
+the entire collection synchronously before loading the authoritative owned event and
+per-event pending snapshot. A deterministic Chromium
+regression seeds 26 ambiguous declines in the SQLite sandbox, holds the second keyset
+page at the authenticated loopback WSGI boundary, selects a first-page event, then
+releases and fully consumes the delayed response. The test proves the stale response
+cannot restore rows or cursor, the authoritative per-event recovery completes, a fresh
+explicit discovery succeeds, and sandbox calendar attempt/effect counts do not increase.
+Next: exact-head full CI and Codex code/security review; then continue interview
+reconciliation recovery hardening independently of pending review.
+
+
+External-action execution ownership hardening: each prepared consequential action is claimed by a unique worker with a durable SQLite lease and monotonic fencing token. File-backed workers renew the lease from an independent connection while the provider call is active. Concurrent callers observe a live IN_PROGRESS lease without stealing it or invoking the adapter. Terminal writes require the exact owner, fencing token and unexpired lease; expired or legacy unleased operations become reconciliation-required without provider replay. Confirmed no-effect reconciliation permits a deliberate new attempt under a higher fencing token. Existing operation tables are upgraded additively. In-memory SQLite is not a cross-thread heartbeat backend, and this contract is single-host SQLite coordination rather than a multi-host distributed lock.
+Next: add spawned-process termination coverage for lease expiry/restart, then verify the candidate application, message and interview adapters all retain the stable provider idempotency key across a fenced re-execution.
+
+
+Execution lease bound: heartbeat renewal is capped by a configured maximum provider-execution duration. A still-alive worker blocked in an adapter cannot renew forever; after the cap, the last lease expires, a duplicate caller moves the operation to reconciliation, and the original worker's fenced terminal write is rejected. This bounds stuck-provider recovery without authorizing automatic replay.
+
+
+Lease-aware operator recovery: approval receipt validation now creates a temporary intent-only view without copying live execution ownership, so an idempotent receipt read cannot fail merely because the operation is currently executing. Recovery checks the durable lease through the repository's atomic expiry predicate; a live lease remains IN_PROGRESS and returns a conflict, while an expired or legacy unleased execution moves to reconciliation without provider replay. Generic lifecycle transitions cannot clear persisted lease metadata or bypass the fenced finish path. Spawned-process crash regressions cover live-lease refusal, expiry recovery, single-use approval preservation, and recovery after a durable success write.

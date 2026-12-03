@@ -916,39 +916,34 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
 ):
     path = tmp_path / "decline-event-committed-operation-pending.sqlite"
     _seed(path, _event())
-    original_transition = SQLiteExternalActionOperationRepository.transition
+    original_finish = SQLiteExternalActionOperationRepository.finish_execution
 
     def interrupt_operation_completion(
-        repository, operation_id, expected_status, status, **kwargs
+        repository, operation_id, owner, fencing_token, status, **kwargs
     ):
-        if (
-            expected_status == ExternalActionStatus.IN_PROGRESS
-            and status == ExternalActionStatus.SUCCEEDED
-        ):
+        if status == ExternalActionStatus.SUCCEEDED:
             raise sqlite3.OperationalError("simulated terminal status write failure")
         if (
             leave_in_progress
-            and expected_status == ExternalActionStatus.IN_PROGRESS
             and status == ExternalActionStatus.RECONCILIATION_REQUIRED
         ):
             raise sqlite3.OperationalError("simulated process loss before classification")
-        return original_transition(
-            repository, operation_id, expected_status, status, **kwargs
+        return original_finish(
+            repository, operation_id, owner, fencing_token, status, **kwargs
         )
 
     with monkeypatch.context() as patch:
         patch.setattr(
             SQLiteExternalActionOperationRepository,
-            "transition",
+            "finish_execution",
             interrupt_operation_completion,
         )
         first_status, first_result = Candidate(path).decline()
 
-    assert first_status == (
-        "503 Service Unavailable" if leave_in_progress else "202 Accepted"
-    )
-    if not leave_in_progress:
-        assert first_result["outcome"] == "reconciliation_required"
+    # The effect/event are committed; the API keeps this accepted for durable
+    # reconciliation even when the worker's terminal classification write fails.
+    assert first_status == "202 Accepted"
+    assert first_result["outcome"] == "reconciliation_required"
     committed_event = _stored_event(path)
     assert committed_event.status == ScheduleStatus.DECLINED
     assert committed_event.version == 2
@@ -971,6 +966,18 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
             if leave_in_progress
             else ExternalActionStatus.RECONCILIATION_REQUIRED.value
         )
+        if leave_in_progress:
+            # A still-live owner is not stolen by the pending endpoint.
+            live_status, _live_result = Candidate(path).pending()
+            assert live_status == "409 Conflict"
+            assert _effect_count(path) == 1
+            # Simulate the crashed worker's lease expiring; never steal a live lease.
+            connection.execute(
+                "UPDATE external_action_operations "
+                "SET execution_lease_expires_at = ? WHERE operation_id = ?",
+                ("1970-01-01T00:00:00+00:00", operation_id),
+            )
+            connection.commit()
     finally:
         connection.close()
     assert _effect_count(path) == 1
@@ -983,7 +990,11 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
     assert len(page["items"]) == 1
     assert page["items"][0]["event"]["event_id"] == EVENT_ID
     assert page["items"][0]["state_version"] == 1
-    assert page["items"][0]["operation_status"] == operation_status
+    assert page["items"][0]["operation_status"] == (
+        ExternalActionStatus.IN_PROGRESS.value
+        if leave_in_progress
+        else ExternalActionStatus.RECONCILIATION_REQUIRED.value
+    )
     pending_status, pending = restarted.pending()
     assert pending_status == "200 OK"
     assert pending == {
@@ -1009,7 +1020,6 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
     assert reconciled["event"]["status"] == "declined"
     assert reconciled["event"]["state_version"] == 2
     assert _effect_count(path) == 1
-
 
 def test_pending_rejects_detached_ambiguous_decline_before_event_transition(tmp_path):
     path = tmp_path / "decline-detached-before-event-commit.sqlite"
@@ -1227,7 +1237,7 @@ def test_candidate_browser_discovers_and_reconciles_pending_decline_after_restar
 def test_ci_enforces_independent_coverage_gate_after_pytest():
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     pytest_step = workflow.index("python -m pytest")
-    coverage_gate = workflow.index("python -m coverage report --fail-under=90")
+    coverage_gate = workflow.index("python -m coverage report --precision=2 --fail-under=90")
     assert coverage_gate > pytest_step
 
 
@@ -1236,22 +1246,21 @@ def test_pending_decline_collection_rejects_detached_operation_rewritten_for_for
 ):
     path = tmp_path / "decline-intent-detached-owner-tamper.sqlite"
     _seed(path, _event())
-    original_transition = SQLiteExternalActionOperationRepository.transition
+    original_finish = SQLiteExternalActionOperationRepository.finish_execution
 
     def interrupt_operation_completion(
-        repository, operation_id, expected_status, status, **kwargs
+        repository, operation_id, owner, fencing_token, status, **kwargs
     ):
-        if (
-            expected_status == ExternalActionStatus.IN_PROGRESS
-            and status == ExternalActionStatus.SUCCEEDED
-        ):
+        if status == ExternalActionStatus.SUCCEEDED:
             raise sqlite3.OperationalError("simulated terminal status write failure")
-        return original_transition(repository, operation_id, expected_status, status, **kwargs)
+        return original_finish(
+            repository, operation_id, owner, fencing_token, status, **kwargs
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(
             SQLiteExternalActionOperationRepository,
-            "transition",
+            "finish_execution",
             interrupt_operation_completion,
         )
         first_status, first_result = Candidate(path).decline()
