@@ -3191,3 +3191,21 @@ def test_candidate_start_rejects_non_ascii_or_non_decimal_content_length(content
         "message": "Content-Length must be an integer.",
     }
     assert loop.started is None
+
+
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_candidate_start_rejects_content_length_mismatch_before_loop(delta):
+    loop = Loop()
+    raw_json = (
+        b'{"schema_version":1,"run_id":"framing","keyword":"engineer",'
+        b'"candidate_profile":"synthetic","location":"Berlin"}'
+    )
+    declared_length = len(raw_json) + delta
+    (status, _), response = request_raw(
+        app(loop), path="/v1/candidate/runs", raw_json=raw_json,
+        content_length=str(declared_length),
+    )
+
+    assert status == "400 Bad Request"
+    assert response["error"] == "invalid_request"
+    assert loop.started is None
