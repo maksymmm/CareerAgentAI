@@ -66,7 +66,6 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
 
     def get(self, operation_id: str) -> ExternalActionOperation | None:
         """Load and strictly validate one persisted operation."""
-        self._require_idle_connection()
         normalized = operation_id.strip()
         if not normalized:
             raise ValueError("operation_id must not be empty.")
