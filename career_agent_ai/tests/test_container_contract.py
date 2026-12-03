@@ -368,7 +368,7 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
 
 def test_pr_ci_runs_independent_two_decimal_coverage_and_builds_candidate_image():
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    test_job = workflow.split("jobs:\\n  test:\\n", 1)[1].split(
+    test_job = workflow.split("jobs:\n  test:\n", 1)[1].split(
         "\n  release-evidence:", 1
     )[0]
     assert "python -m coverage report --precision=2 --fail-under=90" in test_job
