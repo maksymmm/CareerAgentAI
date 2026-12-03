@@ -6,6 +6,7 @@ import json
 import math
 import re
 import sqlite3
+from datetime import datetime, timezone
 from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -995,10 +996,11 @@ class CandidateScheduleDeclineWSGIApp:
                 )
             operation = pending[0]
             if operation.status == ExternalActionStatus.IN_PROGRESS:
-                operation = operations.transition(
+                # A pending lookup may reconcile only an expired/legacy lease. It must
+                # never steal a still-live provider execution from another worker.
+                operation = operations.reconcile_expired_execution(
                     operation.operation_id,
-                    ExternalActionStatus.IN_PROGRESS,
-                    ExternalActionStatus.RECONCILIATION_REQUIRED,
+                    datetime.now(timezone.utc),
                     error=(
                         "The declined event is committed but operation completion is "
                         "ambiguous; provider evidence is required before retry."
