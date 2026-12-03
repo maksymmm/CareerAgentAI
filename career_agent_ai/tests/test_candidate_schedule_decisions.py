@@ -940,11 +940,10 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
         )
         first_status, first_result = Candidate(path).decline()
 
-    assert first_status == (
-        "503 Service Unavailable" if leave_in_progress else "202 Accepted"
-    )
-    if not leave_in_progress:
-        assert first_result["outcome"] == "reconciliation_required"
+    # The effect/event are committed; the API keeps this accepted for durable
+    # reconciliation even when the worker's terminal classification write fails.
+    assert first_status == "202 Accepted"
+    assert first_result["outcome"] == "reconciliation_required"
     committed_event = _stored_event(path)
     assert committed_event.status == ScheduleStatus.DECLINED
     assert committed_event.version == 2
