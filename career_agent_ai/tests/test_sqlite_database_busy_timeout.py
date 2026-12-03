@@ -37,11 +37,14 @@ def test_custom_busy_timeout_applies_to_read_write_and_read_only_connections(tmp
         readonly.close()
 
 
-@pytest.mark.parametrize("timeout", [True, -0.01, float("nan"), float("inf"), "5"])
+@pytest.mark.parametrize(
+    "timeout",
+    [True, -0.01, float("nan"), float("inf"), "5", 10**1000, 300.0001],
+)
 def test_invalid_busy_timeout_is_rejected(timeout, tmp_path):
-    with pytest.raises(ValueError, match="finite non-negative"):
+    with pytest.raises(ValueError, match="between 0 and 300"):
         SQLiteDatabase(str(tmp_path / "invalid.sqlite"), timeout=timeout)
-    with pytest.raises(ValueError, match="finite non-negative"):
+    with pytest.raises(ValueError, match="between 0 and 300"):
         SQLiteDatabase.open_read_only(":memory:", timeout=timeout)
 
 
@@ -80,3 +83,14 @@ def test_writer_waits_within_configured_busy_timeout_then_acquires_lock(tmp_path
         assert holder.connection.execute("SELECT value FROM sample").fetchone() == (7,)
     finally:
         holder.close()
+
+
+def test_maximum_busy_timeout_is_enforced_without_sqlite_overflow(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "maximum.sqlite"), timeout=300)
+    try:
+        assert database.connection.execute("PRAGMA busy_timeout").fetchone()[0] == 300_000
+    finally:
+        database.close()
+
+    with pytest.raises(ValueError, match="between 0 and 300"):
+        SQLiteDatabase(str(tmp_path / "too-large.sqlite"), timeout=301)
