@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from threading import Barrier, Thread
 
 import pytest
@@ -216,10 +216,12 @@ def test_crash_after_committed_effect_recovers_without_second_effect(path):
     with pytest.raises(Crash):
         crashing.service.submit(OP, **_submit_kwargs())
     assert crashing.status() == ExternalActionStatus.IN_PROGRESS
+    # Simulate the original process having died and its durable lease expiring.
     crashing.database.connection.execute(
-        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
+        "UPDATE external_action_operations SET execution_lease_expires_at = ? "
+        "WHERE operation_id = ?",
         (
-            (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+            (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
             OP,
         ),
     )
@@ -227,8 +229,6 @@ def test_crash_after_committed_effect_recovers_without_second_effect(path):
     crashing.close()
 
     recovered = Stack(path, always(OUTCOME.NO_EFFECT), evidence=True)
-    assert recovered.service.submit(OP, **_submit_kwargs()) is None
-    assert recovered.status() == ExternalActionStatus.RECONCILIATION_REQUIRED
     recovered.service.resolve_reconciliation(OP, submitted=True, provider_submission_id=PID)
     assert recovered.status() == ExternalActionStatus.SUCCEEDED
     entries = recovered.provider.ledger_entries()

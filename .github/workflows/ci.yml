@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
@@ -39,17 +41,17 @@ jobs:
           done
 
       - name: Run test suite
-        id: pytest
         run: |
-          python -m pytest \
-            --cov=career_agent_ai \
-            --cov-report=term-missing \
-            --cov-fail-under=90
+          python -m pytest             --cov=career_agent_ai             --cov-report=term-missing             --cov-fail-under=90
 
       - name: Run independent coverage threshold
-        if: always() && !cancelled() && steps.pytest.outcome != 'skipped'
+        if: always() && !cancelled()
         run: |
           python -m coverage report --precision=2 --fail-under=90
+
+      - name: Build candidate service container
+        if: github.event_name == 'pull_request'
+        run: docker build --tag careeragentai:candidate .
 
   release-evidence:
     needs: test

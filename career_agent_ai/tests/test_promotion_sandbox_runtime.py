@@ -1,11 +1,13 @@
 """Sandbox composition proves durable operator HTTP behavior without live I/O."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import sqlite3
 
 import pytest
 
 from career_agent_ai.application.api import ReleaseOperator
+from career_agent_ai.application.external_actions import ExternalActionOperation, ExternalActionStatus
 from career_agent_ai.application.runtime.promotion_sandbox import build_promotion_sandbox_app_from_env
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_external_action_repository import SQLiteExternalActionOperationRepository
@@ -132,3 +134,57 @@ def test_writable_startup_probe_rolls_back_schema_and_rows(tmp_path):
         assert connection.execute("SELECT value FROM retained").fetchall() == [("unchanged",)]
         connection.execute("BEGIN IMMEDIATE")
         connection.rollback()
+
+
+
+def test_request_operations_delegates_fenced_execution_lifecycle(tmp_path):
+    """The request-local sandbox adapter must expose the complete lease repository API."""
+    from career_agent_ai.application.runtime.promotion_sandbox import _RequestOperations
+
+    operations = _RequestOperations(str(tmp_path / "request-lease.sqlite"))
+    try:
+        operations.create(ExternalActionOperation("calendar:request-wrapper:1", "calendar_accept", {}))
+        now = datetime.now(timezone.utc)
+        claimed = operations.claim_execution(
+            "calendar:request-wrapper:1",
+            "request-owner",
+            now + timedelta(seconds=30),
+        )
+        assert claimed.status == ExternalActionStatus.IN_PROGRESS
+        assert claimed.execution_fence == 1
+        assert claimed.execution_owner == "request-owner"
+
+        assert operations.renew_execution_lease(
+            "calendar:request-wrapper:1",
+            "request-owner",
+            claimed.execution_fence,
+            now + timedelta(seconds=60),
+        ) is True
+
+        completed = operations.finish_execution(
+            "calendar:request-wrapper:1",
+            "request-owner",
+            claimed.execution_fence,
+            ExternalActionStatus.SUCCEEDED,
+            result={"provider_reference": "sandbox-effect-1"},
+        )
+        assert completed.status == ExternalActionStatus.SUCCEEDED
+        assert completed.result == {"provider_reference": "sandbox-effect-1"}
+        assert completed.execution_owner is None
+
+        operations.create(ExternalActionOperation("calendar:request-wrapper:2", "calendar_accept", {}))
+        second = operations.claim_execution(
+            "calendar:request-wrapper:2",
+            "request-owner-2",
+            now + timedelta(seconds=30),
+        )
+        reconciled = operations.reconcile_expired_execution(
+            "calendar:request-wrapper:2",
+            now + timedelta(seconds=60),
+            error="Synthetic expired lease",
+        )
+        assert second.execution_fence == 1
+        assert reconciled.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+        assert reconciled.execution_owner is None
+    finally:
+        operations.close()
