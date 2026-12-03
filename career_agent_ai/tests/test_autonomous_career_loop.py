@@ -3725,12 +3725,13 @@ def test_submission_terminal_success_write_failure_enters_reconciliation(
     assert started.phase == CareerLoopPhase.APPLICATION_APPROVAL
 
     repository = loop._submission._external_actions._repository
-    original_transition = repository.transition
+    original_finish_execution = repository.finish_execution
     failed_once = {"value": False}
 
     def fail_success_write_once(
         operation_id,
-        expected_status,
+        owner,
+        fencing_token,
         status,
         *,
         result=None,
@@ -3739,15 +3740,16 @@ def test_submission_terminal_success_write_failure_enters_reconciliation(
         if status == ExternalActionStatus.SUCCEEDED and not failed_once["value"]:
             failed_once["value"] = True
             raise sqlite3.OperationalError("success row temporarily unavailable")
-        return original_transition(
+        return original_finish_execution(
             operation_id,
-            expected_status,
+            owner,
+            fencing_token,
             status,
             result=result,
             error=error,
         )
 
-    monkeypatch.setattr(repository, "transition", fail_success_write_once)
+    monkeypatch.setattr(repository, "finish_execution", fail_success_write_once)
     ambiguous = loop.resume(run_id, approved=True, user_id="user-1")
 
     assert ambiguous.phase == CareerLoopPhase.APPLICATION_RECONCILIATION
