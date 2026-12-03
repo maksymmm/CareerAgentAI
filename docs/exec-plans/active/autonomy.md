@@ -1590,3 +1590,7 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+### Sandbox provider initialization transaction ownership
+
+All SQLite sandbox provider constructors must reject initialization while their supplied connection is already inside a caller-owned transaction. Schema creation uses DDL followed by a commit, so constructor initialization must never adopt, commit, or roll back an outer transaction. The application-submission, communication, and calendar providers enforce this boundary before their first schema statement. File-backed regressions prove the caller transaction remains active, uncommitted caller data stays invisible to an independent connection, provider schema is not partially created, and the caller retains rollback ownership.
