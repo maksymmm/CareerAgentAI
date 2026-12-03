@@ -333,7 +333,7 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     release_job = workflow[workflow.index("release-evidence:") :]
     assert "python -m pytest" not in release_job
     test_job = workflow[: workflow.index("release-evidence:")]
-    assert "name: Check out exact PR head" in test_job
+    assert test_job.index("ref: ${{ github.event.pull_request.head.sha || github.sha }}") < test_job.index("Run test suite")
     assert "github.event.pull_request.head.sha || github.sha" in test_job
     assert "github.event.pull_request.head.sha || github.sha" in release_job
     assert "path: source" in release_job
