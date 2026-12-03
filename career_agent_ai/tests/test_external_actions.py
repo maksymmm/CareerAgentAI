@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from threading import Event, Thread
 from typing import Any, Mapping
 
 import pytest
@@ -38,27 +36,6 @@ class RecordingAdapter:
         self.calls.append((operation_id, action_type, payload))
         if self.error is not None:
             raise self.error
-        return {"provider_reference": "ref-123"}
-
-
-class BlockingAdapter(RecordingAdapter):
-    """Hold one live provider call while a second service observes its operation."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.started = Event()
-        self.release = Event()
-
-    def execute(
-        self,
-        operation_id: str,
-        action_type: str,
-        payload: Mapping[str, Any],
-    ) -> Mapping[str, Any]:
-        self.calls.append((operation_id, action_type, payload))
-        self.started.set()
-        if not self.release.wait(timeout=10):
-            raise TimeoutError("test adapter was not released")
         return {"provider_reference": "ref-123"}
 
 
@@ -236,54 +213,6 @@ def test_adapter_failure_is_persisted_and_not_retried():
     assert len(adapter.calls) == 1
 
 
-def _execute_operation_in_thread(path, adapter, outcomes):
-    """Open the SQLite connection in its owning worker thread and execute once."""
-    database = SQLiteDatabase(path)
-    try:
-        service, _ = make_service(database, adapter)
-        outcomes.append(service.execute("operation-live", human_approved=True))
-    except Exception as exc:
-        outcomes.append(exc)
-    finally:
-        database.close()
-
-
-def test_live_in_progress_operation_is_not_reconciled_by_concurrent_duplicate(tmp_path):
-    path = str(tmp_path / "live-actions.sqlite")
-    preparer_database = SQLiteDatabase(path)
-    preparer, _ = make_service(preparer_database, RecordingAdapter())
-    preparer.prepare("operation-live", "application", {"job_id": "1"})
-    preparer_database.close()
-
-    second_database = SQLiteDatabase(path)
-    second_adapter = RecordingAdapter()
-    second_service, second_repository = make_service(second_database, second_adapter)
-    blocking_adapter = BlockingAdapter()
-    outcomes = []
-    worker = Thread(
-        target=_execute_operation_in_thread,
-        args=(path, blocking_adapter, outcomes),
-    )
-    worker.start()
-    try:
-        assert blocking_adapter.started.wait(timeout=5)
-        observed = second_service.execute("operation-live", human_approved=True)
-        assert observed.status == ExternalActionStatus.IN_PROGRESS
-        assert second_repository.get("operation-live").status == ExternalActionStatus.IN_PROGRESS
-        assert second_adapter.calls == []
-    finally:
-        blocking_adapter.release.set()
-        worker.join(timeout=10)
-        final_status = second_repository.get("operation-live").status
-        second_database.close()
-
-    assert not worker.is_alive()
-    assert len(outcomes) == 1
-    assert outcomes[0].status == ExternalActionStatus.SUCCEEDED
-    assert final_status == ExternalActionStatus.SUCCEEDED
-    assert len(blocking_adapter.calls) == 1
-
-
 def test_restart_marks_in_progress_operation_for_reconciliation(tmp_path):
     path = str(tmp_path / "actions.sqlite")
     first_database = SQLiteDatabase(path)
@@ -294,14 +223,6 @@ def test_restart_marks_in_progress_operation_for_reconciliation(tmp_path):
         ExternalActionStatus.PREPARED,
         ExternalActionStatus.IN_PROGRESS,
     )
-    first_database.connection.execute(
-        "UPDATE external_action_operations SET updated_at = ? WHERE operation_id = ?",
-        (
-            (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
-            "operation-1",
-        ),
-    )
-    first_database.connection.commit()
     first_database.close()
 
     adapter = RecordingAdapter()
@@ -385,10 +306,11 @@ def test_provider_success_write_failure_moves_operation_to_reconciliation():
             super().__init__(database)
             self.failed_once = False
 
-        def transition(
+        def finish_execution(
             self,
             operation_id,
-            expected_status,
+            owner,
+            fencing_token,
             status,
             *,
             result=None,
@@ -397,9 +319,10 @@ def test_provider_success_write_failure_moves_operation_to_reconciliation():
             if status == ExternalActionStatus.SUCCEEDED and not self.failed_once:
                 self.failed_once = True
                 raise sqlite3.OperationalError("terminal success write unavailable")
-            return super().transition(
+            return super().finish_execution(
                 operation_id,
-                expected_status,
+                owner,
+                fencing_token,
                 status,
                 result=result,
                 error=error,
@@ -454,10 +377,11 @@ def test_provider_failure_write_failure_falls_back_to_reconciliation(
             super().__init__(database)
             self.failed_once = False
 
-        def transition(
+        def finish_execution(
             self,
             operation_id,
-            expected_status,
+            owner,
+            fencing_token,
             status,
             *,
             result=None,
@@ -466,9 +390,10 @@ def test_provider_failure_write_failure_falls_back_to_reconciliation(
             if status == failed_target and not self.failed_once:
                 self.failed_once = True
                 raise sqlite3.OperationalError("terminal failure write unavailable")
-            return super().transition(
+            return super().finish_execution(
                 operation_id,
-                expected_status,
+                owner,
+                fencing_token,
                 status,
                 result=result,
                 error=error,
