@@ -3030,7 +3030,7 @@ def test_status_storage_failure_is_sanitized():
 
 
 
-def request_raw(app, *, path, raw_json, method="POST", token="valid"):
+def request_raw(app, *, path, raw_json, method="POST", token="valid", content_length=None):
     """Send exact JSON bytes through the WSGI boundary without client re-encoding."""
     statuses = []
     environ = {
@@ -3038,7 +3038,7 @@ def request_raw(app, *, path, raw_json, method="POST", token="valid"):
         "PATH_INFO": path,
         "QUERY_STRING": "",
         "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
-        "CONTENT_LENGTH": str(len(raw_json)),
+        "CONTENT_LENGTH": str(len(raw_json)) if content_length is None else content_length,
         "CONTENT_TYPE": "application/json",
         "wsgi.input": BytesIO(raw_json),
     }
@@ -3174,4 +3174,20 @@ def test_candidate_start_rejects_nonstandard_json_constants_before_loop(constant
     assert payload["message"] == (
         "approval body contains non-standard JSON constant: " + constant + "."
     )
+    assert loop.started is None
+
+
+@pytest.mark.parametrize("content_length", ["+3", " 3", "3 ", "٣", "3.0", "3e0", "-3"])
+def test_candidate_start_rejects_non_ascii_or_non_decimal_content_length(content_length):
+    loop = Loop()
+    (status, _), response = request_raw(
+        app(loop), path="/v1/candidate/runs",
+        raw_json=b'{"schema_version":1}', content_length=content_length,
+    )
+
+    assert status == "400 Bad Request"
+    assert response == {
+        "error": "invalid_request",
+        "message": "Content-Length must be an integer.",
+    }
     assert loop.started is None
