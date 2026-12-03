@@ -967,6 +967,10 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
             else ExternalActionStatus.RECONCILIATION_REQUIRED.value
         )
         if leave_in_progress:
+            # A still-live owner is not stolen by the pending endpoint.
+            live_status, _live_result = Candidate(path).pending()
+            assert live_status == "409 Conflict"
+            assert _effect_count(path) == 1
             # Simulate the crashed worker's lease expiring; never steal a live lease.
             connection.execute(
                 "UPDATE external_action_operations "
@@ -987,7 +991,9 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
     assert page["items"][0]["event"]["event_id"] == EVENT_ID
     assert page["items"][0]["state_version"] == 1
     assert page["items"][0]["operation_status"] == (
-        ExternalActionStatus.RECONCILIATION_REQUIRED.value
+        ExternalActionStatus.IN_PROGRESS.value
+        if leave_in_progress
+        else ExternalActionStatus.RECONCILIATION_REQUIRED.value
     )
     pending_status, pending = restarted.pending()
     assert pending_status == "200 OK"
