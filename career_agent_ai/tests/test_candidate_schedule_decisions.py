@@ -916,30 +916,26 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
 ):
     path = tmp_path / "decline-event-committed-operation-pending.sqlite"
     _seed(path, _event())
-    original_transition = SQLiteExternalActionOperationRepository.transition
+    original_finish = SQLiteExternalActionOperationRepository.finish_execution
 
     def interrupt_operation_completion(
-        repository, operation_id, expected_status, status, **kwargs
+        repository, operation_id, owner, fencing_token, status, **kwargs
     ):
-        if (
-            expected_status == ExternalActionStatus.IN_PROGRESS
-            and status == ExternalActionStatus.SUCCEEDED
-        ):
+        if status == ExternalActionStatus.SUCCEEDED:
             raise sqlite3.OperationalError("simulated terminal status write failure")
         if (
             leave_in_progress
-            and expected_status == ExternalActionStatus.IN_PROGRESS
             and status == ExternalActionStatus.RECONCILIATION_REQUIRED
         ):
             raise sqlite3.OperationalError("simulated process loss before classification")
-        return original_transition(
-            repository, operation_id, expected_status, status, **kwargs
+        return original_finish(
+            repository, operation_id, owner, fencing_token, status, **kwargs
         )
 
     with monkeypatch.context() as patch:
         patch.setattr(
             SQLiteExternalActionOperationRepository,
-            "transition",
+            "finish_execution",
             interrupt_operation_completion,
         )
         first_status, first_result = Candidate(path).decline()
@@ -971,6 +967,14 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
             if leave_in_progress
             else ExternalActionStatus.RECONCILIATION_REQUIRED.value
         )
+        if leave_in_progress:
+            # Simulate the crashed worker's lease expiring; never steal a live lease.
+            connection.execute(
+                "UPDATE external_action_operations "
+                "SET execution_lease_expires_at = ? WHERE operation_id = ?",
+                ("1970-01-01T00:00:00+00:00", operation_id),
+            )
+            connection.commit()
     finally:
         connection.close()
     assert _effect_count(path) == 1
@@ -983,7 +987,9 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
     assert len(page["items"]) == 1
     assert page["items"][0]["event"]["event_id"] == EVENT_ID
     assert page["items"][0]["state_version"] == 1
-    assert page["items"][0]["operation_status"] == operation_status
+    assert page["items"][0]["operation_status"] == (
+        ExternalActionStatus.RECONCILIATION_REQUIRED.value
+    )
     pending_status, pending = restarted.pending()
     assert pending_status == "200 OK"
     assert pending == {
@@ -1009,7 +1015,6 @@ def test_pending_recovers_decline_after_event_commit_before_operation_completion
     assert reconciled["event"]["status"] == "declined"
     assert reconciled["event"]["state_version"] == 2
     assert _effect_count(path) == 1
-
 
 def test_pending_rejects_detached_ambiguous_decline_before_event_transition(tmp_path):
     path = tmp_path / "decline-detached-before-event-commit.sqlite"
@@ -1236,22 +1241,21 @@ def test_pending_decline_collection_rejects_detached_operation_rewritten_for_for
 ):
     path = tmp_path / "decline-intent-detached-owner-tamper.sqlite"
     _seed(path, _event())
-    original_transition = SQLiteExternalActionOperationRepository.transition
+    original_finish = SQLiteExternalActionOperationRepository.finish_execution
 
     def interrupt_operation_completion(
-        repository, operation_id, expected_status, status, **kwargs
+        repository, operation_id, owner, fencing_token, status, **kwargs
     ):
-        if (
-            expected_status == ExternalActionStatus.IN_PROGRESS
-            and status == ExternalActionStatus.SUCCEEDED
-        ):
+        if status == ExternalActionStatus.SUCCEEDED:
             raise sqlite3.OperationalError("simulated terminal status write failure")
-        return original_transition(repository, operation_id, expected_status, status, **kwargs)
+        return original_finish(
+            repository, operation_id, owner, fencing_token, status, **kwargs
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(
             SQLiteExternalActionOperationRepository,
-            "transition",
+            "finish_execution",
             interrupt_operation_completion,
         )
         first_status, first_result = Candidate(path).decline()
