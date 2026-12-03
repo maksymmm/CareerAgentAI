@@ -580,3 +580,29 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
     assert methods == {"post"}
     assert "409" in paths[route]["post"]["responses"]
     assert not [p for p in paths if "ledger" in p or "provider" in p or "sandbox-" in p]
+
+def test_submit_rejects_caller_owned_transaction_without_committing_or_rolling_it_back(path):
+    stack = Stack(path)
+    connection = stack.database.connection
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute(
+        "INSERT INTO sandbox_submission_intents(idempotency_key, fingerprint) VALUES (?, ?)",
+        ("caller-owned", "sentinel"),
+    )
+
+    with pytest.raises(
+        PreSubmissionError, match="inside an existing transaction"
+    ):
+        stack.provider.submit(
+            OP, "job-1", "application-1", CONTENT, DIGEST, SNAPSHOT
+        )
+
+    assert connection.in_transaction
+    assert connection.execute(
+        "SELECT fingerprint FROM sandbox_submission_intents WHERE idempotency_key = ?",
+        ("caller-owned",),
+    ).fetchone() == ("sentinel",)
+    assert stack.provider.observe(OP) is None
+    connection.rollback()
+    assert not connection.in_transaction
+    stack.close()
