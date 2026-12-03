@@ -41,7 +41,6 @@ jobs:
           done
 
       - name: Run test suite
-        id: pytest
         run: |
           python -m pytest \
             --cov=career_agent_ai \
@@ -49,7 +48,7 @@ jobs:
             --cov-fail-under=90
 
       - name: Run independent coverage threshold
-        if: always() && !cancelled() && steps.pytest.outcome != 'skipped'
+        if: always() && !cancelled()
         run: |
           python -m coverage report --precision=2 --fail-under=90
 
