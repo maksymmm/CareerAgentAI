@@ -199,3 +199,29 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
     with pytest.raises(CalendarReconciliationEvidenceError, match="existing provider"):
         service.resolve_reconciliation("accept:evidence", completed=True)
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+
+def test_calendar_action_rejects_caller_owned_transaction_without_committing_or_rolling_it_back(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "calendar.db"))
+    provider = SQLiteSandboxCalendarProvider(database)
+    connection = database.connection
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute(
+        "INSERT INTO sandbox_calendar_intents(operation_id, fingerprint) VALUES (?, ?)",
+        ("caller-owned", "sentinel"),
+    )
+
+    with pytest.raises(
+        PreCalendarActionError, match="inside an existing transaction"
+    ):
+        provider.accept("accept:evidence", _event())
+
+    assert connection.in_transaction
+    assert connection.execute(
+        "SELECT fingerprint FROM sandbox_calendar_intents WHERE operation_id = ?",
+        ("caller-owned",),
+    ).fetchone() == ("sentinel",)
+    assert provider.effect_count("accept:evidence") == 0
+    connection.rollback()
+    assert not connection.in_transaction
+    database.close()

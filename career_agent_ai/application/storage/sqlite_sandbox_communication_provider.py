@@ -201,8 +201,13 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         )
 
     def _begin(self) -> None:
+        connection = self._database.connection
+        if connection.in_transaction:
+            raise PreDeliveryCommunicationError(
+                "Sandbox delivery cannot run inside an existing transaction."
+            )
         try:
-            self._database.connection.execute("BEGIN IMMEDIATE")
+            connection.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as exc:
             raise PreDeliveryCommunicationError(
                 "Sandbox communication provider is busy; nothing was attempted."

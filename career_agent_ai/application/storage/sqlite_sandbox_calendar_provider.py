@@ -188,8 +188,13 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         )
 
     def _begin(self) -> None:
+        connection = self._database.connection
+        if connection.in_transaction:
+            raise PreCalendarActionError(
+                "Sandbox calendar action cannot run inside an existing transaction."
+            )
         try:
-            self._database.connection.execute("BEGIN IMMEDIATE")
+            connection.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as exc:
             raise PreCalendarActionError(
                 "Sandbox calendar provider is busy; nothing was attempted."
