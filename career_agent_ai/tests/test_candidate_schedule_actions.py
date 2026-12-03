@@ -1779,7 +1779,7 @@ def test_candidate_sandbox_invalidates_pending_page_response_when_reschedule_is_
                     held_routes[0].continue_()
                 response = response_info.value
                 released = True
-                assert response.status == 200
+                assert response.status == 409
                 page.wait_for_timeout(50)
                 assert items.count() == 0
                 assert next_page.is_disabled()
