@@ -609,6 +609,10 @@ _HTML = r"""<!doctype html>
             'Review pending reschedule for event ' + event.event_id);
           button.addEventListener('click', () => {
             if (generation === pendingRescheduleCollectionGeneration) {
+              // Collection rows are discovery hints, not durable selections. Clear every
+              // page before authoritative event and per-event reads; late page responses
+              // from this generation must not repopulate the stale collection.
+              clearPendingRescheduleCollection();
               guarded(() => loadEventDetail(event.event_id, event.state_version, button), true);
             }
           });
