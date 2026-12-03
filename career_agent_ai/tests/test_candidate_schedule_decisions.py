@@ -1227,7 +1227,7 @@ def test_candidate_browser_discovers_and_reconciles_pending_decline_after_restar
 def test_ci_enforces_independent_coverage_gate_after_pytest():
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     pytest_step = workflow.index("python -m pytest")
-    coverage_gate = workflow.index("python -m coverage report --fail-under=90")
+    coverage_gate = workflow.index("python -m coverage report --precision=2 --fail-under=90")
     assert coverage_gate > pytest_step
 
 
