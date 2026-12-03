@@ -373,6 +373,7 @@ def test_pr_ci_runs_two_decimal_coverage_and_candidate_docker_build():
     )[0]
     assert "python -m coverage report --precision=2 --fail-under=90" in test_job
     assert "docker build --tag careeragentai:candidate ." in test_job
+    assert "if: github.event_name == 'pull_request'" in test_job
     assert test_job.index("Run test suite") < test_job.index(
-        "Enforce independent coverage threshold"
+        "Run independent coverage threshold"
     ) < test_job.index("Build candidate service container")
