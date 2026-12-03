@@ -170,3 +170,29 @@ def test_service_requires_a_verifiable_provider():
         CommunicationService(
             messages, provider, external, require_provider_evidence=True
         )
+
+
+def test_delivery_rejects_caller_owned_transaction_without_committing_or_rolling_it_back(tmp_path):
+    database = SQLiteDatabase(str(tmp_path / "messages.db"))
+    provider = SQLiteSandboxCommunicationProvider(database)
+    connection = database.connection
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute(
+        "INSERT INTO sandbox_communication_intents(operation_id, fingerprint) VALUES (?, ?)",
+        ("caller-owned", "sentinel"),
+    )
+
+    with pytest.raises(
+        PreDeliveryCommunicationError, match="inside an existing transaction"
+    ):
+        provider.send("send:evidence", _message())
+
+    assert connection.in_transaction
+    assert connection.execute(
+        "SELECT fingerprint FROM sandbox_communication_intents WHERE operation_id = ?",
+        ("caller-owned",),
+    ).fetchone() == ("sentinel",)
+    assert provider.delivery_count("send:evidence") == 0
+    connection.rollback()
+    assert not connection.in_transaction
+    database.close()
