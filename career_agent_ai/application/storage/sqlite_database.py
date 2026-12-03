@@ -10,17 +10,21 @@ from career_agent_ai.application.storage.database import Database
 
 class SQLiteDatabase(Database):
     DEFAULT_BUSY_TIMEOUT_SECONDS = 30.0
+    MAX_BUSY_TIMEOUT_SECONDS = 300.0
 
     @staticmethod
     def _validate_timeout(timeout: float) -> float:
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout < 0
-        ):
-            raise ValueError("SQLite busy timeout must be a finite non-negative number.")
-        return float(timeout)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise ValueError("SQLite busy timeout must be a finite number between 0 and 300 seconds.")
+        try:
+            normalized = float(timeout)
+        except (OverflowError, ValueError):
+            raise ValueError(
+                "SQLite busy timeout must be a finite number between 0 and 300 seconds."
+            ) from None
+        if not math.isfinite(normalized) or not 0 <= normalized <= SQLiteDatabase.MAX_BUSY_TIMEOUT_SECONDS:
+            raise ValueError("SQLite busy timeout must be a finite number between 0 and 300 seconds.")
+        return normalized
 
     def __init__(
         self,
