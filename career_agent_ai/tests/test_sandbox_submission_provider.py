@@ -580,3 +580,32 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
     assert methods == {"post"}
     assert "409" in paths[route]["post"]["responses"]
     assert not [p for p in paths if "ledger" in p or "provider" in p or "sandbox-" in p]
+
+def test_provider_initialization_rejects_caller_owned_transaction_without_committing_or_rolling_it_back(tmp_path):
+    path = str(tmp_path / "submission-init.db")
+    database = SQLiteDatabase(path)
+    connection = database.connection
+    connection.execute("CREATE TABLE caller_sentinel (value TEXT NOT NULL)")
+    connection.commit()
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute("INSERT INTO caller_sentinel VALUES (?)", ("pending",))
+
+    with pytest.raises(
+        PreSubmissionError, match="cannot initialize inside an existing transaction"
+    ):
+        SQLiteSandboxSubmissionProvider(database)
+
+    assert connection.in_transaction
+    assert connection.execute("SELECT value FROM caller_sentinel").fetchone() == ("pending",)
+    assert connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'sandbox_submission_intents'"
+    ).fetchone() is None
+
+    observer = SQLiteDatabase(path)
+    assert observer.connection.execute("SELECT value FROM caller_sentinel").fetchone() is None
+    observer.close()
+    connection.rollback()
+    assert not connection.in_transaction
+    database.close()
+
