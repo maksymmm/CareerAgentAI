@@ -691,12 +691,18 @@ class CandidateApprovalWSGIApp:
                 body.decode("utf-8"),
                 object_pairs_hook=self._unique_json_object,
                 parse_float=Decimal,
+                parse_constant=self._reject_nonstandard_json_constant,
             )
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError("approval body must be valid UTF-8 JSON.") from exc
         if not isinstance(payload, Mapping):
             raise ValueError("approval body must be a JSON object.")
         return payload
+
+    @staticmethod
+    def _reject_nonstandard_json_constant(value: str) -> Any:
+        """Reject NaN/Infinity tokens, which are not valid RFC 8259 JSON."""
+        raise ValueError(f"approval body contains non-standard JSON constant: {value}.")
 
     @staticmethod
     def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
