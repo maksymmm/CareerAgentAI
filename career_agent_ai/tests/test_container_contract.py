@@ -333,7 +333,14 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     release_job = workflow[workflow.index("release-evidence:") :]
     assert "python -m pytest" not in release_job
     test_job = workflow[: workflow.index("release-evidence:")]
-    assert "github.event.pull_request.head.sha || github.sha" not in test_job
+    checkout = test_job.split("- name: Check out repository", 1)[1].split(
+        "- name: Set up Python", 1
+    )[0]
+    assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in checkout
+    assert "python -m coverage report --precision=2 --fail-under=90" in test_job
+    coverage_gate = test_job.split("- name: Run independent coverage gate", 1)[1]
+    assert "if: always()" in coverage_gate
+    assert "docker build --tag careeragentai:candidate ." in test_job
     assert "github.event.pull_request.head.sha || github.sha" in release_job
     assert "path: source" in release_job
     assert "working-directory: ${{ runner.temp }}" in release_job
