@@ -554,3 +554,36 @@ def test_repository_initialization_rejects_caller_transaction_before_schema_comm
     finally:
         observer.close()
         database.close()
+
+
+
+def test_repository_read_failure_does_not_rollback_caller_transaction(tmp_path):
+    path = str(tmp_path / "caller-read-failure.sqlite")
+    database = SQLiteDatabase(path)
+    _, repository = make_service(database, RecordingAdapter())
+    repository.create(ExternalActionOperation("read-failure", "application", {"job": "42"}))
+    observer = sqlite3.connect(path)
+    try:
+        database.connection.execute("BEGIN")
+        database.connection.execute(
+            "UPDATE external_action_operations SET payload_json = ? WHERE operation_id = ?",
+            ("not-json", "read-failure"),
+        )
+
+        with pytest.raises(ValueError, match="Persisted external-action operation is malformed"):
+            repository.get("read-failure")
+
+        assert database.connection.in_transaction
+        assert observer.execute(
+            "SELECT payload_json FROM external_action_operations WHERE operation_id = ?",
+            ("read-failure",),
+        ).fetchone()[0] == '{"job":"42"}'
+
+        database.connection.rollback()
+        assert observer.execute(
+            "SELECT payload_json FROM external_action_operations WHERE operation_id = ?",
+            ("read-failure",),
+        ).fetchone()[0] == '{"job":"42"}'
+    finally:
+        observer.close()
+        database.close()
