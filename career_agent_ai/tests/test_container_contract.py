@@ -333,7 +333,7 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     release_job = workflow[workflow.index("release-evidence:") :]
     assert "python -m pytest" not in release_job
     test_job = workflow[: workflow.index("release-evidence:")]
-    assert "github.event.pull_request.head.sha || github.sha" not in test_job
+    assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in test_job
     assert "github.event.pull_request.head.sha || github.sha" in release_job
     assert "path: source" in release_job
     assert "working-directory: ${{ runner.temp }}" in release_job
@@ -364,3 +364,15 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     assert workflow.index("Smoke candidate service container") < workflow.index(
         "Upload immutable release evidence"
     )
+
+
+def test_pr_ci_runs_independent_two_decimal_coverage_and_builds_candidate_image():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    test_job = workflow.split("jobs:\\n  test:\\n", 1)[1].split(
+        "\\n  release-evidence:", 1
+    )[0]
+    assert "python -m coverage report --precision=2 --fail-under=90" in test_job
+    assert "docker build --tag careeragentai:candidate ." in test_job
+    assert test_job.index("Run test suite") < test_job.index(
+        "Enforce independent coverage threshold"
+    ) < test_job.index("Build candidate service container")
