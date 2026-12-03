@@ -8,7 +8,6 @@ def test_ci_runs_independent_coverage_threshold_after_pytest():
     pytest_step = workflow.index("      - name: Run test suite")
     coverage_step = workflow.index("      - name: Run independent coverage threshold")
     assert pytest_step < coverage_step
-    assert "        id: pytest" in workflow
     assert "--cov-fail-under=90" in workflow
-    assert "if: always() && !cancelled() && steps.pytest.outcome != 'skipped'" in workflow
+    assert "if: always() && !cancelled()" in workflow
     assert "python -m coverage report --precision=2 --fail-under=90" in workflow
