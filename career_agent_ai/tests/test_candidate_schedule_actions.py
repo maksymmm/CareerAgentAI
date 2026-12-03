@@ -1658,7 +1658,7 @@ def test_candidate_sandbox_rejects_stale_reschedule_discovery_after_event_advanc
                 connection.commit()
             review.click()
             page.get_by_text("Select the event again to retry.", exact=True).wait_for()
-            assert page.locator("#reschedule-reconciliation-panel").is_disabled()
+            assert page.locator("#request-reschedule").is_disabled()
             assert page.locator("#reschedule-reconciliation-verified").is_disabled()
             assert not page.locator("#reschedule-reconciliation-verified").is_checked()
             assert page.locator("#confirm-reschedule-completed").is_disabled()
