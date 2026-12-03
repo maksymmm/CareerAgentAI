@@ -452,9 +452,30 @@ def test_failed_terminal_commit_rolls_back_before_reconciliation(tmp_path):
 
 
 
+def test_repository_read_is_allowed_inside_caller_transaction_without_committing(tmp_path):
+    path = str(tmp_path / "caller-read.sqlite")
+    database = SQLiteDatabase(path)
+    _, repository = make_service(database, RecordingAdapter())
+    expected = repository.create(ExternalActionOperation("readable", "application", {"job": "42"}))
+    database.connection.execute("CREATE TABLE caller_sentinel (value TEXT)")
+    database.connection.commit()
+    database.connection.execute("BEGIN")
+    database.connection.execute("INSERT INTO caller_sentinel VALUES ('uncommitted')")
+    observer = sqlite3.connect(path)
+    try:
+        assert repository.get("readable") == expected
+        assert database.connection.in_transaction
+        assert observer.execute("SELECT COUNT(*) FROM caller_sentinel").fetchone()[0] == 0
+        database.connection.rollback()
+        assert observer.execute("SELECT COUNT(*) FROM caller_sentinel").fetchone()[0] == 0
+    finally:
+        observer.close()
+        database.close()
+
+
 @pytest.mark.parametrize(
     "repository_method",
-    ["create", "get", "transition", "replace_prepared_payload", "replace_succeeded_result"],
+    ["create", "transition", "replace_prepared_payload", "replace_succeeded_result"],
 )
 def test_repository_rejects_caller_owned_transaction_without_committing(
     tmp_path, repository_method
@@ -530,6 +551,39 @@ def test_repository_initialization_rejects_caller_transaction_before_schema_comm
             "AND name='external_action_operations'"
         ).fetchone()[0] == 0
         database.connection.rollback()
+    finally:
+        observer.close()
+        database.close()
+
+
+
+def test_repository_read_failure_does_not_rollback_caller_transaction(tmp_path):
+    path = str(tmp_path / "caller-read-failure.sqlite")
+    database = SQLiteDatabase(path)
+    _, repository = make_service(database, RecordingAdapter())
+    repository.create(ExternalActionOperation("read-failure", "application", {"job": "42"}))
+    observer = sqlite3.connect(path)
+    try:
+        database.connection.execute("BEGIN")
+        database.connection.execute(
+            "UPDATE external_action_operations SET payload_json = ? WHERE operation_id = ?",
+            ("not-json", "read-failure"),
+        )
+
+        with pytest.raises(ValueError, match="Persisted external-action operation is malformed"):
+            repository.get("read-failure")
+
+        assert database.connection.in_transaction
+        assert observer.execute(
+            "SELECT payload_json FROM external_action_operations WHERE operation_id = ?",
+            ("read-failure",),
+        ).fetchone()[0] == '{"job":"42"}'
+
+        database.connection.rollback()
+        assert observer.execute(
+            "SELECT payload_json FROM external_action_operations WHERE operation_id = ?",
+            ("read-failure",),
+        ).fetchone()[0] == '{"job":"42"}'
     finally:
         observer.close()
         database.close()
