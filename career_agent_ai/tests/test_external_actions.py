@@ -449,3 +449,87 @@ def test_failed_terminal_commit_rolls_back_before_reconciliation(tmp_path):
     assert durable is not None
     assert durable.status == ExternalActionStatus.RECONCILIATION_REQUIRED
     restarted.close()
+
+
+
+@pytest.mark.parametrize(
+    "repository_method",
+    ["create", "get", "transition", "replace_prepared_payload", "replace_succeeded_result"],
+)
+def test_repository_rejects_caller_owned_transaction_without_committing(
+    tmp_path, repository_method
+):
+    path = str(tmp_path / f"caller-owned-{repository_method}.sqlite")
+    database = SQLiteDatabase(path)
+    adapter = RecordingAdapter()
+    service, repository = make_service(database, adapter)
+    repository.create(ExternalActionOperation("owned", "application", {"job": "1"}))
+    if repository_method == "replace_succeeded_result":
+        repository.transition(
+            "owned",
+            ExternalActionStatus.PREPARED,
+            ExternalActionStatus.IN_PROGRESS,
+        )
+        repository.transition(
+            "owned",
+            ExternalActionStatus.IN_PROGRESS,
+            ExternalActionStatus.SUCCEEDED,
+            result={"provider_reference": "ref-123"},
+        )
+
+    database.connection.execute("CREATE TABLE caller_sentinel (value TEXT)")
+    database.connection.commit()
+    database.connection.execute("BEGIN")
+    database.connection.execute("INSERT INTO caller_sentinel VALUES ('uncommitted')")
+
+    observer = sqlite3.connect(path)
+    try:
+        assert observer.execute("SELECT COUNT(*) FROM caller_sentinel").fetchone()[0] == 0
+        with pytest.raises(RuntimeError, match="caller-owned transaction"):
+            if repository_method == "create":
+                repository.create(ExternalActionOperation("new", "application", {}))
+            elif repository_method == "get":
+                repository.get("owned")
+            elif repository_method == "transition":
+                repository.transition(
+                    "owned",
+                    ExternalActionStatus.PREPARED,
+                    ExternalActionStatus.IN_PROGRESS,
+                )
+            elif repository_method == "replace_prepared_payload":
+                repository.replace_prepared_payload("owned", {"job": "1"}, {"job": "2"})
+            else:
+                repository.replace_succeeded_result("owned", {"provider_reference": "changed"})
+
+        assert database.connection.in_transaction
+        assert observer.execute("SELECT COUNT(*) FROM caller_sentinel").fetchone()[0] == 0
+        database.connection.rollback()
+        assert observer.execute("SELECT COUNT(*) FROM caller_sentinel").fetchone()[0] == 0
+    finally:
+        observer.close()
+        database.close()
+
+
+def test_repository_initialization_rejects_caller_transaction_before_schema_commit(tmp_path):
+    path = str(tmp_path / "schema-caller-owned.sqlite")
+    database = SQLiteDatabase(path)
+    database.connection.execute("CREATE TABLE caller_sentinel (value TEXT)")
+    database.connection.commit()
+    database.connection.execute("BEGIN")
+    database.connection.execute("INSERT INTO caller_sentinel VALUES ('uncommitted')")
+    observer = sqlite3.connect(path)
+
+    try:
+        with pytest.raises(RuntimeError, match="caller-owned transaction"):
+            SQLiteExternalActionOperationRepository(database)
+
+        assert database.connection.in_transaction
+        assert observer.execute("SELECT COUNT(*) FROM caller_sentinel").fetchone()[0] == 0
+        assert observer.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+            "AND name='external_action_operations'"
+        ).fetchone()[0] == 0
+        database.connection.rollback()
+    finally:
+        observer.close()
+        database.close()
