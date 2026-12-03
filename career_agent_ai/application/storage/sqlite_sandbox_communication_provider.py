@@ -44,9 +44,13 @@ class SQLiteSandboxCommunicationProvider(FakeCommunicationAdapter):
         plan: SandboxCommunicationOutcomePlan | None = None,
     ) -> None:
         super().__init__()
+        connection = database.connection
+        if connection.in_transaction:
+            raise PreDeliveryCommunicationError(
+                "Sandbox communication provider cannot initialize inside an existing transaction."
+            )
         self._database = database
         self._plan = plan or (lambda _key, _attempt: SandboxCommunicationOutcome.SUCCESS)
-        connection = database.connection
         connection.execute(
             """CREATE TABLE IF NOT EXISTS sandbox_communication_messages (
                 message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL,
