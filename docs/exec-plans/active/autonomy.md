@@ -1600,3 +1600,7 @@ Execution lease bound: heartbeat renewal is capped by a configured maximum provi
 
 
 Lease-aware operator recovery: approval receipt validation now creates a temporary intent-only view without copying live execution ownership, so an idempotent receipt read cannot fail merely because the operation is currently executing. Recovery checks the durable lease through the repository's atomic expiry predicate; a live lease remains IN_PROGRESS and returns a conflict, while an expired or legacy unleased execution moves to reconciliation without provider replay. Generic lifecycle transitions cannot clear persisted lease metadata or bypass the fenced finish path. Spawned-process crash regressions cover live-lease refusal, expiry recovery, single-use approval preservation, and recovery after a durable success write.
+
+
+Fenced retry identity regression: after an ambiguous calendar action is independently reconciled as confirmed no-effect, the deliberately approved retry reuses the same durable operation ID as the provider idempotency key while advancing the local fencing token from 1 to 2. The regression proves both adapter calls retain the exact operation/action identity and the final durable result matches the repository snapshot; a fence is never substituted for the provider idempotency key.
+Next: extend the same cross-boundary contract assertions to each concrete application, communication, promotion, and calendar adapter composition before integration.

@@ -453,3 +453,35 @@ def test_failed_terminal_commit_rolls_back_before_reconciliation(tmp_path):
     assert durable is not None
     assert durable.status == ExternalActionStatus.RECONCILIATION_REQUIRED
     restarted.close()
+
+
+
+def test_confirmed_no_effect_retry_preserves_idempotency_key_and_advances_fence():
+    database = SQLiteDatabase()
+    adapter = RecordingAdapter(AmbiguousExternalActionError("provider timed out"))
+    service, repository = make_service(database, adapter)
+    operation_id = "calendar:stable-idempotency:1"
+    prepared = service.prepare(operation_id, "calendar_accept", {"event_id": "synthetic-1"})
+
+    ambiguous = service.execute(operation_id, human_approved=True)
+    assert ambiguous.status == ExternalActionStatus.RECONCILIATION_REQUIRED
+    assert ambiguous.execution_fence == 1
+    assert [call[0] for call in adapter.calls] == [operation_id]
+
+    explicitly_reopened = service.resolve_reconciliation(
+        operation_id,
+        confirmed_succeeded=False,
+    )
+    assert explicitly_reopened.status == ExternalActionStatus.PREPARED
+    assert explicitly_reopened.execution_fence == 1
+
+    adapter.error = None
+    succeeded = service.execute(operation_id, human_approved=True)
+    assert succeeded.status == ExternalActionStatus.SUCCEEDED
+    assert succeeded.execution_fence == 2
+    assert [call[0] for call in adapter.calls] == [operation_id, operation_id]
+    assert [call[1] for call in adapter.calls] == ["calendar_accept", "calendar_accept"]
+    assert succeeded.result == {"provider_reference": "ref-123"}
+    assert repository.get(operation_id) == succeeded
+    assert prepared.operation_id == operation_id
+    database.close()
