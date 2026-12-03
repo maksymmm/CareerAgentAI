@@ -44,10 +44,12 @@ jobs:
         run: |
           python -m pytest             --cov=career_agent_ai             --cov-report=term-missing             --cov-fail-under=90
 
-      - name: Enforce independent coverage threshold
+      - name: Run independent coverage threshold
+        if: always() && !cancelled()
         run: python -m coverage report --precision=2 --fail-under=90
 
       - name: Build candidate service container
+        if: github.event_name == 'pull_request'
         run: docker build --tag careeragentai:candidate .
 
   release-evidence:
