@@ -199,3 +199,33 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
     with pytest.raises(CalendarReconciliationEvidenceError, match="existing provider"):
         service.resolve_reconciliation("accept:evidence", completed=True)
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+def test_provider_initialization_rejects_caller_owned_transaction_without_committing_or_rolling_it_back(tmp_path):
+    path = str(tmp_path / "calendar-init.db")
+    database = SQLiteDatabase(path)
+    connection = database.connection
+    connection.execute("CREATE TABLE caller_sentinel (value TEXT NOT NULL)")
+    connection.commit()
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute("INSERT INTO caller_sentinel VALUES (?)", ("pending",))
+
+    with pytest.raises(
+        PreCalendarActionError,
+        match="cannot initialize inside an existing transaction",
+    ):
+        SQLiteSandboxCalendarProvider(database)
+
+    assert connection.in_transaction
+    assert connection.execute("SELECT value FROM caller_sentinel").fetchone() == ("pending",)
+    assert connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'sandbox_calendar_intents'"
+    ).fetchone() is None
+
+    observer = SQLiteDatabase(path)
+    assert observer.connection.execute("SELECT value FROM caller_sentinel").fetchone() is None
+    observer.close()
+    connection.rollback()
+    assert not connection.in_transaction
+    database.close()
+
