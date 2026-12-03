@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from career_agent_ai.application.external_actions import ExternalActionOperation, ExternalActionStatus
@@ -45,10 +47,17 @@ def test_abrupt_process_loss_preserves_single_use_approval(tmp_path, boundary):
                 if (boundary == "receipt_claim" and operation_id == receipt.operation_id
                         and status == ExternalActionStatus.IN_PROGRESS):
                     os._exit(73)
+                return result
+
+            def finish_execution(self, operation_id, owner, fencing_token, status,
+                                 *, result=None, error=None):
+                saved = super().finish_execution(
+                    operation_id, owner, fencing_token, status, result=result, error=error,
+                )
                 if (boundary == "outcome_saved" and operation_id == "promotion:one"
                         and status == ExternalActionStatus.SUCCEEDED):
                     os._exit(73)
-                return result
+                return saved
 
         class MarkedAdapter(DryRunPromotionAdapter):
             def promote(self, *args, **kwargs):
@@ -76,6 +85,32 @@ def test_abrupt_process_loss_preserves_single_use_approval(tmp_path, boundary):
         service = PromotionApprovalReceiptService(repository)
         with pytest.raises(OperationConflictError):
             service.consume("promotion:one", authenticated_operator_id="operator", granted_scopes=SCOPES)
+        if boundary == "adapter_entered":
+            stored_receipt = repository.get(service._receipt_id("promotion:one"))
+            assert stored_receipt is not None
+            submission = PromotionApprovalSubmission.from_mapping(stored_receipt.payload)
+            assert service.record(
+                submission,
+                authenticated_operator_id="operator",
+                granted_scopes=SCOPES,
+            ) == stored_receipt
+            with pytest.raises(OperationConflictError, match="lease is still active"):
+                service.recover_claim(
+                    "promotion:one",
+                    authenticated_operator_id="operator",
+                    granted_scopes=SCOPES,
+                )
+            assert repository.get("promotion:one").status == ExternalActionStatus.IN_PROGRESS
+            assert repository.get(stored_receipt.operation_id).status == ExternalActionStatus.IN_PROGRESS
+            database.connection.execute(
+                "UPDATE external_action_operations SET execution_lease_expires_at = ? "
+                "WHERE operation_id = ?",
+                (
+                    (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+                    "promotion:one",
+                ),
+            )
+            database.connection.commit()
         recovered = service.recover_claim("promotion:one", authenticated_operator_id="operator", granted_scopes=SCOPES)
         expected = (ExternalActionStatus.SUCCEEDED if boundary == "outcome_saved"
                     else ExternalActionStatus.RECONCILIATION_REQUIRED)
@@ -181,13 +216,24 @@ def test_mid_execution_restart_is_reconciled_without_adapter_retry(tmp_path):
     with pytest.raises(SystemExit):
         service.consume("promotion:one", authenticated_operator_id="operator", granted_scopes=SCOPES)
     database.close()
-    repository = SQLiteExternalActionOperationRepository(SQLiteDatabase(path))
+    database = SQLiteDatabase(path)
+    repository = SQLiteExternalActionOperationRepository(database)
     restarted = PromotionApprovalReceiptService(repository)
     for operator, scopes in (("foreign", SCOPES), ("operator", ())):
         with pytest.raises(PermissionError):
             restarted.recover_claim("promotion:one", authenticated_operator_id=operator, granted_scopes=scopes)
         assert repository.get("promotion:one").status == ExternalActionStatus.IN_PROGRESS
         assert repository.get(receipt.operation_id).status == ExternalActionStatus.IN_PROGRESS
+    from career_agent_ai.application.external_actions.external_action_repository import OperationConflictError
+    with pytest.raises(OperationConflictError, match="lease is still active"):
+        restarted.recover_claim("promotion:one", authenticated_operator_id="operator", granted_scopes=SCOPES)
+    assert repository.get("promotion:one").status == ExternalActionStatus.IN_PROGRESS
+    database.connection.execute(
+        "UPDATE external_action_operations SET execution_lease_expires_at = ? "
+        "WHERE operation_id = ?",
+        ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(), "promotion:one"),
+    )
+    database.connection.commit()
     recovered = restarted.recover_claim("promotion:one", authenticated_operator_id="operator", granted_scopes=SCOPES)
     assert recovered.status == ExternalActionStatus.RECONCILIATION_REQUIRED
     assert repository.get("promotion:one").status == ExternalActionStatus.RECONCILIATION_REQUIRED
@@ -196,6 +242,7 @@ def test_mid_execution_restart_is_reconciled_without_adapter_retry(tmp_path):
     with pytest.raises(OperationConflictError):
         restarted.consume("promotion:one", authenticated_operator_id="operator", granted_scopes=SCOPES)
     assert restarted._executor._external_actions._adapter._adapter._results == {}
+    database.close()
 
 
 def test_unclaimed_approval_cannot_be_recovered():

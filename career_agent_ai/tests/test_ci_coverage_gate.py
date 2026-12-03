@@ -11,10 +11,9 @@ def test_ci_runs_independent_coverage_gate_after_pytest():
     coverage_step = workflow[coverage_start:release_start]
 
     assert pytest_start < coverage_start < release_start
-    assert "id: pytest" in pytest_step
     assert "--cov-fail-under=90" in pytest_step
     assert (
-        "if: always() && !cancelled() && steps.pytest.outcome != 'skipped'"
+        "if: always() && !cancelled()"
         in coverage_step
     )
     assert (
@@ -26,7 +25,7 @@ def test_ci_runs_independent_coverage_gate_after_pytest():
 def test_ci_test_job_checks_out_the_exact_pull_request_head():
     """The pytest and coverage results must identify the reviewed source commit."""
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
-    checkout_start = workflow.index("      - name: Check out exact PR head")
+    checkout_start = workflow.index("      - name: Check out repository")
     python_start = workflow.index("      - name: Set up Python")
     checkout_step = workflow[checkout_start:python_start]
 

@@ -427,7 +427,7 @@ def test_candidate_decision_maps_durable_operation_cas_conflict_to_sanitized_409
         raise OperationConflictError("operation was concurrently claimed")
 
     monkeypatch.setattr(
-        SQLiteExternalActionOperationRepository, "transition", conflict
+        SQLiteExternalActionOperationRepository, "claim_execution", conflict
     )
     status, _, payload = _request(_app(path), body=_body())
     assert status == "409 Conflict"

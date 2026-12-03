@@ -136,19 +136,19 @@ def test_active_ambiguous_interview_action_is_discovered_after_restart(tmp_path)
 def test_pointerless_provider_applied_interview_action_is_discovered(tmp_path):
     path = tmp_path / "candidate.sqlite"
     database, events, operations, provider, service, event = _stack(path)
-    original_transition = operations.transition
+    original_finish = operations.finish_execution
     failed = False
 
-    def fail_terminal_success(operation_id, expected_status, status, **kwargs):
+    def fail_terminal_success(operation_id, owner, fencing_token, status, **kwargs):
         nonlocal failed
         if status == ExternalActionStatus.SUCCEEDED and not failed:
             failed = True
             raise sqlite3.OperationalError("synthetic terminal ledger write failure")
-        return original_transition(
-            operation_id, expected_status, status, **kwargs
+        return original_finish(
+            operation_id, owner, fencing_token, status, **kwargs
         )
 
-    operations.transition = fail_terminal_success
+    operations.finish_execution = fail_terminal_success
     assert service.accept("accept:interview-1", event.event_id, human_approved=True) is None
     operation = operations.get("accept:interview-1")
     assert operation is not None
@@ -175,17 +175,17 @@ def test_pointerless_provider_applied_interview_action_is_discovered(tmp_path):
 def test_pointerless_operation_id_rewrite_is_rejected_by_durable_fingerprint(tmp_path):
     path = tmp_path / "candidate.sqlite"
     database, events, operations, provider, service, event = _stack(path)
-    original_transition = operations.transition
+    original_finish = operations.finish_execution
     failed = False
 
-    def fail_terminal_success(operation_id, expected_status, status, **kwargs):
+    def fail_terminal_success(operation_id, owner, fencing_token, status, **kwargs):
         nonlocal failed
         if status == ExternalActionStatus.SUCCEEDED and not failed:
             failed = True
             raise sqlite3.OperationalError("synthetic terminal ledger write failure")
-        return original_transition(operation_id, expected_status, status, **kwargs)
+        return original_finish(operation_id, owner, fencing_token, status, **kwargs)
 
-    operations.transition = fail_terminal_success
+    operations.finish_execution = fail_terminal_success
     assert service.accept("accept:interview-1", event.event_id, human_approved=True) is None
     database.connection.execute(
         "UPDATE external_action_operations SET operation_id = ? WHERE operation_id = ?",
