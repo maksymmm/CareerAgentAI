@@ -677,10 +677,14 @@ class CandidateApprovalWSGIApp:
         return value
 
     def _read_json(self, environ: Mapping[str, Any]) -> Mapping[str, Any]:
-        try:
-            length = int(str(environ.get("CONTENT_LENGTH", "0")))
-        except ValueError as exc:
-            raise ValueError("Content-Length must be an integer.") from exc
+        raw_length = environ.get("CONTENT_LENGTH", "0")
+        if (
+            not isinstance(raw_length, str)
+            or not raw_length.isascii()
+            or not raw_length.isdecimal()
+        ):
+            raise ValueError("Content-Length must be an integer.")
+        length = int(raw_length)
         if length < 1 or length > self.MAX_BODY_BYTES:
             raise ValueError("approval body size is invalid.")
         body = environ["wsgi.input"].read(length)
