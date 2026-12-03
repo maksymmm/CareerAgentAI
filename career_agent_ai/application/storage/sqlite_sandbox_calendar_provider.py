@@ -43,9 +43,13 @@ class SQLiteSandboxCalendarProvider(FakeCalendarAdapter):
         plan: SandboxCalendarOutcomePlan | None = None,
     ) -> None:
         super().__init__()
+        connection = database.connection
+        if connection.in_transaction:
+            raise PreCalendarActionError(
+                "Sandbox calendar provider cannot initialize inside an existing transaction."
+            )
         self._database = database
         self._plan = plan or (lambda _key, _attempt: SandboxCalendarOutcome.SUCCESS)
-        connection = database.connection
         connection.execute(
             """CREATE TABLE IF NOT EXISTS sandbox_calendar_intents (
                 operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
