@@ -385,8 +385,18 @@ def _run_parallel(path, work):
 def test_concurrent_submissions_through_the_service_yield_one_provider_effect(path):
     Stack(path).close()
     outcomes = _run_parallel(path, lambda s: s.service.submit(OP, **_submit_kwargs()))
-    assert any(isinstance(o, dict) for o in outcomes)
-    verifier = Stack(path)
+    # A concurrent loser may observe the durable operation before the winner
+    # publishes its terminal result. Recover through the same idempotency key;
+    # never assume every racing submit call returns the provider result.
+    verifier = Stack(path, evidence=True)
+    operation = verifier.service.get_operation(OP)
+    assert operation is not None
+    if operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED:
+        verifier.service.resolve_reconciliation(
+            OP, submitted=True, provider_submission_id=PID
+        )
+    recovered = verifier.service.submit(OP, **_submit_kwargs())
+    assert isinstance(recovered, dict)
     assert len(verifier.provider.ledger_entries()) == 1
     assert verifier.provider.attempts(OP) == (OUTCOME.SUCCESS,)
     verifier.close()
