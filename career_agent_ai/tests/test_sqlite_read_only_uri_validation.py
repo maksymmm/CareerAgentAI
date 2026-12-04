@@ -63,3 +63,14 @@ def test_read_only_uri_without_mode_adds_ro(tmp_path):
 def test_read_only_rejects_memory_path(tmp_path):
     with pytest.raises(ValueError, match="durable database path"):
         SQLiteDatabase.open_read_only(":memory:")
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["%6Dode=rw", "mode=%72w", "%6Dode=%72w", "mode=ro&%6Dode=rw"],
+)
+def test_read_only_uri_rejects_percent_encoded_writable_modes(tmp_path, query):
+    path = tmp_path / "existing.sqlite"
+    _existing_database(path)
+    with pytest.raises(ValueError, match="must use mode=ro"):
+        SQLiteDatabase.open_read_only(_uri(path, query))
