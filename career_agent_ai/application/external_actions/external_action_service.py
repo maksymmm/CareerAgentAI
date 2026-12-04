@@ -6,7 +6,10 @@ from typing import Any, Mapping, Protocol
 from career_agent_ai.application.observability.structured_logging import redact_text
 
 from .external_action_operation import ExternalActionOperation, ExternalActionStatus
-from .external_action_repository import ExternalActionOperationRepository
+from .external_action_repository import (
+    ExternalActionOperationRepository,
+    OperationConflictError,
+)
 
 
 class AmbiguousExternalActionError(RuntimeError):
@@ -66,8 +69,9 @@ class ExternalActionService:
     ) -> ExternalActionOperation:
         """Execute a prepared action once after explicit human approval.
 
-        An operation already left in ``in_progress`` is ambiguous: it is moved to
-        ``reconciliation_required`` and the adapter is deliberately not called.
+        A duplicate caller observing ``in_progress`` returns that state without
+        demoting a live execution. Process-restart recovery explicitly requests
+        reconciliation through ``request_reconciliation``.
         """
         operation = self._require_operation(operation_id)
         if operation.status in {
@@ -77,12 +81,9 @@ class ExternalActionService:
         }:
             return operation
         if operation.status == ExternalActionStatus.IN_PROGRESS:
-            return self._repository.transition(
-                operation.operation_id,
-                ExternalActionStatus.IN_PROGRESS,
-                ExternalActionStatus.RECONCILIATION_REQUIRED,
-                error="Previous execution has an ambiguous outcome; reconcile with the provider.",
-            )
+            # Another caller may be actively executing the provider. Treat this
+            # as a duplicate observation, not proof of a crashed worker.
+            return operation
         if not isinstance(human_approved, bool):
             raise TypeError("human_approved must be a boolean.")
         if human_approved is not True:
@@ -193,6 +194,34 @@ class ExternalActionService:
                         f"{self._safe_error(persistence_error)}"
                     )[:1000],
                 )
+            raise
+
+    def request_reconciliation(self, operation_id: str) -> ExternalActionOperation:
+        """Fence an explicitly recovered in-progress action for evidence-based recovery.
+
+        Call this only from a recovery/reconciliation path, never from a duplicate
+        submit request. If execution won the race and reached a terminal state,
+        return that authoritative state rather than overwriting it.
+        """
+        operation = self._require_operation(operation_id)
+        if operation.status == ExternalActionStatus.RECONCILIATION_REQUIRED:
+            return operation
+        if operation.status != ExternalActionStatus.IN_PROGRESS:
+            return operation
+        try:
+            return self._repository.transition(
+                operation.operation_id,
+                ExternalActionStatus.IN_PROGRESS,
+                ExternalActionStatus.RECONCILIATION_REQUIRED,
+                error="Recovered execution has an ambiguous outcome; verify provider evidence.",
+            )
+        except OperationConflictError:
+            current = self._require_operation(operation_id)
+            if current.status in {
+                ExternalActionStatus.SUCCEEDED,
+                ExternalActionStatus.RECONCILIATION_REQUIRED,
+            }:
+                return current
             raise
 
     def replace_prepared_payload(

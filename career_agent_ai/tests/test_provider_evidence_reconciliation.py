@@ -356,6 +356,50 @@ def test_provider_busy_error_is_reported_as_pre_submission_error(path):
     stack.close()
 
 
+class BlockingSandboxProvider(SQLiteSandboxSubmissionProvider):
+    """Hold a live provider call after its durable effect to expose duplicate demotion."""
+
+    def __init__(self, database, plan=None):
+        from threading import Event
+
+        super().__init__(database, plan)
+        self.effect_committed = Event()
+        self.release_result = Event()
+
+    def submit(self, *args, **kwargs):
+        result = super().submit(*args, **kwargs)
+        self.effect_committed.set()
+        if not self.release_result.wait(timeout=10):
+            raise TimeoutError("test provider release timed out")
+        return result
+
+
+def test_duplicate_service_submit_does_not_demote_live_in_progress_execution(path):
+    from threading import Thread
+
+    first = Stack(path, evidence=True, provider_cls=BlockingSandboxProvider)
+    outcomes = []
+    worker = Thread(target=lambda: outcomes.append(first.service.submit(OP, **_submit_kwargs())))
+    worker.start()
+    assert first.provider.effect_committed.wait(timeout=10)
+    assert first.status() == ExternalActionStatus.IN_PROGRESS
+
+    duplicate = Stack(path, evidence=True)
+    assert duplicate.service.submit(OP, **_submit_kwargs()) is None
+    assert duplicate.status() == ExternalActionStatus.IN_PROGRESS
+    assert duplicate.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+    duplicate.close()
+
+    first.provider.release_result.set()
+    worker.join(timeout=15)
+    assert not worker.is_alive()
+    assert len(outcomes) == 1 and isinstance(outcomes[0], dict)
+    assert first.status() == ExternalActionStatus.SUCCEEDED
+    assert first.provider.attempts(OP) == (OUTCOME.SUCCESS,)
+    assert len(first.provider.ledger_entries()) == 1
+    first.close()
+
+
 # ------------------------------------ concurrency ------------------------------------
 
 

@@ -417,10 +417,7 @@ class ApplicationSubmissionService:
         if operation.action_type != "application.submit":
             raise ValueError("Operation is not an application submission.")
         if operation.status == ExternalActionStatus.IN_PROGRESS:
-            operation = self._external_actions.execute(
-                operation_id,
-                human_approved=True,
-            )
+            operation = self._external_actions.request_reconciliation(operation_id)
         if submitted and operation.status == ExternalActionStatus.SUCCEEDED:
             payload = dict(operation.payload)
             candidate_digest = (
