@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode
 
 from career_agent_ai.application.storage.database import Database
 
@@ -20,8 +20,14 @@ class SQLiteDatabase(Database):
             raise ValueError("Read-only SQLite requires a durable database path.")
         if path.startswith("file:"):
             base, separator, fragment = path.partition("#")
-            delimiter = "&" if "?" in base else "?"
-            uri = f"{base}{delimiter}mode=ro"
+            uri_path, query_separator, query = base.partition("?")
+            parameters = parse_qsl(query, keep_blank_values=True)
+            modes = [value for key, value in parameters if key == "mode"]
+            if any(mode != "ro" for mode in modes):
+                raise ValueError("Read-only SQLite URI must use mode=ro.")
+            parameters = [(key, value) for key, value in parameters if key != "mode"]
+            parameters.append(("mode", "ro"))
+            uri = f"{uri_path}?{urlencode(parameters)}"
             if separator:
                 uri = f"{uri}#{fragment}"
         else:
