@@ -16,8 +16,10 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Check out repository
+      - name: Check out reviewed source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
@@ -40,7 +42,16 @@ jobs:
 
       - name: Run test suite
         run: |
-          python -m pytest             --cov=career_agent_ai             --cov-report=term-missing             --cov-fail-under=90
+          python -m pytest \
+            --cov=career_agent_ai \
+            --cov-report=term-missing \
+            --cov-fail-under=90
+
+      - name: Enforce independently rounded coverage threshold
+        run: python -m coverage report --precision=2 --fail-under=90
+
+      - name: Build candidate image in required PR and push gate
+        run: docker build --tag careeragentai:candidate .
 
   release-evidence:
     needs: test
