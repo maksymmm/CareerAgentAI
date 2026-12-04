@@ -20,7 +20,7 @@ class SQLiteDatabase(Database):
             raise ValueError("Read-only SQLite requires a durable database path.")
         if path.startswith("file:"):
             base, separator, fragment = path.partition("#")
-            uri_path, query_separator, query = base.partition("?")
+            uri_path, _, query = base.partition("?")
             parameters = parse_qsl(query, keep_blank_values=True)
             modes = [value for key, value in parameters if key == "mode"]
             if any(mode != "ro" for mode in modes):
