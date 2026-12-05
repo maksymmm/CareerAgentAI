@@ -42,11 +42,7 @@ jobs:
           done
 
       - name: Run test suite with coverage threshold
-        run: |
-          python -m pytest \\
-            --cov=career_agent_ai \\
-            --cov-report=term-missing \\
-            --cov-fail-under=90
+        run: python -m pytest --cov=career_agent_ai --cov-report=term-missing --cov-fail-under=90
 
       - name: Independently enforce rounded coverage threshold
         run: python -m coverage report --precision=2 --fail-under=90
