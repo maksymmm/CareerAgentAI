@@ -46,6 +46,7 @@ class OperationalApiService:
             "phase",
             "lease_state",
             "lease_expires_at",
+            "reason",
         )
         details = {
             key: issue.details[key]
@@ -340,7 +341,7 @@ def openapi_document() -> dict[str, Any]:
                                 "maximum": 604800,
                                 "default": 3600,
                             },
-                        }
+                        },
                         {
                             "name": "limit",
                             "in": "query",
