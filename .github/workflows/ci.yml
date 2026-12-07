@@ -45,6 +45,7 @@ jobs:
         run: python -m pytest --cov=career_agent_ai --cov-report=term-missing --cov-fail-under=90
 
       - name: Independently enforce rounded coverage threshold
+        if: always() && !cancelled()
         run: python -m coverage report --precision=2 --fail-under=90
 
       - name: Build candidate container for this exact source
