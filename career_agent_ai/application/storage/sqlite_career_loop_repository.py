@@ -404,7 +404,6 @@ class SQLiteCareerLoopRepository:
             CREATE INDEX IF NOT EXISTS idx_autonomous_loop_expired_lease
             ON autonomous_career_loops(julianday(execution_claim_expires_at), run_id)
             WHERE phase NOT IN ('complete', 'failed')
-              AND execution_claim_owner IS NOT NULL
             """
         )
         self._database.connection.commit()
