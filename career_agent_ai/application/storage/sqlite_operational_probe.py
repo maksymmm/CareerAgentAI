@@ -96,7 +96,7 @@ class SQLiteOperationalProbe:
                 "idx_external_actions_recovery_reconciliation_required",
                 "idx_external_actions_recovery_in_progress",
                 "idx_external_actions_recovery_prepared",
-                "idx_external_actions_execution_lease_expiry",
+                "idx_external_actions_execution_lease_expiry",\n                "idx_external_actions_invalid_execution_lease",
             )
         )
         issues: list[OperationalIssue] = []
