@@ -306,10 +306,11 @@ def test_provider_success_write_failure_moves_operation_to_reconciliation():
             super().__init__(database)
             self.failed_once = False
 
-        def transition(
+        def finish_execution(
             self,
             operation_id,
-            expected_status,
+            owner,
+            fencing_token,
             status,
             *,
             result=None,
@@ -318,9 +319,10 @@ def test_provider_success_write_failure_moves_operation_to_reconciliation():
             if status == ExternalActionStatus.SUCCEEDED and not self.failed_once:
                 self.failed_once = True
                 raise sqlite3.OperationalError("terminal success write unavailable")
-            return super().transition(
+            return super().finish_execution(
                 operation_id,
-                expected_status,
+                owner,
+                fencing_token,
                 status,
                 result=result,
                 error=error,
@@ -375,10 +377,11 @@ def test_provider_failure_write_failure_falls_back_to_reconciliation(
             super().__init__(database)
             self.failed_once = False
 
-        def transition(
+        def finish_execution(
             self,
             operation_id,
-            expected_status,
+            owner,
+            fencing_token,
             status,
             *,
             result=None,
@@ -387,9 +390,10 @@ def test_provider_failure_write_failure_falls_back_to_reconciliation(
             if status == failed_target and not self.failed_once:
                 self.failed_once = True
                 raise sqlite3.OperationalError("terminal failure write unavailable")
-            return super().transition(
+            return super().finish_execution(
                 operation_id,
-                expected_status,
+                owner,
+                fencing_token,
                 status,
                 result=result,
                 error=error,
