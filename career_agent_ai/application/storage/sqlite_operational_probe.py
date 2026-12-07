@@ -36,7 +36,7 @@ class SQLiteOperationalProbe:
         now_utc = now.astimezone(timezone.utc)
         cutoff = now_utc - timedelta(seconds=stale_after_seconds)
         issues = [
-            *self._external_action_issues(cutoff),
+            *self._external_action_issues(cutoff, now_utc),
             *self._career_loop_issues(cutoff, now_utc),
         ]
         return tuple(
@@ -51,26 +51,100 @@ class SQLiteOperationalProbe:
             )
         )
 
-    def _external_action_issues(self, cutoff: datetime) -> list[OperationalIssue]:
+    def _external_action_issues(
+        self, cutoff: datetime, now: datetime
+    ) -> list[OperationalIssue]:
         if not self._table_exists("external_action_operations"):
             return []
+        lease_columns = {
+            "execution_owner",
+            "execution_lease_expires_at",
+            "execution_fence",
+        }
+        columns = {
+            str(row[1])
+            for row in self._database.connection.execute(
+                "PRAGMA table_info(external_action_operations)"
+            ).fetchall()
+        }
+        present_lease_columns = columns.intersection(lease_columns)
+        if present_lease_columns and present_lease_columns != lease_columns:
+            raise ValueError("Persisted external-action lease schema is incomplete.")
+        has_lease_schema = present_lease_columns == lease_columns
+        lease_projection = (
+            "execution_owner, execution_lease_expires_at, execution_fence"
+            if has_lease_schema
+            else "NULL AS execution_owner, NULL AS execution_lease_expires_at, "
+            "0 AS execution_fence"
+        )
         rows = self._database.connection.execute(
-            """
-            SELECT operation_id, action_type, status, error, updated_at
+            f"""
+            SELECT operation_id, action_type, status, error, updated_at,
+                   {lease_projection}
             FROM external_action_operations
             WHERE status IN ('failed', 'reconciliation_required', 'in_progress', 'prepared')
             ORDER BY updated_at, operation_id
             """
         ).fetchall()
         issues: list[OperationalIssue] = []
-        for operation_id, action_type, status, error, raw_updated in rows:
+        for (
+            operation_id,
+            action_type,
+            status,
+            error,
+            raw_updated,
+            execution_owner,
+            raw_lease_expiry,
+            execution_fence,
+        ) in rows:
             updated = self._parse_timestamp(raw_updated, "external action")
+            issue_type: str | None = None
+            severity: OperationalSeverity | None = None
+            lease_diagnostic = False
+
             if status == "reconciliation_required":
                 issue_type = "external_action_reconciliation_required"
                 severity = OperationalSeverity.ERROR
             elif status == "failed":
                 issue_type = "external_action_failed"
                 severity = OperationalSeverity.ERROR
+            elif status == "in_progress" and has_lease_schema:
+                has_lease_metadata = (
+                    execution_owner is not None
+                    or raw_lease_expiry is not None
+                    or execution_fence not in (None, 0)
+                )
+                if has_lease_metadata:
+                    lease_diagnostic = True
+                    if (
+                        not isinstance(execution_owner, str)
+                        or not execution_owner.strip()
+                        or raw_lease_expiry is None
+                        or isinstance(execution_fence, bool)
+                        or not isinstance(execution_fence, int)
+                        or execution_fence < 1
+                    ):
+                        issue_type = "external_action_execution_lease_invalid"
+                        severity = OperationalSeverity.ERROR
+                    else:
+                        try:
+                            lease_expiry = self._parse_timestamp(
+                                raw_lease_expiry,
+                                "external-action execution lease",
+                            )
+                        except ValueError:
+                            issue_type = "external_action_execution_lease_invalid"
+                            severity = OperationalSeverity.ERROR
+                        else:
+                            if lease_expiry <= now:
+                                issue_type = "external_action_execution_lease_expired"
+                                severity = OperationalSeverity.ERROR
+                            else:
+                                # A current durable lease outranks age-based staleness.
+                                continue
+                elif updated < cutoff:
+                    issue_type = "external_action_stuck_in_progress"
+                    severity = OperationalSeverity.ERROR
             elif updated < cutoff:
                 issue_type = (
                     "external_action_stuck_in_progress"
@@ -82,19 +156,36 @@ class SQLiteOperationalProbe:
                     if status == "in_progress"
                     else OperationalSeverity.WARNING
                 )
-            else:
+
+            if issue_type is None or severity is None:
                 continue
+            details = {
+                "action_type": str(action_type),
+                "status": str(status),
+                "error": None if error is None else redact_text(str(error))[:1000],
+            }
+            if lease_diagnostic:
+                details.update(
+                    {
+                        "execution_owner": execution_owner
+                        if isinstance(execution_owner, str)
+                        else None,
+                        "execution_lease_expires_at": raw_lease_expiry
+                        if isinstance(raw_lease_expiry, str)
+                        else None,
+                        "execution_fence": execution_fence
+                        if isinstance(execution_fence, int)
+                        and not isinstance(execution_fence, bool)
+                        else None,
+                    }
+                )
             issues.append(
                 OperationalIssue(
                     issue_type=issue_type,
                     entity_id=str(operation_id),
                     severity=severity,
                     updated_at=updated,
-                    details={
-                        "action_type": str(action_type),
-                        "status": str(status),
-                        "error": None if error is None else redact_text(str(error))[:1000],
-                    },
+                    details=details,
                 )
             )
         return issues
