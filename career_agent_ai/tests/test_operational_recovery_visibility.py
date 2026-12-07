@@ -150,6 +150,33 @@ def test_operational_api_exposes_expired_leases_without_private_identifiers() ->
             error="provider_reference=private-provider-reference",
             created_at=old,
         )
+        action_repository = SQLiteExternalActionOperationRepository(database)
+        action_repository.create(
+            ExternalActionOperation(
+                operation_id="external-private-operation-482",
+                action_type="calendar.accept",
+                payload={"candidate_id": "candidate-private-identifier"},
+                created_at=old,
+                updated_at=old,
+            )
+        )
+        database.connection.execute(
+            """
+            UPDATE external_action_operations
+            SET status = 'in_progress', execution_owner = ?,
+                execution_lease_expires_at = ?, execution_fence = ?,
+                updated_at = ?
+            WHERE operation_id = ?
+            """,
+            (
+                "private-external-worker-482",
+                (now - timedelta(minutes=3)).isoformat(),
+                9,
+                (now - timedelta(minutes=4)).isoformat(),
+                "external-private-operation-482",
+            ),
+        )
+        database.connection.commit()
 
         probe = SQLiteOperationalProbe(database)
         service = OperationalApiService(
@@ -163,12 +190,13 @@ def test_operational_api_exposes_expired_leases_without_private_identifiers() ->
         assert status == "200 OK"
         assert headers["Cache-Control"] == "no-store"
         assert payload["truncated"] is False
-        assert len(payload["issues"]) == 2
+        assert len(payload["issues"]) == 3
 
         issues = payload["issues"]
         assert {item["issue_type"] for item in issues} == {
             "candidate_execution_lease_expired",
             "external_action_reconciliation_required",
+            "external_action_execution_lease_expired",
         }
         for item in issues:
             assert re.fullmatch(
@@ -198,6 +226,20 @@ def test_operational_api_exposes_expired_leases_without_private_identifiers() ->
         assert action_issue["details"]["status"] == "reconciliation_required"
         assert action_issue["details"]["error_present"] is True
 
+        external_lease_issue = next(
+            item
+            for item in issues
+            if item["issue_type"] == "external_action_execution_lease_expired"
+        )
+        assert external_lease_issue["details"]["action_type"] == "calendar.accept"
+        assert external_lease_issue["details"]["status"] == "in_progress"
+        assert external_lease_issue["details"]["lease_state"] == "expired"
+        assert external_lease_issue["details"]["lease_expires_at"] == (
+            now - timedelta(minutes=3)
+        ).isoformat()
+        assert "execution_owner" not in external_lease_issue["details"]
+        assert "execution_fence" not in external_lease_issue["details"]
+
         for private_value in (
             "candidate-private-run-482",
             "candidate-private-owner-482",
@@ -205,6 +247,8 @@ def test_operational_api_exposes_expired_leases_without_private_identifiers() ->
             "provider-private-operation-482",
             "private-provider-reference",
             "candidate-private-identifier",
+            "external-private-operation-482",
+            "private-external-worker-482",
         ):
             assert private_value.encode("utf-8") not in body
 
