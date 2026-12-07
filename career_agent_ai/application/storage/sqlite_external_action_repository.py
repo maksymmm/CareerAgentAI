@@ -504,6 +504,33 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
                ON external_action_operations(julianday(execution_lease_expires_at), operation_id)
                WHERE status = 'in_progress'"""
         )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_external_actions_invalid_execution_lease
+            ON external_action_operations(julianday(updated_at), operation_id)
+            WHERE status = 'in_progress'
+              AND (
+                    (
+                        execution_owner IS NULL
+                        AND (
+                            execution_lease_expires_at IS NOT NULL
+                            OR execution_fence IS NULL
+                            OR execution_fence != 0
+                        )
+                    )
+                    OR (
+                        execution_owner IS NOT NULL
+                        AND (
+                            trim(execution_owner) = ''
+                            OR execution_lease_expires_at IS NULL
+                            OR julianday(execution_lease_expires_at) IS NULL
+                            OR execution_fence IS NULL
+                            OR execution_fence < 1
+                        )
+                    )
+              )
+            """
+        )
         connection.commit()
 
     @staticmethod
