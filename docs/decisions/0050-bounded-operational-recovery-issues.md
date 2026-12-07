@@ -1,6 +1,6 @@
 # ADR 0050: Bound operational recovery issue inspection
 
-- Status: Accepted (integrated with opaque HMAC references and lease-aware recovery diagnostics)
+- Status: Proposed for integration; source exact-head CI passed, combined verification pending
 - Date: 2026-11-27
 
 ## Context
