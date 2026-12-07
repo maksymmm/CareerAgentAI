@@ -26,7 +26,9 @@ Never edit an already-applied migration. A checksum mismatch is a deployment fai
 Use one durable database path per environment. Do not use `:memory:` in production.
 
 SQLite connections explicitly enable URI filenames. The worker and renewal
-connections use the same URI semantics. URI paths and query keys/values are
+connections use the same URI semantics. External-action lease/fencing coordination is
+single-host only; do not point multiple application hosts at the same SQLite database
+and assume it provides distributed ownership. URI paths and query keys/values are
 case-sensitive: `mode=memory` selects memory, while `MODE=MEMORY` is ignored by
 SQLite and leaves a file-backed database eligible for heartbeat renewal. URI
 percent-encoding is decoded and repeated query keys use the last value.
@@ -58,7 +60,7 @@ the identity explicitly; there is no legacy identity-free fallback.
 
 Configure JSON logs with `configure_structured_logging()`. Wrap request/run entry points in `correlation_scope()` and pass stable correlation identifiers when available. Put structured data in `log_event(..., **fields)`; credential-like field names are redacted.
 
-`SQLiteOperationalProbe` detects failed or reconciliation-required external actions, stale prepared/in-progress operations, failed autonomous loops, and non-human-gated loops that have stopped progressing.
+`SQLiteOperationalProbe` detects failed or reconciliation-required external actions, stale prepared operations, expired or malformed external-action leases (with owner/fence/expiry diagnostics), legacy stale in-progress operations, failed autonomous loops, and non-human-gated loops that have stopped progressing.
 
 The read-only operational WSGI API provides:
 
