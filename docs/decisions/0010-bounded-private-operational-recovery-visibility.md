@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted after exact-head CI and in-repository review. Independent Codex review was unavailable because the review service reached its usage limit.
+Proposed for integration. Source PR exact-head CI passed; combined exact-head CI and release evidence are pending. Independent Codex review is unavailable because the review service reached its usage limit.
 
 ## Context
 
