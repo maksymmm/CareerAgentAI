@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import datetime
 from uuid import uuid4
 from typing import Any, Callable, Iterable, Mapping
 
@@ -46,6 +47,72 @@ class _RequestOperations:
                    error: str | None = None) -> ExternalActionOperation:
         """Apply an atomic lifecycle transition using the durable repository."""
         return self._store().transition(operation_id, expected_status, status, result=result, error=error)
+
+
+    def claim_execution(
+        self,
+        operation_id: str,
+        owner: str,
+        lease_expires_at: datetime,
+    ) -> ExternalActionOperation:
+        """Claim a prepared intent through the request-owned repository."""
+        return self._store().claim_execution(operation_id, owner, lease_expires_at)
+
+    def renew_execution_lease(
+        self,
+        operation_id: str,
+        owner: str,
+        fencing_token: int,
+        lease_expires_at: datetime,
+    ) -> bool:
+        """Renew the exact owner/fence through an independent SQLite connection."""
+        return self._store().renew_execution_lease(
+            operation_id, owner, fencing_token, lease_expires_at
+        )
+
+    def finish_execution(
+        self,
+        operation_id: str,
+        owner: str,
+        fencing_token: int,
+        status: ExternalActionStatus,
+        *,
+        result: Mapping[str, Any] | None = None,
+        error: str | None = None,
+    ) -> ExternalActionOperation:
+        """Persist a terminal outcome only while the caller owns the live lease."""
+        return self._store().finish_execution(
+            operation_id, owner, fencing_token, status, result=result, error=error
+        )
+
+    def reconcile_expired_execution(
+        self,
+        operation_id: str,
+        now: datetime,
+        *,
+        error: str,
+    ) -> ExternalActionOperation:
+        """Reconcile only an expired or legacy unleased execution."""
+        return self._store().reconcile_expired_execution(operation_id, now, error=error)
+
+    def replace_prepared_payload(
+        self,
+        operation_id: str,
+        expected_payload: Mapping[str, Any],
+        payload: Mapping[str, Any],
+    ) -> ExternalActionOperation:
+        """Replace a prepared payload with repository compare-and-swap semantics."""
+        return self._store().replace_prepared_payload(
+            operation_id, expected_payload, payload
+        )
+
+    def replace_succeeded_result(
+        self,
+        operation_id: str,
+        result: Mapping[str, Any],
+    ) -> ExternalActionOperation:
+        """Replace a succeeded result through the durable repository."""
+        return self._store().replace_succeeded_result(operation_id, result)
 
     def close(self) -> None:
         """Release storage even when validation, response, or persistence fails."""
