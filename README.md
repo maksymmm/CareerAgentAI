@@ -943,6 +943,9 @@ Implemented foundations:
 - Human-gated resume support
 - Durable SQLite recovery for paused career runs
 - Crash-safe SQLite operation records for consequential external actions
+- Owner-scoped renewable external-action leases with monotonic fencing, bounded provider duration, and no blind replay after expiry
+- SQLite busy waiting defaults to 30 seconds and is validated/capped at 300 seconds
+- Authenticated operational diagnostics distinguish live, expired and malformed external-action leases
 - Explicit human approval and reconciliation gates around external-action adapters
 - Provider-neutral, human-gated communication with a no-I/O fake provider
 - Restart-safe persistence of communication thread, message, and reply identifiers
