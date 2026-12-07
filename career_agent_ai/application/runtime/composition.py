@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 from dataclasses import dataclass
 from career_agent_ai.application.storage.sqlite_candidate_schedule import SQLiteCandidateSchedule
@@ -92,7 +94,13 @@ class RuntimeOperationalApp:
 
     def __init__(self, *, database_path: str, bearer_token: str) -> None:
         probe = _RequestSQLiteOperationalProbe(database_path)
-        service = OperationalApiService(probe)
+        token_bytes = OperationalWSGIApp.validate_bearer_token(bearer_token)
+        identity_key = hmac.new(
+            token_bytes,
+            b"careeragentai:operational-issue-reference:v1",
+            hashlib.sha256,
+        ).digest()
+        service = OperationalApiService(probe, identity_key=identity_key)
         self._app = OperationalWSGIApp(service, bearer_token=bearer_token)
         self._closed = False
 
