@@ -1590,3 +1590,13 @@ publishes the same bound; HTTP regressions cover all three reconciliation routes
 including the maximum accepted value. No provider I/O or durable mutation is added.
 Next: finish durable recovery for pending candidate interview actions, including
 owner-scoped intent discovery after browser reload and version-bound reconciliation.
+
+
+External-action execution ownership hardening: each prepared consequential action is claimed by a unique worker with a durable SQLite lease and monotonic fencing token. File-backed workers renew the lease from an independent connection while the provider call is active. Concurrent callers observe a live IN_PROGRESS lease without stealing it or invoking the adapter. Terminal writes require the exact owner, fencing token and unexpired lease; expired or legacy unleased operations become reconciliation-required without provider replay. Confirmed no-effect reconciliation permits a deliberate new attempt under a higher fencing token. Existing operation tables are upgraded additively. In-memory SQLite is not a cross-thread heartbeat backend, and this contract is single-host SQLite coordination rather than a multi-host distributed lock.
+Next: add spawned-process termination coverage for lease expiry/restart, then verify the candidate application, message and interview adapters all retain the stable provider idempotency key across a fenced re-execution.
+
+
+Execution lease bound: heartbeat renewal is capped by a configured maximum provider-execution duration. A still-alive worker blocked in an adapter cannot renew forever; after the cap, the last lease expires, a duplicate caller moves the operation to reconciliation, and the original worker's fenced terminal write is rejected. This bounds stuck-provider recovery without authorizing automatic replay.
+
+
+Lease-aware operator recovery: approval receipt validation now creates a temporary intent-only view without copying live execution ownership, so an idempotent receipt read cannot fail merely because the operation is currently executing. Recovery checks the durable lease through the repository's atomic expiry predicate; a live lease remains IN_PROGRESS and returns a conflict, while an expired or legacy unleased execution moves to reconciliation without provider replay. Generic lifecycle transitions cannot clear persisted lease metadata or bypass the fenced finish path. Spawned-process crash regressions cover live-lease refusal, expiry recovery, single-use approval preservation, and recovery after a durable success write.

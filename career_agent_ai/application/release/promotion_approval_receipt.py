@@ -1,7 +1,8 @@
 """Durable single-use operator decisions for the no-I/O promotion executor."""
 
-from hashlib import sha256
 from dataclasses import replace
+from datetime import datetime, timezone
+from hashlib import sha256
 
 from career_agent_ai.application.external_actions import ExternalActionService, ExternalActionStatus
 from career_agent_ai.application.external_actions.external_action_repository import (
@@ -52,7 +53,7 @@ class PromotionApprovalReceiptService:
         if existing is None and operation.status != ExternalActionStatus.PREPARED:
             raise OperationConflictError("A completed operation cannot accept a new approval")
         decision = validate_promotion_approval_submission(
-            replace(operation, status=ExternalActionStatus.PREPARED) if existing else operation,
+            self._approval_validation_view(operation) if existing else operation,
             authenticated_operator_id=authenticated_operator_id,
             granted_scopes=granted_scopes, submission=submission,
         )
@@ -85,7 +86,7 @@ class PromotionApprovalReceiptService:
         if operation is None or submission.operation_id != operation_id:
             raise ValueError("Approval does not match the promotion operation")
         decision = validate_promotion_approval_submission(
-            replace(operation, status=ExternalActionStatus.PREPARED), authenticated_operator_id=authenticated_operator_id,
+            self._approval_validation_view(operation), authenticated_operator_id=authenticated_operator_id,
             granted_scopes=granted_scopes, submission=submission,
         )
         if decision != PromotionApprovalDecision.APPROVE:
@@ -102,6 +103,18 @@ class PromotionApprovalReceiptService:
         return self._repository.transition(
             receipt_id, ExternalActionStatus.IN_PROGRESS, ExternalActionStatus.SUCCEEDED,
             result=result.as_dict(),
+        )
+
+    @staticmethod
+    def _approval_validation_view(operation: ExternalActionOperation) -> ExternalActionOperation:
+        """Validate the immutable intent without carrying transient lifecycle ownership."""
+        return replace(
+            operation,
+            status=ExternalActionStatus.PREPARED,
+            result=None,
+            error=None,
+            execution_owner=None,
+            execution_lease_expires_at=None,
         )
 
     @staticmethod
@@ -130,13 +143,21 @@ class PromotionApprovalReceiptService:
         if operation is None or submission.operation_id != operation_id:
             raise ValueError("Approval does not match the promotion operation")
         decision = validate_promotion_approval_submission(
-            replace(operation, status=ExternalActionStatus.PREPARED),
+            self._approval_validation_view(operation),
             authenticated_operator_id=authenticated_operator_id,
             granted_scopes=granted_scopes, submission=submission,
         )
         if decision != PromotionApprovalDecision.APPROVE:
             raise PermissionError("Promotion was declined")
         recoverable = {ExternalActionStatus.IN_PROGRESS, ExternalActionStatus.RECONCILIATION_REQUIRED}
+        if operation.status == ExternalActionStatus.IN_PROGRESS:
+            operation = self._repository.reconcile_expired_execution(
+                operation_id,
+                datetime.now(timezone.utc),
+                error="Interrupted promotion execution requires independent reconciliation",
+            )
+            if operation.status == ExternalActionStatus.IN_PROGRESS:
+                raise OperationConflictError("Promotion execution lease is still active")
         if operation.status == ExternalActionStatus.SUCCEEDED:
             plan = validate_promotion_plan_payload(operation.payload)
             if operation.result is None:
@@ -168,12 +189,6 @@ class PromotionApprovalReceiptService:
             )
         if receipt.status not in recoverable or operation.status not in recoverable:
             raise OperationConflictError("Only an interrupted promotion execution can be recovered")
-        if operation.status == ExternalActionStatus.IN_PROGRESS:
-            self._repository.transition(
-                operation_id, ExternalActionStatus.IN_PROGRESS,
-                ExternalActionStatus.RECONCILIATION_REQUIRED,
-                error="Interrupted promotion execution requires independent reconciliation",
-            )
         if receipt.status == ExternalActionStatus.RECONCILIATION_REQUIRED:
             return receipt
         return self._repository.transition(
