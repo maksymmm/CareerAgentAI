@@ -3340,6 +3340,101 @@ def test_operational_probe_surfaces_failed_ambiguous_and_stuck_actions():
     assert "recent-prepared" not in by_id
 
 
+def test_operational_probe_reports_expired_external_action_lease_immediately():
+    database = SQLiteDatabase()
+    actions = SQLiteExternalActionOperationRepository(database)
+    _create_operation(
+        actions,
+        "expired-action-lease",
+        ExternalActionStatus.IN_PROGRESS,
+        updated_at=NOW - timedelta(seconds=10),
+    )
+    expiry = NOW - timedelta(seconds=5)
+    database.connection.execute(
+        """
+        UPDATE external_action_operations
+        SET execution_owner = ?, execution_lease_expires_at = ?,
+            execution_fence = ?, updated_at = ?
+        WHERE operation_id = ?
+        """,
+        ("worker-expired", expiry.isoformat(), 7,
+         (NOW - timedelta(seconds=10)).isoformat(), "expired-action-lease"),
+    )
+    database.connection.commit()
+
+    issues = SQLiteOperationalProbe(database).inspect(
+        now=NOW,
+        stale_after_seconds=3600,
+    )
+    by_id = {issue.entity_id: issue for issue in issues}
+    issue = by_id["expired-action-lease"]
+    assert issue.issue_type == "external_action_execution_lease_expired"
+    assert issue.severity == OperationalSeverity.ERROR
+    assert issue.details["execution_owner"] == "worker-expired"
+    assert issue.details["execution_lease_expires_at"] == expiry.isoformat()
+    assert issue.details["execution_fence"] == 7
+    database.close()
+
+
+def test_operational_probe_does_not_flag_old_in_progress_with_live_external_lease():
+    database = SQLiteDatabase()
+    actions = SQLiteExternalActionOperationRepository(database)
+    old = NOW - timedelta(hours=2)
+    _create_operation(
+        actions,
+        "live-action-lease",
+        ExternalActionStatus.IN_PROGRESS,
+        updated_at=old,
+    )
+    expiry = NOW + timedelta(minutes=5)
+    database.connection.execute(
+        """
+        UPDATE external_action_operations
+        SET execution_owner = ?, execution_lease_expires_at = ?,
+            execution_fence = ?, updated_at = ?
+        WHERE operation_id = ?
+        """,
+        ("worker-live", expiry.isoformat(), 3, old.isoformat(), "live-action-lease"),
+    )
+    database.connection.commit()
+
+    issues = SQLiteOperationalProbe(database).inspect(
+        now=NOW,
+        stale_after_seconds=3600,
+    )
+    assert "live-action-lease" not in {issue.entity_id for issue in issues}
+    database.close()
+
+
+def test_operational_probe_reports_partial_external_lease_metadata_as_invalid():
+    database = SQLiteDatabase()
+    actions = SQLiteExternalActionOperationRepository(database)
+    _create_operation(
+        actions,
+        "partial-action-lease",
+        ExternalActionStatus.IN_PROGRESS,
+        updated_at=NOW - timedelta(seconds=10),
+    )
+    database.connection.execute(
+        """
+        UPDATE external_action_operations
+        SET execution_owner = ?, execution_fence = ?
+        WHERE operation_id = ?
+        """,
+        ("worker-partial", 1, "partial-action-lease"),
+    )
+    database.connection.commit()
+
+    issues = SQLiteOperationalProbe(database).inspect(
+        now=NOW,
+        stale_after_seconds=3600,
+    )
+    by_id = {issue.entity_id: issue for issue in issues}
+    assert by_id["partial-action-lease"].issue_type == "external_action_execution_lease_invalid"
+    assert by_id["partial-action-lease"].severity == OperationalSeverity.ERROR
+    database.close()
+
+
 def test_operational_probe_surfaces_failed_and_stuck_loops_but_not_human_waits():
     database = SQLiteDatabase()
     loops = SQLiteCareerLoopRepository(database)
