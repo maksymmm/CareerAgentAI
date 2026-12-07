@@ -333,7 +333,7 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     release_job = workflow[workflow.index("release-evidence:") :]
     assert "python -m pytest" not in release_job
     test_job = workflow[: workflow.index("release-evidence:")]
-    assert "github.event.pull_request.head.sha || github.sha" not in test_job
+    assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in test_job
     assert "github.event.pull_request.head.sha || github.sha" in release_job
     assert "path: source" in release_job
     assert "working-directory: ${{ runner.temp }}" in release_job
@@ -364,3 +364,50 @@ def test_ci_generates_and_verifies_pinned_release_evidence():
     assert workflow.index("Smoke candidate service container") < workflow.index(
         "Upload immutable release evidence"
     )
+
+
+
+def test_required_ci_job_enforces_exact_head_full_coverage_and_candidate_build():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    required_job = workflow.split("  release-evidence:", 1)[0]
+
+    checkout = required_job.split("- name: Check out exact reviewed source", 1)[1].split(
+        "- name: Set up Python", 1
+    )[0]
+    assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in checkout
+
+    pytest_step = required_job.split("- name: Run test suite with coverage threshold", 1)[1].split(
+        "- name: Independently enforce rounded coverage threshold", 1
+    )[0]
+    assert "python -m pytest" in pytest_step
+    assert "--cov=career_agent_ai" in pytest_step
+    assert "--cov-fail-under=90" in pytest_step
+
+    independent_step = required_job.split(
+        "- name: Independently enforce rounded coverage threshold", 1
+    )[1].split("- name: Build candidate container for this exact source", 1)[0]
+    assert "python -m coverage report --precision=2 --fail-under=90" in independent_step
+
+    docker_step = required_job.split(
+        "- name: Build candidate container for this exact source", 1
+    )[1]
+    assert "docker build --tag careeragentai:candidate ." in docker_step
+
+
+def test_required_ci_gate_preserves_trusted_release_evidence_contract():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    release_job = workflow.split("  release-evidence:", 1)[1]
+
+    assert "needs: test" in release_job
+    assert "github.event_name == 'push'" in release_job
+    assert "github.ref_name == 'feat/decision-engine-implementation'" in release_job
+    for artifact in (
+        "candidate-sbom.spdx.json",
+        "candidate-vulnerabilities.json",
+        "candidate-provenance.json",
+        "candidate-publication-receipt.json",
+        "release-artifacts.sha256",
+    ):
+        assert artifact in release_job
+    assert "severity-cutoff: critical" in release_job
+    assert "only-fixed: true" in release_job
