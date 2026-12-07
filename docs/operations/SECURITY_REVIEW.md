@@ -42,6 +42,20 @@ without importing or executing checkout Python. This closes the evidence-format 
 but does not provide a registry manifest digest, publication, rollback or cryptographic
 attestation; those remain required before an image can be promoted.
 
+## External-action execution ownership
+
+External actions use durable owner-scoped SQLite leases and monotonic fencing tokens.
+Heartbeat renewal uses an independent SQLite connection; terminal writes require the exact
+owner/token while the lease is still valid. Expired work is classified as ambiguous and
+must be reconciled against provider evidence; lease expiry is not permission to replay.
+This coordination is single-host SQLite semantics, not a distributed lock. Do not run
+multiple application hosts against the same SQLite database as a substitute for a
+distributed lease service.
+
+The authenticated operational issue feed may expose bounded execution-owner identifiers,
+fencing tokens and lease-expiry timestamps for recovery. It must not expose provider
+payloads, credentials or raw response bodies; retain TLS and bearer authentication.
+
 ## Remaining environment responsibilities
 
 Before enabling real external providers, operators must separately review provider OAuth/API scopes, credential rotation, webhook authenticity where applicable, TLS termination, host/firewall policy, backup encryption, access control for the operational API, retention requirements, and incident-response procedures.
