@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import sqlite3
 
 import pytest
 
@@ -170,3 +171,24 @@ def test_service_requires_a_verifiable_provider():
         CommunicationService(
             messages, provider, external, require_provider_evidence=True
         )
+
+
+def test_delivery_evidence_lookup_fails_closed_while_another_connection_holds_writer_lock(tmp_path):
+    path = str(tmp_path / "messages.db")
+    database = SQLiteDatabase(path)
+    provider = SQLiteSandboxCommunicationProvider(database)
+    holder = sqlite3.connect(path, isolation_level=None, timeout=0)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(PreDeliveryCommunicationError, match="busy; nothing was attempted"):
+            provider.verify_delivery("send:locked")
+        holder.rollback()
+        assert provider.verify_delivery(
+            "send:locked"
+        ).state == DeliveryEvidenceState.ABSENT_CONFIRMED
+        assert provider.delivery_count("send:locked") == 0
+    finally:
+        if holder.in_transaction:
+            holder.rollback()
+        holder.close()
+        database.close()
