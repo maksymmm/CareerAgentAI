@@ -1600,3 +1600,7 @@ Execution lease bound: heartbeat renewal is capped by a configured maximum provi
 
 
 Lease-aware operator recovery: approval receipt validation now creates a temporary intent-only view without copying live execution ownership, so an idempotent receipt read cannot fail merely because the operation is currently executing. Recovery checks the durable lease through the repository's atomic expiry predicate; a live lease remains IN_PROGRESS and returns a conflict, while an expired or legacy unleased execution moves to reconciliation without provider replay. Generic lifecycle transitions cannot clear persisted lease metadata or bypass the fenced finish path. Spawned-process crash regressions cover live-lease refusal, expiry recovery, single-use approval preservation, and recovery after a durable success write.
+
+
+Lease recovery observability: the authenticated read-only operational probe distinguishes live leases from expired and malformed external-action execution leases, reports the owner/fencing token/expiry for actionable recovery, and preserves stale-in-progress diagnostics for legacy unleased rows. Live leases suppress age-only false positives; expiry is surfaced immediately without mutating durable state or retrying providers.
+Next: run the current-head release evidence gate, then add a browser/operator workflow for viewing and resolving these read-only issues with explicit reconciliation evidence.
