@@ -203,6 +203,36 @@ def test_operational_probe_uses_recovery_indexes_without_temporary_sorts():
     loop_details = " ".join(row[3] for row in loop_plan)
     assert "idx_autonomous_loop_stale_updated" in loop_details
     assert "TEMP B-TREE" not in loop_details
+
+    action_lease_plan = database.connection.execute(
+        """
+        EXPLAIN QUERY PLAN
+        SELECT operation_id FROM external_action_operations
+        WHERE status = 'in_progress'
+          AND execution_lease_expires_at IS NOT NULL
+          AND julianday(execution_lease_expires_at) <= julianday(?)
+        ORDER BY julianday(execution_lease_expires_at), operation_id LIMIT 2
+        """,
+        (NOW.isoformat(),),
+    ).fetchall()
+    action_lease_details = " ".join(row[3] for row in action_lease_plan)
+    assert "idx_external_actions_execution_lease_expiry" in action_lease_details
+    assert "TEMP B-TREE" not in action_lease_details
+
+    loop_lease_plan = database.connection.execute(
+        """
+        EXPLAIN QUERY PLAN
+        SELECT run_id FROM autonomous_career_loops
+        WHERE phase NOT IN ('complete', 'failed')
+          AND execution_claim_owner IS NOT NULL
+          AND julianday(execution_claim_expires_at) <= julianday(?)
+        ORDER BY julianday(execution_claim_expires_at), run_id LIMIT 2
+        """,
+        (NOW.isoformat(),),
+    ).fetchall()
+    loop_lease_details = " ".join(row[3] for row in loop_lease_plan)
+    assert "idx_autonomous_loop_expired_lease" in loop_lease_details
+    assert "TEMP B-TREE" not in loop_lease_details
     database.close()
 
 
