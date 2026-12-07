@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import sqlite3
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -199,3 +200,24 @@ def test_evidence_cannot_replace_existing_provider_event_id(tmp_path):
     with pytest.raises(CalendarReconciliationEvidenceError, match="existing provider"):
         service.resolve_reconciliation("accept:evidence", completed=True)
     assert operations.get("accept:evidence").status == ExternalActionStatus.RECONCILIATION_REQUIRED
+
+
+def test_calendar_evidence_lookup_fails_closed_while_another_connection_holds_writer_lock(tmp_path):
+    path = str(tmp_path / "calendar.db")
+    database = SQLiteDatabase(path)
+    provider = SQLiteSandboxCalendarProvider(database)
+    holder = sqlite3.connect(path, isolation_level=None, timeout=0)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(PreCalendarActionError, match="busy; nothing was attempted"):
+            provider.verify_calendar_action("accept:locked")
+        holder.rollback()
+        assert provider.verify_calendar_action(
+            "accept:locked"
+        ).state == CalendarEvidenceState.ABSENT_CONFIRMED
+        assert provider.effect_count("accept:locked") == 0
+    finally:
+        if holder.in_transaction:
+            holder.rollback()
+        holder.close()
+        database.close()
