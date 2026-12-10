@@ -255,6 +255,7 @@ class SQLiteOperationalProbe:
         expired_sql = f"""
             SELECT {selected}
             FROM external_action_operations
+                INDEXED BY idx_external_actions_execution_lease_expiry
             WHERE status = 'in_progress'
               AND execution_owner IS NOT NULL
               AND trim(execution_owner) != ''
@@ -291,8 +292,6 @@ class SQLiteOperationalProbe:
                         "error": None if error is None else redact_text(str(error))[:1000],
                         "lease_state": "expired",
                         "lease_expires_at": lease_expiry.isoformat(),
-                        "execution_owner": str(execution_owner),
-                        "execution_fence": execution_fence,
                     },
                 )
             )
