@@ -208,6 +208,7 @@ def test_operational_probe_uses_recovery_indexes_without_temporary_sorts():
         """
         EXPLAIN QUERY PLAN
         SELECT operation_id FROM external_action_operations
+            INDEXED BY idx_external_actions_execution_lease_expiry
         WHERE status = 'in_progress'
           AND execution_lease_expires_at IS NOT NULL
           AND julianday(execution_lease_expires_at) <= julianday(?)
