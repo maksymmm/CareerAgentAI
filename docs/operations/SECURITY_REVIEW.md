@@ -52,9 +52,11 @@ This coordination is single-host SQLite semantics, not a distributed lock. Do no
 multiple application hosts against the same SQLite database as a substitute for a
 distributed lease service.
 
-The authenticated operational issue feed may expose bounded execution-owner identifiers,
-fencing tokens and lease-expiry timestamps for recovery. It must not expose provider
-payloads, credentials or raw response bodies; retain TLS and bearer authentication.
+The authenticated operational issue feed uses stable HMAC-derived opaque references
+scoped to the bearer token and exposes only a strict allowlist (action type/status,
+phase, lease state/expiry, safe reason, error-presence flag and age). It must not expose
+raw run/operation IDs, worker owners, fencing tokens, provider payloads, credentials or
+persisted error text. Retain TLS and bearer authentication.
 
 ## Remaining environment responsibilities
 

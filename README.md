@@ -844,12 +844,15 @@ Operational logs can be emitted as compact JSON with a correlation ID propagated
 through `correlation_scope()`. Structured fields use bounded JSON-safe serialization
 and redact credential-like keys before formatting.
 
-`SQLiteOperationalProbe` provides a read-only view of failed, ambiguous, and stale
-external actions plus failed or non-human-gated stuck autonomous loops. A minimal WSGI
-adapter exposes public liveness at `GET /healthz` and bearer-authenticated operational
-issues at `GET /v1/operational/issues`. `openapi_document()` publishes the matching
-OpenAPI 3.1 contract. The operational endpoint is read-only and returns `no-store`
-responses.
+`SQLiteOperationalProbe` provides indexed, read-only operational recovery inspection
+with a validated page limit (default 100, maximum 500) and explicit `truncated` signal.
+Status-specific partial expression indexes bound recovery scans; missing required indexes
+fail closed rather than falling back to an unbounded sort. The bearer-authenticated
+`GET /v1/operational/issues` API returns stable HMAC-derived opaque issue references
+and a strict public-field allowlist; raw run/operation IDs, worker owners, fencing tokens,
+provider payloads, and persisted error text are not returned. Expired and malformed
+external-action leases are distinct from legacy stale in-progress work. The endpoint is
+read-only, emits `no-store` responses, and is described by `openapi_document()`.
 
 `build_operational_app_from_env()` is the supported operational-service composition
 root. It validates `RuntimeConfig`, requires a 32-to-4096-character ASCII token from

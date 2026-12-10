@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 
-from career_agent_ai.application.observability import OperationalProbe
+from career_agent_ai.application.observability import OperationalIssuePage, OperationalProbe
 
 
 class OperationalApiService:
@@ -19,16 +21,50 @@ class OperationalApiService:
         probe: OperationalProbe,
         *,
         clock: Callable[[], datetime] | None = None,
+        identity_key: bytes | None = None,
     ) -> None:
+        if identity_key is None:
+            identity_key = secrets.token_bytes(32)
+        if not isinstance(identity_key, bytes) or not 32 <= len(identity_key) <= 4096:
+            raise ValueError("identity_key must contain 32 to 4096 bytes.")
         self._probe = probe
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._identity_key = identity_key
+
+    def _opaque_entity_id(self, issue_type: str, entity_id: str) -> str:
+        """Return a stable per-operator reference without disclosing the durable ID."""
+        value = json.dumps([issue_type, entity_id], separators=(",", ":")).encode("utf-8")
+        digest = hmac.new(self._identity_key, value, hashlib.sha256).hexdigest()[:24]
+        return f"{issue_type}:{digest}"
+
+    @staticmethod
+    def _public_details(issue: Any, *, now: datetime) -> dict[str, Any]:
+        """Expose only bounded operational fields; never return persisted error text."""
+        allowed = (
+            "action_type",
+            "status",
+            "phase",
+            "lease_state",
+            "lease_expires_at",
+            "reason",
+        )
+        details = {
+            key: issue.details[key]
+            for key in allowed
+            if key in issue.details
+        }
+        if "error" in issue.details:
+            details["error_present"] = issue.details["error"] is not None
+        updated = issue.updated_at.astimezone(timezone.utc)
+        details["age_seconds"] = max(0, int((now - updated).total_seconds()))
+        return details
 
     def health(self) -> dict[str, Any]:
         """Return a minimal liveness payload without exposing secrets."""
         return {"status": "ok"}
 
-    def issues(self, *, stale_after_seconds: int) -> dict[str, Any]:
-        """Return failed/ambiguous/stuck work as a JSON-safe document."""
+    def issues(self, *, stale_after_seconds: int, limit: int = 100) -> dict[str, Any]:
+        """Return a bounded, privacy-safe page of durable recovery observations."""
         if (
             not isinstance(stale_after_seconds, int)
             or isinstance(stale_after_seconds, bool)
@@ -36,28 +72,48 @@ class OperationalApiService:
             or stale_after_seconds > 604_800
         ):
             raise ValueError("stale_after_seconds must be between 1 and 604800.")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500.")
         now = self._clock()
         if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("operational API clock must return a timezone-aware datetime.")
         now = now.astimezone(timezone.utc)
-        issues = self._probe.inspect(
-            now=now,
-            stale_after_seconds=stale_after_seconds,
-        )
+        inspect_page = getattr(self._probe, "inspect_page", None)
+        if callable(inspect_page):
+            page = inspect_page(
+                now=now,
+                stale_after_seconds=stale_after_seconds,
+                limit=limit,
+            )
+            if not isinstance(page, OperationalIssuePage):
+                raise TypeError("Operational probe returned an invalid issue page.")
+            issues = page.issues
+            truncated = page.truncated
+        else:
+            issues = tuple(
+                self._probe.inspect(
+                    now=now,
+                    stale_after_seconds=stale_after_seconds,
+                )
+            )
+            truncated = len(issues) > limit
+            issues = issues[:limit]
         return {
             "generated_at": now.isoformat(),
+            "truncated": truncated,
             "issues": [
                 {
                     "issue_type": issue.issue_type,
-                    "entity_id": issue.entity_id,
+                    "entity_id": self._opaque_entity_id(
+                        issue.issue_type, issue.entity_id
+                    ),
                     "severity": issue.severity.value,
                     "updated_at": issue.updated_at.astimezone(timezone.utc).isoformat(),
-                    "details": dict(issue.details),
+                    "details": self._public_details(issue, now=now),
                 }
                 for issue in issues
             ],
         }
-
 
 class OperationalWSGIApp:
     """Serve the read-only operational API using the standard WSGI contract."""
@@ -140,8 +196,17 @@ class OperationalWSGIApp:
                     raise ValueError(
                         "stale_after_seconds must be between 1 and 604800."
                     )
+                limit_values = query.get("limit", ["100"])
+                if len(limit_values) != 1:
+                    raise ValueError("limit must be supplied at most once.")
                 try:
-                    payload = self._service.issues(stale_after_seconds=stale)
+                    limit = int(limit_values[0])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("limit must be an integer.") from exc
+                if limit < 1 or limit > 500:
+                    raise ValueError("limit must be between 1 and 500.")
+                try:
+                    payload = self._service.issues(stale_after_seconds=stale, limit=limit)
                     return self._respond(
                         start_response,
                         "200 OK",
@@ -199,10 +264,29 @@ def openapi_document() -> dict[str, Any]:
         "required": ["issue_type", "entity_id", "severity", "updated_at", "details"],
         "properties": {
             "issue_type": {"type": "string"},
-            "entity_id": {"type": "string"},
+            "entity_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]+:[0-9a-f]{24}$",
+            },
             "severity": {"type": "string", "enum": ["warning", "error"]},
             "updated_at": {"type": "string", "format": "date-time"},
-            "details": {"type": "object", "additionalProperties": True},
+            "details": {
+                "type": "object",
+                "properties": {
+                    "action_type": {"type": "string"},
+                    "status": {"type": "string"},
+                    "phase": {"type": "string"},
+                    "lease_state": {
+                        "type": "string",
+                        "enum": ["expired", "missing_expiry", "invalid"],
+                    },
+                    "lease_expires_at": {"type": "string", "format": "date-time"},
+                    "reason": {"type": "string", "enum": ["invalid_payload_json"]},
+                    "error_present": {"type": "boolean"},
+                    "age_seconds": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": False,
+            },
         },
         "additionalProperties": False,
     }
@@ -258,7 +342,18 @@ def openapi_document() -> dict[str, Any]:
                                 "maximum": 604800,
                                 "default": 3600,
                             },
-                        }
+                        },
+                        {
+                            "name": "limit",
+                            "in": "query",
+                            "required": False,
+                            "schema": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 500,
+                                "default": 100,
+                            },
+                        },
                     ],
                     "responses": {
                         "200": {
@@ -267,14 +362,16 @@ def openapi_document() -> dict[str, Any]:
                                 "application/json": {
                                     "schema": {
                                         "type": "object",
-                                        "required": ["generated_at", "issues"],
+                                        "required": ["generated_at", "issues", "truncated"],
                                         "properties": {
                                             "generated_at": {
                                                 "type": "string",
                                                 "format": "date-time",
                                             },
+                                            "truncated": {"type": "boolean"},
                                             "issues": {
                                                 "type": "array",
+                                                "maxItems": 500,
                                                 "items": issue_schema,
                                             },
                                         },

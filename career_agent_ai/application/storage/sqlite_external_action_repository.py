@@ -493,6 +493,44 @@ class SQLiteExternalActionOperationRepository(ExternalActionOperationRepository)
             """CREATE INDEX IF NOT EXISTS idx_external_actions_type_status
                ON external_action_operations(action_type, status)"""
         )
+        for status in ("failed", "reconciliation_required", "in_progress", "prepared"):
+            connection.execute(
+                f"""CREATE INDEX IF NOT EXISTS idx_external_actions_recovery_{status}
+                    ON external_action_operations(status, julianday(updated_at), operation_id)
+                    WHERE status = '{status}'"""
+            )
+        connection.execute(
+            """CREATE INDEX IF NOT EXISTS idx_external_actions_execution_lease_expiry
+               ON external_action_operations(julianday(execution_lease_expires_at), operation_id)
+               WHERE status = 'in_progress'"""
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_external_actions_invalid_execution_lease
+            ON external_action_operations(julianday(updated_at), operation_id)
+            WHERE status = 'in_progress'
+              AND (
+                    (
+                        execution_owner IS NULL
+                        AND (
+                            execution_lease_expires_at IS NOT NULL
+                            OR execution_fence IS NULL
+                            OR execution_fence != 0
+                        )
+                    )
+                    OR (
+                        execution_owner IS NOT NULL
+                        AND (
+                            trim(execution_owner) = ''
+                            OR execution_lease_expires_at IS NULL
+                            OR julianday(execution_lease_expires_at) IS NULL
+                            OR execution_fence IS NULL
+                            OR execution_fence < 1
+                        )
+                    )
+              )
+            """
+        )
         connection.commit()
 
     @staticmethod

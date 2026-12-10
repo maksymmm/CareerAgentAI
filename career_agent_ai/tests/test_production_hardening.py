@@ -3370,9 +3370,9 @@ def test_operational_probe_reports_expired_external_action_lease_immediately():
     issue = by_id["expired-action-lease"]
     assert issue.issue_type == "external_action_execution_lease_expired"
     assert issue.severity == OperationalSeverity.ERROR
-    assert issue.details["execution_owner"] == "worker-expired"
-    assert issue.details["execution_lease_expires_at"] == expiry.isoformat()
-    assert issue.details["execution_fence"] == 7
+    assert "execution_owner" not in issue.details
+    assert issue.details["lease_expires_at"] == expiry.isoformat()
+    assert "execution_fence" not in issue.details
     database.close()
 
 
