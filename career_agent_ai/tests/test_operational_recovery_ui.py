@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from career_agent_ai.application.api.operational_api import (
     OperationalApiService,
     OperationalWSGIApp,
@@ -13,7 +15,7 @@ from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_operational_probe import SQLiteOperationalProbe
 
 
-def _call(app, *, method: str = "GET", path: str = "/operator/recovery"):
+def _call(app, *, method: str | None = "GET", path: str = "/operator/recovery"):
     captured = {}
 
     def start_response(status, headers):
@@ -23,7 +25,7 @@ def _call(app, *, method: str = "GET", path: str = "/operator/recovery"):
     body = b"".join(
         app(
             {
-                "REQUEST_METHOD": method,
+                **({} if method is None else {"REQUEST_METHOD": method}),
                 "PATH_INFO": path,
                 "QUERY_STRING": "",
                 "HTTP_AUTHORIZATION": "",
@@ -88,7 +90,8 @@ def test_operational_wsgi_serves_recovery_assets_with_strict_security_headers():
         database.close()
 
 
-def test_operator_recovery_assets_are_only_get_and_do_not_bypass_api_auth():
+@pytest.mark.parametrize("method", [None, "", "get", "POST", "DELETE"])
+def test_operator_recovery_assets_reject_missing_and_noncanonical_methods(method):
     database = SQLiteDatabase()
     try:
         app = OperationalWSGIApp(
@@ -96,7 +99,7 @@ def test_operator_recovery_assets_are_only_get_and_do_not_bypass_api_auth():
             bearer_token="operational-ui-token-" + ("x" * 24),
         )
         for path in ("/operator/recovery", "/operator/recovery.js", "/operator/recovery.css"):
-            meta, body = _call(app, method="POST", path=path)
+            meta, body = _call(app, method=method, path=path)
             assert meta["status"] == "405 Method Not Allowed"
             assert meta["headers"]["Allow"] == "GET"
             assert b"method_not_allowed" in body
