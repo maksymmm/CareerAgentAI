@@ -4,7 +4,11 @@ from career_agent_ai.application.api.operational_api import (
     OperationalApiService,
     OperationalWSGIApp,
 )
-from career_agent_ai.application.api.operational_recovery_ui import operator_recovery_html
+from career_agent_ai.application.api.operational_recovery_ui import (
+    operator_recovery_css,
+    operator_recovery_html,
+    operator_recovery_js,
+)
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 from career_agent_ai.application.storage.sqlite_operational_probe import SQLiteOperationalProbe
 
@@ -30,22 +34,26 @@ def _call(app, *, method: str = "GET", path: str = "/operator/recovery"):
     return captured, body
 
 
-def test_operator_recovery_page_is_static_credential_free_and_read_only():
+def test_operator_recovery_assets_are_external_and_client_is_strict_read_only():
     page = operator_recovery_html().decode("utf-8")
+    script = operator_recovery_js().decode("utf-8")
+    style = operator_recovery_css().decode("utf-8")
     assert "<title>CareerAgentAI operational recovery</title>" in page
-    assert "/v1/operational/issues" in page
-    assert "localStorage" not in page
-    assert "sessionStorage" not in page
-    assert "innerHTML" not in page
-    assert "method:'GET'" in page
-    assert "credentials:'omit'" in page
+    assert 'href="/operator/recovery.css"' in page
+    assert 'src="/operator/recovery.js"' in page
+    assert "<style>" not in page and "<script>" not in page
+    assert "localStorage" not in script and "sessionStorage" not in script
+    assert "innerHTML" not in script
+    assert "method:'GET'" in script
+    assert "credentials:'omit'" in script
     assert "does not approve, reconcile, retry, or execute provider actions" in page
-    assert "entity_id" in page
-    assert "error_present" in page
-    assert "new TextDecoder('utf-8',{fatal:true})" in page
+    assert "entity_id" in script and "error_present" in script
+    assert "new TextDecoder('utf-8',{fatal:true})" in script
+    assert "Object.hasOwn(d,'age_seconds')" in script
+    assert "grid" in style
 
 
-def test_operational_wsgi_serves_recovery_shell_with_security_headers():
+def test_operational_wsgi_serves_recovery_assets_with_strict_security_headers():
     database = SQLiteDatabase()
     try:
         app = OperationalWSGIApp(
@@ -62,24 +70,36 @@ def test_operational_wsgi_serves_recovery_shell_with_security_headers():
         assert meta["headers"]["Referrer-Policy"] == "no-referrer"
         csp = meta["headers"]["Content-Security-Policy"]
         assert "default-src 'none'" in csp
+        assert "script-src 'self'" in csp
+        assert "style-src 'self'" in csp
         assert "connect-src 'self'" in csp
+        assert "unsafe-inline" not in csp
         assert b"Operational bearer token" in body
         assert b"operational-ui-token-" not in body
+
+        script, js_body = _call(app, path="/operator/recovery.js")
+        style, css_body = _call(app, path="/operator/recovery.css")
+        assert script["status"] == style["status"] == "200 OK"
+        assert script["headers"]["Content-Type"] == "text/javascript; charset=utf-8"
+        assert style["headers"]["Content-Type"] == "text/css; charset=utf-8"
+        assert b"localStorage" not in js_body and b"innerHTML" not in js_body
+        assert b"font:" in css_body
     finally:
         database.close()
 
 
-def test_operator_recovery_shell_is_only_get_and_not_an_api_auth_bypass():
+def test_operator_recovery_assets_are_only_get_and_do_not_bypass_api_auth():
     database = SQLiteDatabase()
     try:
         app = OperationalWSGIApp(
             OperationalApiService(SQLiteOperationalProbe(database)),
             bearer_token="operational-ui-token-" + ("x" * 24),
         )
-        meta, body = _call(app, method="POST")
-        assert meta["status"] == "405 Method Not Allowed"
-        assert meta["headers"]["Allow"] == "GET"
-        assert b'method_not_allowed' in body
+        for path in ("/operator/recovery", "/operator/recovery.js", "/operator/recovery.css"):
+            meta, body = _call(app, method="POST", path=path)
+            assert meta["status"] == "405 Method Not Allowed"
+            assert meta["headers"]["Allow"] == "GET"
+            assert b"method_not_allowed" in body
         unauthorized, _ = _call(app, path="/v1/operational/issues")
         assert unauthorized["status"] == "401 Unauthorized"
     finally:
