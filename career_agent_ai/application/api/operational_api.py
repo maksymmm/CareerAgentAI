@@ -11,7 +11,11 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 
 from career_agent_ai.application.observability import OperationalIssuePage, OperationalProbe
-from career_agent_ai.application.api.operational_recovery_ui import operator_recovery_html
+from career_agent_ai.application.api.operational_recovery_ui import (
+    operator_recovery_css,
+    operator_recovery_html,
+    operator_recovery_js,
+)
 
 
 class OperationalApiService:
@@ -154,9 +158,15 @@ class OperationalWSGIApp:
                     {"error": "method_not_allowed"},
                     extra_headers=[("Allow", "GET")],
                 )
-            if path == "/operator/recovery":
-                return self._respond_html(
-                    start_response, "200 OK", operator_recovery_html()
+            recovery_assets = {
+                "/operator/recovery": ("text/html; charset=utf-8", operator_recovery_html),
+                "/operator/recovery.js": ("text/javascript; charset=utf-8", operator_recovery_js),
+                "/operator/recovery.css": ("text/css; charset=utf-8", operator_recovery_css),
+            }
+            if path in recovery_assets:
+                content_type, asset = recovery_assets[path]
+                return self._respond_asset(
+                    start_response, "200 OK", asset(), content_type=content_type
                 )
             if path == "/healthz":
                 return self._respond(start_response, "200 OK", self._service.health())
@@ -236,26 +246,28 @@ class OperationalWSGIApp:
             )
 
     @staticmethod
-    def _respond_html(
+    def _respond_asset(
         start_response: Callable[[str, list[tuple[str, str]]], Any],
         status: str,
         body: bytes,
+        *,
+        content_type: str,
     ) -> tuple[bytes]:
-        """Serve the credential-free operator shell with a restrictive policy."""
+        """Serve same-origin static recovery assets under a restrictive CSP."""
         headers = [
-            ("Content-Type", "text/html; charset=utf-8"),
+            ("Content-Type", content_type),
             ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"),
             ("Pragma", "no-cache"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
             (
                 "Content-Security-Policy",
-                "default-src 'none'; script-src 'unsafe-inline'; "
-                "style-src 'unsafe-inline'; connect-src 'self'; "
-                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
-                "object-src 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                "frame-ancestors 'none'; object-src 'none'",
             ),
         ]
         start_response(status, headers)
