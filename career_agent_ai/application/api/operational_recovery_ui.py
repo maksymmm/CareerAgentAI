@@ -82,7 +82,7 @@ const detailValidators = {
  error_present: v => typeof v === 'boolean',
  age_seconds: v => Number.isSafeInteger(v) && v >= 0
 };
-function validDate(value){return typeof value === 'string' && value.length <= 40 && Number.isFinite(Date.parse(value));}
+function validDate(value){return typeof value === 'string' && value.length <= 40 && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$/.test(value) && Number.isFinite(Date.parse(value));}
 function exactKeys(value, expected){
  return value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === expected.length && expected.every(k=>Object.hasOwn(value,k));
