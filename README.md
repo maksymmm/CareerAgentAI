@@ -854,6 +854,11 @@ provider payloads, and persisted error text are not returned. Expired and malfor
 external-action leases are distinct from legacy stale in-progress work. The endpoint is
 read-only, emits `no-store` responses, and is described by `openapi_document()`.
 
+The operational service also serves a static read-only triage console at
+`GET /operator/recovery`. It validates the bounded issue response in-browser,
+keeps the operator token out of browser storage, and never offers retry or
+reconciliation buttons; see [the operator recovery runbook](docs/operations/OPERATOR_RECOVERY.md).
+
 `build_operational_app_from_env()` is the supported operational-service composition
 root. It validates `RuntimeConfig`, requires a 32-to-4096-character ASCII token from
 `CAREER_AGENT_OPERATIONAL_BEARER_TOKEN`, opens the configured SQLite database, and
