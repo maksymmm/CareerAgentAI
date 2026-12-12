@@ -1,9 +1,19 @@
-"""Static, read-only operator console for bounded operational recovery issues."""
+"""Static, read-only operator console assets for operational recovery."""
 
 
 def operator_recovery_html() -> bytes:
-    """Return a credential-free console; the bearer token is entered per session."""
+    """Return a credential-free document shell with same-origin assets."""
     return _HTML.encode("utf-8")
+
+
+def operator_recovery_css() -> bytes:
+    """Return the standalone stylesheet for the operator recovery shell."""
+    return _CSS.encode("utf-8")
+
+
+def operator_recovery_js() -> bytes:
+    """Return the bounded, strict read-only issue-feed client."""
+    return _JS.encode("utf-8")
 
 
 _HTML = """<!doctype html>
@@ -13,23 +23,8 @@ _HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>CareerAgentAI operational recovery</title>
-<style>
-:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
-body{max-width:70rem;margin:auto;padding:1.5rem}
-label{display:block;margin:.8rem 0}
-input,button{font:inherit;padding:.55rem;max-width:100%}
-input{display:block;box-sizing:border-box;width:100%;margin-top:.25rem}
-.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:1rem}
-button{margin:.25rem .4rem .25rem 0;cursor:pointer}
-button:disabled{cursor:not-allowed;opacity:.6}
-.issue{border:1px solid #8888;border-radius:.6rem;padding:1rem;margin:1rem 0}
-.issue h2{overflow-wrap:anywhere}
-.meta{display:flex;flex-wrap:wrap;gap:.5rem}
-.pill{border:1px solid #8888;border-radius:1rem;padding:.1rem .6rem}
-dt{font-weight:600;margin-top:.4rem}dd{margin-left:0;overflow-wrap:anywhere}
-.notice{padding:.8rem;border-left:4px solid #888;background:#8881}
-#message{min-height:1.5rem}
-</style>
+<link rel="stylesheet" href="/operator/recovery.css">
+<script src="/operator/recovery.js" defer></script>
 </head>
 <body>
 <h1>Operational recovery</h1>
@@ -52,8 +47,28 @@ Lease expiry and elapsed time are diagnostic signals—not proof that an externa
 </form>
 <p id="message" role="status" aria-live="polite">Enter the operational token and refresh.</p>
 <section id="results" aria-label="Operational issues"></section>
-<script>
-'use strict';
+</body>
+</html>"""
+
+
+_CSS = """:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{max-width:70rem;margin:auto;padding:1.5rem}
+label{display:block;margin:.8rem 0}
+input,button{font:inherit;padding:.55rem;max-width:100%}
+input{display:block;box-sizing:border-box;width:100%;margin-top:.25rem}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:1rem}
+button{margin:.25rem .4rem .25rem 0;cursor:pointer}
+button:disabled{cursor:not-allowed;opacity:.6}
+.issue{border:1px solid #8888;border-radius:.6rem;padding:1rem;margin:1rem 0}
+.issue h2{overflow-wrap:anywhere}
+.meta{display:flex;flex-wrap:wrap;gap:.5rem}
+.pill{border:1px solid #8888;border-radius:1rem;padding:.1rem .6rem}
+dt{font-weight:600;margin-top:.4rem}dd{margin-left:0;overflow-wrap:anywhere}
+.notice{padding:.8rem;border-left:4px solid #888;background:#8881}
+#message{min-height:1.5rem}"""
+
+
+_JS = """'use strict';
 const el = id => document.getElementById(id);
 const results = el('results');
 let generation = 0, controller = null, busy = false;
@@ -78,7 +93,7 @@ function validIssue(issue){
  if(typeof issue.entity_id!=='string'||!/^[a-z0-9_]+:[0-9a-f]{24}$/.test(issue.entity_id))return false;
  if(!['warning','error'].includes(issue.severity)||!validDate(issue.updated_at))return false;
  const d=issue.details;
- if(!d||typeof d!=='object'||Array.isArray(d))return false;
+ if(!d||typeof d!=='object'||Array.isArray(d)||!Object.hasOwn(d,'age_seconds'))return false;
  return Object.entries(d).every(([key,value])=>detailValidators[key]&&detailValidators[key](value));
 }
 function validatePayload(payload,limit){
@@ -177,7 +192,4 @@ for(const id of ['token','stale','limit'])el(id).addEventListener('input',()=>{
 el('clear').addEventListener('click',()=>{
  el('token').value='';el('stale').value='3600';el('limit').value='100';
  invalidate('Token and results cleared from this page.');
-});
-</script>
-</body>
-</html>"""
+});"""
