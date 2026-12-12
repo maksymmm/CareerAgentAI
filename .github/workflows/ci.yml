@@ -51,6 +51,9 @@ jobs:
       - name: Build candidate container for this exact source
         run: docker build --tag careeragentai:candidate .
 
+      - name: Enforce independent coverage threshold
+        run: python -m coverage report --fail-under=90
+
   release-evidence:
     needs: test
     # Use ref_name rather than the fully qualified ref so the trusted
