@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 
 from career_agent_ai.application.observability import OperationalIssuePage, OperationalProbe
+from career_agent_ai.application.api.operational_recovery_ui import operator_recovery_html
 
 
 class OperationalApiService:
@@ -153,6 +154,10 @@ class OperationalWSGIApp:
                     {"error": "method_not_allowed"},
                     extra_headers=[("Allow", "GET")],
                 )
+            if path == "/operator/recovery":
+                return self._respond_html(
+                    start_response, "200 OK", operator_recovery_html()
+                )
             if path == "/healthz":
                 return self._respond(start_response, "200 OK", self._service.health())
             if path == "/v1/operational/issues":
@@ -229,6 +234,32 @@ class OperationalWSGIApp:
                 "400 Bad Request",
                 {"error": "invalid_request", "message": str(exc)[:500]},
             )
+
+    @staticmethod
+    def _respond_html(
+        start_response: Callable[[str, list[tuple[str, str]]], Any],
+        status: str,
+        body: bytes,
+    ) -> tuple[bytes]:
+        """Serve the credential-free operator shell with a restrictive policy."""
+        headers = [
+            ("Content-Type", "text/html; charset=utf-8"),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+            ("Pragma", "no-cache"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            (
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; connect-src 'self'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+                "object-src 'none'",
+            ),
+        ]
+        start_response(status, headers)
+        return (body,)
 
     @staticmethod
     def _respond(
