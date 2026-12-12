@@ -11,6 +11,11 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 
 from career_agent_ai.application.observability import OperationalIssuePage, OperationalProbe
+from career_agent_ai.application.api.operational_recovery_ui import (
+    operator_recovery_css,
+    operator_recovery_html,
+    operator_recovery_js,
+)
 
 
 class OperationalApiService:
@@ -143,7 +148,7 @@ class OperationalWSGIApp:
         environ: Mapping[str, Any],
         start_response: Callable[[str, list[tuple[str, str]]], Any],
     ) -> Iterable[bytes]:
-        method = str(environ.get("REQUEST_METHOD", "GET")).upper()
+        method = environ.get("REQUEST_METHOD")
         path = str(environ.get("PATH_INFO", ""))
         try:
             if method != "GET":
@@ -152,6 +157,16 @@ class OperationalWSGIApp:
                     "405 Method Not Allowed",
                     {"error": "method_not_allowed"},
                     extra_headers=[("Allow", "GET")],
+                )
+            recovery_assets = {
+                "/operator/recovery": ("text/html; charset=utf-8", operator_recovery_html),
+                "/operator/recovery.js": ("text/javascript; charset=utf-8", operator_recovery_js),
+                "/operator/recovery.css": ("text/css; charset=utf-8", operator_recovery_css),
+            }
+            if path in recovery_assets:
+                content_type, asset = recovery_assets[path]
+                return self._respond_asset(
+                    start_response, "200 OK", asset(), content_type=content_type
                 )
             if path == "/healthz":
                 return self._respond(start_response, "200 OK", self._service.health())
@@ -229,6 +244,34 @@ class OperationalWSGIApp:
                 "400 Bad Request",
                 {"error": "invalid_request", "message": str(exc)[:500]},
             )
+
+    @staticmethod
+    def _respond_asset(
+        start_response: Callable[[str, list[tuple[str, str]]], Any],
+        status: str,
+        body: bytes,
+        *,
+        content_type: str,
+    ) -> tuple[bytes]:
+        """Serve same-origin static recovery assets under a restrictive CSP."""
+        headers = [
+            ("Content-Type", content_type),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+            ("Pragma", "no-cache"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+            (
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                "frame-ancestors 'none'; object-src 'none'",
+            ),
+        ]
+        start_response(status, headers)
+        return (body,)
 
     @staticmethod
     def _respond(
