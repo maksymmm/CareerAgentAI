@@ -79,7 +79,7 @@ def test_operator_recovery_shell_is_only_get_and_not_an_api_auth_bypass():
         meta, body = _call(app, method="POST")
         assert meta["status"] == "405 Method Not Allowed"
         assert meta["headers"]["Allow"] == "GET"
-        assert body == b""
+        assert b'method_not_allowed' in body
         unauthorized, _ = _call(app, path="/v1/operational/issues")
         assert unauthorized["status"] == "401 Unauthorized"
     finally:
