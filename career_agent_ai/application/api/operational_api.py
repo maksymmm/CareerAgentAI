@@ -148,7 +148,7 @@ class OperationalWSGIApp:
         environ: Mapping[str, Any],
         start_response: Callable[[str, list[tuple[str, str]]], Any],
     ) -> Iterable[bytes]:
-        method = str(environ.get("REQUEST_METHOD", "GET")).upper()
+        method = environ.get("REQUEST_METHOD")
         path = str(environ.get("PATH_INFO", ""))
         try:
             if method != "GET":
