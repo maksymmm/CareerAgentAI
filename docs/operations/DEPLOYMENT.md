@@ -66,6 +66,7 @@ The read-only operational WSGI API provides:
 
 - `GET /healthz` — liveness only.
 - `GET /v1/operational/issues?stale_after_seconds=...&limit=...` — authenticated operational issues (default `limit=100`, maximum `500`; always inspect `truncated` before treating a page as exhaustive).
+- `GET /operator/recovery` — static same-origin read-only operator console; it does not bypass the bearer-authenticated issues endpoint. See [OPERATOR_RECOVERY.md](OPERATOR_RECOVERY.md).
 
 
 The issue feed uses stable HMAC-derived opaque references scoped to the operational bearer token and a strict allowlist of public fields. It does not expose raw run/operation IDs, worker owners, fencing tokens, provider payloads or persisted error text. Required status-specific SQLite indexes are created by the durable repositories; if they are missing, inspection fails closed with a sanitized error rather than performing an unbounded scan.
