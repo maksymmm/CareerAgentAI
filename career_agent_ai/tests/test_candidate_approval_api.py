@@ -3154,3 +3154,24 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_candidate_start_rejects_nonstandard_json_constants_before_loop(constant):
+    loop = Loop()
+    raw_json = (
+        b'{"schema_version":1,"run_id":"strict-json",'
+        b'"keyword":"engineer","candidate_profile":"synthetic",'
+        b'"location":' + constant.encode("ascii") + b'}'
+    )
+
+    (status, _), payload = request_raw(
+        app(loop), path="/v1/candidate/runs", raw_json=raw_json
+    )
+
+    assert status == "400 Bad Request"
+    assert payload["error"] == "invalid_request"
+    assert payload["message"] == (
+        "approval body contains non-standard JSON constant: " + constant + "."
+    )
+    assert loop.started is None
