@@ -16,6 +16,21 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Owner-scoped candidate recovery inbox (ADR 0072): authenticated
+`GET /v1/candidate/recovery-items` returns bounded reconciliation items for only the
+authenticated candidate. Three indexed phase probes cover application, message and
+interview reconciliation, then merge at most `limit + 1` rows per phase into a stable
+run-ID keyset page. The projection checks owner metadata before decoding payloads,
+validates run identity/version and the exact pending action, and exposes only run ID,
+state version, phase, action kind and update time. Operation IDs, provider evidence,
+payloads and internal errors remain private. The static candidate sandbox can load,
+paginate and select an item for inspection without executing or retrying any action.
+Regression coverage includes foreign malformed-row isolation, owned corruption,
+pagination, read-only byte stability, index usage, WSGI auth/OpenAPI and Chromium
+selection. Next: exact-head CI/review, then continue operator-facing recovery
+observability without adding candidate-side execution controls.
+
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory

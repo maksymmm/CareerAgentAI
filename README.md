@@ -508,6 +508,18 @@ restarting pagination or restoring another authentication context.
 Sparse owner/phase projections may carry a valid next cursor; it must identify the
 final visible run while run IDs remain strictly increasing across the traversal.
 
+Authenticated `GET /v1/candidate/recovery-items` exposes a separate, bounded
+candidate recovery inbox for runs waiting on application, message or interview
+reconciliation. It uses three owner/phase/run-ID indexed probes and merges only
+`limit + 1` rows per phase, preserving stable keyset pagination without scanning
+foreign snapshots. The projection validates the stored run version and exact pending
+reconciliation action, then returns only run ID, state version, phase, action kind and
+update time. Operation IDs, provider evidence, private payloads and internal errors
+never enter the response. The candidate sandbox can load another page and select a
+run for inspection; selecting an item performs no provider action or retry. Token,
+run-context and consequential-workflow changes invalidate the displayed inbox.
+The endpoint is read-only and distinct from the bearer-protected operator API.
+
 The application tracker persists an immutable aggregate for each candidate/job pair.
 It models validated transitions through `saved`, `applied`, `interview`, `offer`,
 `rejected`, and `withdrawn`, while retaining a chronologically ordered timeline.
@@ -620,8 +632,9 @@ The same WSGI service exposes a dependency-free candidate sandbox at
 current candidate-visible approval prompt, continue recovery, and submit approve or
 decline decisions. The static page contains no credentials or durable state: the
 candidate enters a bearer token that stays only in the tab's memory.
-An accessible dashboard navigation landmark links to start, inspection, pending
-decision, overview, applications and interviews. Native fragment links move keyboard
+An accessible dashboard navigation landmark links to start, inspection, the
+recovery inbox, pending decision, overview, applications and interviews. Native
+fragment links move keyboard
 focus without API requests or credential/state changes; a return link reaches the top.
 The first keyboard focus exposes a skip link that bypasses the heading and navigation
 and moves focus directly to the interactive dashboard content.

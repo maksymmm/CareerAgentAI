@@ -48,6 +48,9 @@ class CandidateApprovalLoop(Protocol):
     def get_candidate_run_status(self, run_id: str, *, user_id: str) -> dict[str, Any]: ...
     def list_run_statuses(self, *, user_id: str, limit: int = 25, after: str | None = None,
                           phase: CareerLoopPhase | None = None) -> dict[str, Any]: ...
+    def list_recovery_items(
+        self, *, user_id: str, limit: int = 25, after: str | None = None
+    ) -> dict[str, Any]: ...
 
     def list_applications(self, *, user_id: str, limit: int = 25,
                           after: str | None = None,
@@ -146,7 +149,13 @@ class CandidateApprovalWSGIApp:
         is_application = parts == ["v1", "candidate", "application"] or is_history
         is_schedule = parts == ["v1", "candidate", "schedule-event"]
         is_schedule_list = parts == ["v1", "candidate", "schedule-events"]
-        is_list = parts == ["v1", "candidate", "run-statuses"] or is_applications or is_schedule_list
+        is_recoveries = parts == ["v1", "candidate", "recovery-items"]
+        is_list = (
+            parts == ["v1", "candidate", "run-statuses"]
+            or is_applications
+            or is_schedule_list
+            or is_recoveries
+        )
         is_existing_run = (
             len(parts) == 5
             and parts[:3] == ["v1", "candidate", "runs"]
@@ -221,8 +230,12 @@ class CandidateApprovalWSGIApp:
                                       max_num_fields=3,
                                       errors="strict")
                     values = dict(pairs)
-                    allowed = ({"limit", "after", "status"} if (is_applications or is_schedule_list)
-                               else {"limit", "after", "phase"})
+                    if is_recoveries:
+                        allowed = {"limit", "after"}
+                    elif is_applications or is_schedule_list:
+                        allowed = {"limit", "after", "status"}
+                    else:
+                        allowed = {"limit", "after", "phase"}
                     if len(values) != len(pairs) or set(values) - allowed:
                         raise ValueError("unknown or duplicate query parameter")
                     raw_limit = values.get("limit", "25")
@@ -254,8 +267,12 @@ class CandidateApprovalWSGIApp:
                     return self._respond(start_response, "400 Bad Request", {"error": "invalid_request"})
                 if is_schedule_list:
                     collection = self._loop.list_schedule_events
+                elif is_recoveries:
+                    collection = self._loop.list_recovery_items
+                elif is_applications:
+                    collection = self._loop.list_applications
                 else:
-                    collection = self._loop.list_applications if is_applications else self._loop.list_run_statuses
+                    collection = self._loop.list_run_statuses
                 arguments = {"user_id": user_id, "limit": limit, "after": after}
                 if is_applications or (is_schedule_list and status is not None):
                     arguments["status"] = status
@@ -1025,6 +1042,61 @@ def candidate_approval_openapi_document() -> dict[str, Any]:
                                 }})},
                         **common_responses,
                         "405": {"description": "Only GET is allowed", "headers": {"Allow": {"schema": {"const": "GET"}}}, "content": content(error_schema)},
+                    },
+                },
+            },
+            "/v1/candidate/recovery-items": {
+                "get": {
+                    "operationId": "listCandidateRecoveryItems",
+                    "security": [{"bearerAuth": []}],
+                    "parameters": [
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
+                        {"name": "after", "in": "query", "description": "Exclusive run-ID keyset cursor; never an ownership credential", "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "Read-only owner-scoped reconciliation inbox. It omits operation IDs, provider evidence, payloads and private errors.",
+                            "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+                            "content": content({
+                                "type": "object",
+                                "additionalProperties": False,
+                                "required": ["schema_version", "items", "next_after"],
+                                "properties": {
+                                    "schema_version": {"const": 1},
+                                    "next_after": {"type": ["string", "null"]},
+                                    "items": {
+                                        "type": "array",
+                                        "maxItems": 100,
+                                        "items": {
+                                            "type": "object",
+                                            "additionalProperties": False,
+                                            "required": ["run_id", "state_version", "phase", "action_kind", "updated_at"],
+                                            "properties": {
+                                                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                                                "state_version": {"type": "integer", "minimum": 1, "maximum": MAX_SQLITE_STATE_VERSION},
+                                                "phase": {"type": "string", "enum": [
+                                                    CareerLoopPhase.APPLICATION_RECONCILIATION.value,
+                                                    CareerLoopPhase.MESSAGE_RECONCILIATION.value,
+                                                    CareerLoopPhase.INTERVIEW_RECONCILIATION.value,
+                                                ]},
+                                                "action_kind": {"type": "string", "enum": [
+                                                    "reconcile_application_submission",
+                                                    "reconcile_message_delivery",
+                                                    "reconcile_interview_response",
+                                                ]},
+                                                "updated_at": {"type": "string", "format": "date-time"},
+                                            },
+                                        },
+                                    },
+                                },
+                            }),
+                        },
+                        **common_responses,
+                        "405": {
+                            "description": "Only GET is allowed",
+                            "headers": {"Allow": {"schema": {"const": "GET"}}},
+                            "content": content(error_schema),
+                        },
                     },
                 },
             },
