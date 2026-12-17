@@ -1608,3 +1608,17 @@ Next: run the current-head release evidence gate, then add a browser/operator wo
 
 Bounded, privacy-preserving operational recovery: `inspect_page` accepts limits 1–500 (default 100), each status/source query uses `LIMIT limit + 1` with required partial expression indexes, and the API emits an explicit truncation boolean. Missing indexes fail closed; malformed loop JSON produces a sanitized issue. External-action expired/partial leases and candidate execution claims are reported immediately, while valid live leases suppress age-only false positives. Public issue references are stable HMAC-derived opaque IDs scoped to the operational bearer token; response details are allowlisted and raw entity IDs, worker owners, fencing tokens, payloads and persisted errors are not exposed. The read-only probe never reconciles or replays provider actions.
 Read-only operator recovery console: added GET /operator/recovery to OperationalWSGIApp, with a credential-free static shell, CSP/security headers, in-tab bearer entry, strict bounded response validation, truncation awareness, and zero mutation/retry controls. Added WSGI/security regressions and an operator runbook. This is the safe visibility slice; action-specific reconciliation remains deliberately gated on authoritative provider evidence and explicit approval. Next: exact-head full pytest/coverage and Docker; then wire deployment exposure and define audited evidence/approval contracts before any operator mutation UI.
+
+
+Operator recovery browser-boundary follow-up: issue timestamps now validate actual
+Gregorian calendar dates, leap years, clock fields and UTC-offset ranges before they
+are rendered; browser date normalization can no longer make an impossible date appear
+valid. The 1 MB response ceiling now requires a streaming response body and fails closed
+when bounded streaming is unavailable instead of reading an unbounded fallback body.
+Chromium regressions cover leap-day acceptance, impossible month-days, invalid clock
+and offset values, and the bounded-reader requirement. Exact-head CI #50128848067
+passed 1,958 tests at 90.67% coverage, the independent rounded coverage gate, and the
+candidate Docker build. Release evidence was skipped for the PR event as designed.
+Next: define an auditable, action-specific operator evidence and approval contract;
+keep the recovery console read-only until that contract and its independent review are
+complete. Deployment exposure remains an explicit human decision.
