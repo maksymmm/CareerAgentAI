@@ -55,6 +55,16 @@ def test_operator_recovery_assets_are_external_and_client_is_strict_read_only():
     assert "grid" in style
 
 
+def test_operator_timestamp_validation_checks_gregorian_calendar_and_offset_ranges():
+    script = operator_recovery_js().decode("utf-8")
+    assert "const match=value.match(" in script
+    assert "const leap=year%4===0&&(year%100!==0||year%400===0);" in script
+    assert "daysInMonth=[31,leap?29:28" in script
+    assert "day<=daysInMonth[month-1]" in script
+    assert "hour<=23&&minute<=59&&second<=59" in script
+    assert "offsetHour<=23&&offsetMinute<=59" in script
+
+
 def test_operational_wsgi_serves_recovery_assets_with_strict_security_headers():
     database = SQLiteDatabase()
     try:
