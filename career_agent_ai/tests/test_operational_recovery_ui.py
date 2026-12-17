@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from playwright.sync_api import sync_playwright
 
 from career_agent_ai.application.api.operational_api import (
     OperationalApiService,
@@ -63,6 +64,43 @@ def test_operator_timestamp_validation_checks_gregorian_calendar_and_offset_rang
     assert "day<=daysInMonth[month-1]" in script
     assert "hour<=23&&minute<=59&&second<=59" in script
     assert "offsetHour<=23&&offsetMinute<=59" in script
+
+
+def test_operator_timestamp_validation_rejects_normalized_invalid_dates():
+    script = operator_recovery_js().decode("utf-8")
+    document = """
+    <form id="settings"></form><div id="results"></div><div id="message"></div>
+    <button id="refresh"></button><input id="token"><input id="stale">
+    <input id="limit"><button id="clear"></button>
+    """
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.set_content(document)
+            page.add_script_tag(content=script)
+            cases = {
+                "2024-02-29T23:59:59Z": True,
+                "2026-02-28T23:59:59Z": True,
+                "2026-02-31T00:00:00Z": False,
+                "2026-04-31T00:00:00Z": False,
+                "2023-02-29T00:00:00Z": False,
+                "2026-01-01T24:00:00Z": False,
+                "2026-01-01T00:00:60Z": False,
+                "2026-01-01T00:00:00+24:00": False,
+                "2026-01-01T00:00:00+12:60": False,
+            }
+            for value, expected in cases.items():
+                assert page.evaluate("(value) => validDate(value)", value) is expected
+        finally:
+            browser.close()
+
+
+def test_operator_response_reader_fails_closed_without_streaming_support():
+    script = operator_recovery_js().decode("utf-8")
+    assert "typeof response.body.getReader!=='function'" in script
+    assert "await response.text()" not in script
+    assert "response.body.getReader()" in script
 
 
 def test_operational_wsgi_serves_recovery_assets_with_strict_security_headers():
