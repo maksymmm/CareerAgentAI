@@ -116,11 +116,8 @@ function validatePayload(payload,limit){
 }
 async function boundedText(response){
  const maximum=1000000;
- if(!response.body||!response.body.getReader){
-  const text=await response.text();
-  if(new TextEncoder().encode(text).length>maximum)throw new Error('Response exceeded the 1 MB safety limit.');
-  return text;
- }
+ if(!response.body||typeof response.body.getReader!=='function')
+  throw new Error('Streaming response reads are required for the 1 MB safety limit.');
  const reader=response.body.getReader(), chunks=[];
  let total=0;
  try{
