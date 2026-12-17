@@ -82,7 +82,20 @@ const detailValidators = {
  error_present: v => typeof v === 'boolean',
  age_seconds: v => Number.isSafeInteger(v) && v >= 0
 };
-function validDate(value){return typeof value === 'string' && value.length <= 40 && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$/.test(value) && Number.isFinite(Date.parse(value));}
+function validDate(value){
+ if(typeof value!=='string'||value.length>40)return false;
+ const match=value.match(/^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.\\d{1,6})?(Z|[+-](\\d{2}):(\\d{2}))$/);
+ if(!match)return false;
+ const year=Number(match[1]),month=Number(match[2]),day=Number(match[3]);
+ const hour=Number(match[4]),minute=Number(match[5]),second=Number(match[6]);
+ const offsetHour=match[8]===undefined?0:Number(match[8]);
+ const offsetMinute=match[9]===undefined?0:Number(match[9]);
+ const leap=year%4===0&&(year%100!==0||year%400===0);
+ const daysInMonth=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
+ return month>=1&&month<=12&&day>=1&&day<=daysInMonth[month-1]&&
+  hour<=23&&minute<=59&&second<=59&&offsetHour<=23&&offsetMinute<=59&&
+  Number.isFinite(Date.parse(value));
+}
 function exactKeys(value, expected){
  return value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === expected.length && expected.every(k=>Object.hasOwn(value,k));
