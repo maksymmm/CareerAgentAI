@@ -1608,3 +1608,16 @@ Next: run the current-head release evidence gate, then add a browser/operator wo
 
 Bounded, privacy-preserving operational recovery: `inspect_page` accepts limits 1–500 (default 100), each status/source query uses `LIMIT limit + 1` with required partial expression indexes, and the API emits an explicit truncation boolean. Missing indexes fail closed; malformed loop JSON produces a sanitized issue. External-action expired/partial leases and candidate execution claims are reported immediately, while valid live leases suppress age-only false positives. Public issue references are stable HMAC-derived opaque IDs scoped to the operational bearer token; response details are allowlisted and raw entity IDs, worker owners, fencing tokens, payloads and persisted errors are not exposed. The read-only probe never reconciles or replays provider actions.
 Next: run exact-head full pytest/coverage and Docker, then full integration release evidence; after that, implement an operator/browser recovery view that requires provider evidence and explicit approval for every reconciliation mutation.
+
+
+Operational API query-contract hardening: the authenticated issue endpoint now rejects
+unknown parameters, duplicate values, empty/malformed fields, invalid percent escapes,
+invalid UTF-8, and parameter-count overflow before probing operational storage. Only
+the documented bounded `stale_after_seconds` and `limit` parameters are accepted.
+Regression coverage includes valid defaults and boundary values plus malformed and
+ambiguous query strings. This preserves a closed HTTP contract for the operator
+surface and prevents callers from believing ignored filters were applied. No provider
+calls, durable mutations, or operator reconciliation actions are introduced.
+Next: exact-head full pytest/coverage, independent rounded coverage gate, and candidate
+Docker build; retain read-only operator semantics pending independently reviewed
+provider-evidence and explicit-approval contracts.
