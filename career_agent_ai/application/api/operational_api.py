@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
@@ -180,11 +181,23 @@ class OperationalWSGIApp:
                         {"error": "unauthorized"},
                         extra_headers=[("WWW-Authenticate", "Bearer")],
                     )
-                query = parse_qs(
-                    str(environ.get("QUERY_STRING", "")),
-                    keep_blank_values=True,
-                    max_num_fields=20,
-                )
+                raw_query = str(environ.get("QUERY_STRING", ""))
+                if re.search(r"%(?![0-9A-Fa-f]{2})", raw_query):
+                    raise ValueError("query string contains invalid percent encoding.")
+                try:
+                    query = parse_qs(
+                        raw_query,
+                        keep_blank_values=True,
+                        strict_parsing=True,
+                        encoding="utf-8",
+                        errors="strict",
+                        max_num_fields=2,
+                    )
+                except (UnicodeDecodeError, ValueError) as exc:
+                    raise ValueError("query string is malformed.") from exc
+                unknown = set(query).difference({"stale_after_seconds", "limit"})
+                if unknown:
+                    raise ValueError("unsupported query parameter.")
                 values = query.get("stale_after_seconds", ["3600"])
                 if len(values) != 1:
                     raise ValueError("stale_after_seconds must be supplied at most once.")
