@@ -580,3 +580,27 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
     assert methods == {"post"}
     assert "409" in paths[route]["post"]["responses"]
     assert not [p for p in paths if "ledger" in p or "provider" in p or "sandbox-" in p]
+
+
+def test_submission_evidence_lookup_fails_closed_while_another_connection_holds_writer_lock(path):
+    """A competing writer must never turn an inconclusive lookup into confirmed absence."""
+    stack = Stack(path, evidence=True)
+    stack.database.connection.execute("PRAGMA busy_timeout = 0")
+    holder = sqlite3.connect(str(path), isolation_level=None, timeout=0)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(PreSubmissionError, match="busy; nothing was attempted"):
+            stack.provider.verify_submission(OP)
+        assert stack.provider.ledger_entries() == ()
+        assert stack.provider.attempts(OP) == ()
+
+        holder.rollback()
+        evidence = stack.provider.verify_submission(OP)
+        assert evidence.state.value == "absent_confirmed"
+        assert stack.provider.ledger_entries() == ()
+        assert stack.provider.attempts(OP) == ()
+    finally:
+        if holder.in_transaction:
+            holder.rollback()
+        holder.close()
+        stack.close()

@@ -16,6 +16,15 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Application evidence contention regression: the application sandbox provider now has
+an explicit cross-connection writer-lock regression matching the already-covered
+communication and calendar evidence paths. While another SQLite connection owns
+`BEGIN IMMEDIATE`, `verify_submission` must fail closed as an inconclusive lookup;
+after the lock is released, the same lookup may report confirmed absence. The test
+also asserts that neither attempts nor provider effects are created by verification.
+This closes the missing application-side case in the three-provider contention audit.
+Next: exact-head CI/review, then operator-facing recovery observability audit.
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory
