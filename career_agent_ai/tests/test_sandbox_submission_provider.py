@@ -585,6 +585,7 @@ def test_openapi_contract_exposes_no_new_sandbox_provider_surface():
 def test_submission_evidence_lookup_fails_closed_while_another_connection_holds_writer_lock(path):
     """A competing writer must never turn an inconclusive lookup into confirmed absence."""
     stack = Stack(path, evidence=True)
+    stack.database.connection.execute("PRAGMA busy_timeout = 0")
     holder = sqlite3.connect(str(path), isolation_level=None, timeout=0)
     try:
         holder.execute("BEGIN IMMEDIATE")
