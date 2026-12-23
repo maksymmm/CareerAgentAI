@@ -138,6 +138,35 @@ update that digest only through a reviewed dependency change. The entrypoint app
 `umask 077`, so the data directory remains owner-only and newly created SQLite files are
 not readable by other container identities.
 
+### Docker Compose sandbox deployment
+
+The repository includes a hardened single-candidate Compose definition in
+`compose.yaml`. It builds the pinned candidate image, keeps the published listener
+on host loopback, uses a persistent named volume, and retains the image's healthcheck.
+The container has a read-only root filesystem, a bounded no-exec temporary filesystem,
+all Linux capabilities dropped, and `no-new-privileges`. Network-backed providers
+and consequential actions are explicitly disabled.
+
+Export the two required values in the shell or inject them through your secret manager;
+do not commit them to an env file:
+
+```bash
+export CAREER_AGENT_CANDIDATE_BEARER_TOKEN='replace-with-a-secret-of-at-least-32-ascii-characters'
+export CAREER_AGENT_CANDIDATE_USER_ID='your-candidate-owner-id'
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+```
+
+The service is reachable only through `http://127.0.0.1:8080` by default. Set
+`CAREER_AGENT_PUBLISHED_PORT` to change the host port without changing the container
+listener. Put a separately managed TLS/authentication proxy in front before remote
+access; this Compose file does not create a public ingress, TLS termination, multi-user
+identity provider, production provider credentials, or a hosted deployment. Back up
+the `careeragent-data` volume before upgrades. `docker compose down` preserves it;
+do not use `docker compose down -v` unless deletion of all candidate data is explicitly
+approved.
+
 ## Release procedure
 
 The trusted integration workflow emits `candidate-release-manifest.json`. It binds the
