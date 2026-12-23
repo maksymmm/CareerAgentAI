@@ -1047,3 +1047,23 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+## Run the candidate sandbox with Docker Compose
+
+The repository includes a single-candidate sandbox deployment in `compose.yaml`.
+It binds to host loopback, persists SQLite in a named volume, runs with a read-only
+container root, drops Linux capabilities, and keeps network providers and consequential
+actions disabled. Export `CAREER_AGENT_CANDIDATE_BEARER_TOKEN` (32–4096 ASCII
+characters) and `CAREER_AGENT_CANDIDATE_USER_ID`, then run:
+
+```bash
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+```
+
+Open `http://127.0.0.1:8080/sandbox/candidate`. This is a local sandbox, not a public
+production deployment: configure a separately managed TLS/authentication proxy before
+remote access. The named `careeragent-data` volume survives `docker compose down`;
+back it up before upgrades and never remove it as part of routine shutdown.
