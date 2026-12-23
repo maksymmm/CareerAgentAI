@@ -51,6 +51,12 @@ jobs:
       - name: Build candidate container for this exact source
         run: docker build --tag careeragentai:candidate .
 
+      - name: Validate candidate sandbox Compose configuration
+        env:
+          CAREER_AGENT_CANDIDATE_BEARER_TOKEN: candidate-compose-ci-token-0000000000000000
+          CAREER_AGENT_CANDIDATE_USER_ID: candidate-compose-ci
+        run: docker compose config --quiet
+
   release-evidence:
     needs: test
     # Use ref_name rather than the fully qualified ref so the trusted
