@@ -16,6 +16,16 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Hardened candidate sandbox Compose deployment: add a reproducible Compose service
+for the existing pinned Docker image with loopback-only host publishing, persistent
+SQLite volume, read-only root, bounded no-exec tmpfs, dropped capabilities,
+no-new-privileges, mandatory host-injected candidate credentials, and explicit
+network/consequential-action kill switches. Document startup, health inspection,
+backup, shutdown, and the boundary between local sandbox packaging and a real hosted
+production deployment. This does not claim public ingress, TLS, multi-user identity,
+or provider credentials. Next: validate Compose in CI and continue deployment readiness
+work without deploying or enabling real-world actions.
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory
