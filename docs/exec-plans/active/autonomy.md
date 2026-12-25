@@ -16,6 +16,15 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Candidate Compose readiness gate: the local deployment now overrides the image's
+liveness-only healthcheck with the service's bounded `/readyz` probe, which validates
+SQLite integrity and the required candidate schema. Exact-head CI inspects the
+resolved Compose model and asserts loopback-only publishing, durable volume mount,
+read-only root, dropped capabilities, no-new-privileges, disabled network/actions,
+and the readiness healthcheck command and bounds. This makes container health reflect
+usable candidate storage rather than process liveness alone; it does not deploy or
+enable external actions.
+
 Hardened candidate sandbox Compose deployment: add a reproducible Compose service
 for the existing pinned Docker image with loopback-only host publishing, persistent
 SQLite volume, read-only root, bounded no-exec tmpfs, dropped capabilities,
