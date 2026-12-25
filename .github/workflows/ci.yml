@@ -51,6 +51,82 @@ jobs:
       - name: Build candidate container for this exact source
         run: docker build --tag careeragentai:candidate .
 
+      - name: Validate candidate sandbox Compose configuration and safety contract
+        env:
+          CAREER_AGENT_CANDIDATE_BEARER_TOKEN: candidate-compose-ci-token-0000000000000000
+          CAREER_AGENT_CANDIDATE_USER_ID: candidate-compose-ci
+          CAREER_AGENT_PUBLISHED_PORT: "18080"
+        run: |
+          set -euo pipefail
+          docker compose config --format json > "$RUNNER_TEMP/candidate-compose.json"
+          python -I - "$RUNNER_TEMP/candidate-compose.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          model = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          service = model["services"]["candidate"]
+          assert service["read_only"] is True
+          assert service["cap_drop"] == ["ALL"]
+          assert "no-new-privileges:true" in service["security_opt"]
+          assert service["environment"]["CAREER_AGENT_ALLOW_NETWORK_PROVIDERS"] == "false"
+          assert service["environment"]["CAREER_AGENT_ALLOW_CONSEQUENTIAL_ACTIONS"] == "false"
+          assert service["environment"]["CAREER_AGENT_CANDIDATE_BEARER_TOKEN"] == (
+              "candidate-compose-ci-token-0000000000000000"
+          )
+          ports = service["ports"]
+          assert len(ports) == 1
+          assert ports[0]["host_ip"] == "127.0.0.1" and ports[0]["target"] == 8080
+          assert ports[0]["published"] == "18080"
+          volume_targets = {item["target"] for item in service["volumes"]}
+          assert "/var/lib/careeragent" in volume_targets
+          healthcheck = service["healthcheck"]
+          assert healthcheck["retries"] == 3
+          assert healthcheck["timeout"] == "3s"
+          assert healthcheck["start_period"] == "10s"
+          command = healthcheck["test"]
+          assert command[:3] == ["CMD", "python", "-c"]
+          assert "/readyz" in command[3]
+          PY
+          cleanup() {
+            docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker compose up --detach --build
+          container_id="$(docker compose ps -q candidate)"
+          test -n "$container_id"
+          health=starting
+          for attempt in {1..30}; do
+            health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$container_id")"
+            if [ "$health" = healthy ]; then
+              break
+            fi
+            if [ "$health" = unhealthy ] || [ "$health" = missing ]; then
+              docker compose logs candidate
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$health" != healthy ]; then
+            docker compose logs candidate
+            exit 1
+          fi
+          python -I - <<'PY'
+          import json
+          import urllib.request
+
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          for path in ("/healthz", "/readyz"):
+              with opener.open(f"http://127.0.0.1:18080{path}", timeout=3) as response:
+                  assert response.status == 200
+                  assert json.load(response) == {"status": "ok"}
+          with opener.open("http://127.0.0.1:18080/sandbox/candidate", timeout=3) as response:
+              assert response.status == 200
+              assert b"Candidate sandbox" in response.read()
+          PY
+          docker compose down --volumes --remove-orphans
+          trap - EXIT
+
   release-evidence:
     needs: test
     # Use ref_name rather than the fully qualified ref so the trusted

@@ -16,6 +16,32 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Candidate Compose runtime acceptance: exact-head CI now starts the built candidate service
+under the hardened Compose profile, waits for Docker's readiness healthcheck to report
+healthy, probes both `/healthz` and `/readyz`, and verifies the candidate dashboard
+route responds. CI then removes only its disposable test volume. This upgrades Compose
+validation from static YAML parsing to a real container startup/readiness smoke test;
+it remains isolated from real providers and production data.
+
+Candidate Compose readiness gate: the local deployment now overrides the image's
+liveness-only healthcheck with the service's bounded `/readyz` probe, which validates
+SQLite integrity and the required candidate schema. Exact-head CI inspects the
+resolved Compose model and asserts loopback-only publishing, durable volume mount,
+read-only root, dropped capabilities, no-new-privileges, disabled network/actions,
+and the readiness healthcheck command and bounds. This makes container health reflect
+usable candidate storage rather than process liveness alone; it does not deploy or
+enable external actions.
+
+Hardened candidate sandbox Compose deployment: add a reproducible Compose service
+for the existing pinned Docker image with loopback-only host publishing, persistent
+SQLite volume, read-only root, bounded no-exec tmpfs, dropped capabilities,
+no-new-privileges, mandatory host-injected candidate credentials, and explicit
+network/consequential-action kill switches. Document startup, health inspection,
+backup, shutdown, and the boundary between local sandbox packaging and a real hosted
+production deployment. This does not claim public ingress, TLS, multi-user identity,
+or provider credentials. Next: validate Compose in CI and continue deployment readiness
+work without deploying or enabling real-world actions.
+
 Provider-evidence-verified application, message, and interview reconciliation (ADR 0001/0002/0003): positive claims require matching durable ledger evidence; negative claims require explicit confirmed absence; malformed evidence and lookups inside an existing SQLite transaction fail closed. Candidate submission, mailbox, and calendar providers now persist exactly-once sandbox effects across restart without network access or real-world actions. Next: exact-head CI/review, then audit all three evidence paths for concurrent writer contention and operator-facing recovery observability.
 
 Durable sandbox application provider: the candidate sandbox replaces the per-request in-memory
