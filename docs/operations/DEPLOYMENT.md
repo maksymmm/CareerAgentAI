@@ -158,11 +158,13 @@ docker compose up --build -d
 docker compose ps
 ```
 
-The service is reachable only through `http://127.0.0.1:8080` by default. Set
-`CAREER_AGENT_PUBLISHED_PORT` to change the host port without changing the container
-listener. Put a separately managed TLS/authentication proxy in front before remote
-access; this Compose file does not create a public ingress, TLS termination, multi-user
-identity provider, production provider credentials, or a hosted deployment. Back up
+The service is reachable only through `http://127.0.0.1:8080` by default. Compose
+overrides the image liveness probe with the bounded `/readyz` probe, so the container
+is healthy only after the mounted SQLite database passes its integrity and schema
+checks. Set `CAREER_AGENT_PUBLISHED_PORT` to change the host port without changing the
+container listener. Put a separately managed TLS/authentication proxy in front before
+remote access; this Compose file does not create a public ingress, TLS termination,
+multi-user identity provider, production provider credentials, or a hosted deployment. Back up
 the `careeragent-data` volume before upgrades. `docker compose down` preserves it;
 do not use `docker compose down -v` unless deletion of all candidate data is explicitly
 approved.
