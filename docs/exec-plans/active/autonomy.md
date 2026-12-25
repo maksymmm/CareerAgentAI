@@ -16,6 +16,13 @@ are required before the existing relevance PR can merge.
 
 # Autonomous Implementation Plan
 
+Candidate Compose runtime acceptance: exact-head CI now starts the built candidate service
+under the hardened Compose profile, waits for Docker's readiness healthcheck to report
+healthy, probes both `/healthz` and `/readyz`, and verifies the candidate dashboard
+route responds. CI then removes only its disposable test volume. This upgrades Compose
+validation from static YAML parsing to a real container startup/readiness smoke test;
+it remains isolated from real providers and production data.
+
 Candidate Compose readiness gate: the local deployment now overrides the image's
 liveness-only healthcheck with the service's bounded `/readyz` probe, which validates
 SQLite integrity and the required candidate schema. Exact-head CI inspects the
