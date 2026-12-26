@@ -84,7 +84,8 @@ class CandidateProfileWSGIApp:
     def _read_json(cls, environ: Mapping[str, Any]) -> dict[str, Any]:
         """Read one bounded, exact-length UTF-8 JSON object with duplicate rejection."""
         raw_length = environ.get("CONTENT_LENGTH")
-        if (not isinstance(raw_length, str) or not raw_length or len(raw_length) > 6\n                or not raw_length.isascii() or not raw_length.isdecimal()):
+        if (not isinstance(raw_length, str) or not raw_length or len(raw_length) > 6
+                or not raw_length.isascii() or not raw_length.isdecimal()):
             raise ValueError("invalid content length.")
         length = int(raw_length)
         if not 1 <= length <= cls.MAX_BODY_BYTES:
