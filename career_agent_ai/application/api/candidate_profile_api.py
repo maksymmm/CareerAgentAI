@@ -131,3 +131,58 @@ class CandidateProfileWSGIApp:
             headers.extend(extra_headers)
         start_response(status, headers)
         return [body]
+
+
+def candidate_profile_openapi_document() -> dict[str, Any]:
+    """Return the standalone OpenAPI 3.1 contract for candidate profile storage."""
+    return {
+        "openapi": "3.1.0",
+        "info": {"title": "CareerAgentAI Candidate Profile API", "version": "1.0.0"},
+        "paths": {
+            "/v1/candidate/profile": {
+                "get": {
+                    "operationId": "getCandidateProfile",
+                    "security": [{"bearerAuth": []}],
+                    "responses": {
+                        "200": {"description": "Owned profile snapshot or empty version-zero profile"},
+                        "401": {"description": "Missing or invalid candidate token"},
+                        "500": {"description": "Sanitized storage failure"},
+                    },
+                },
+                "put": {
+                    "operationId": "saveCandidateProfile",
+                    "security": [{"bearerAuth": []}],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["schema_version", "expected_version", "profile_text"],
+                                    "properties": {
+                                        "schema_version": {"const": 1},
+                                        "expected_version": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+                                        "profile_text": {"type": "string", "minLength": 1, "maxLength": 12000},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {
+                        "200": {"description": "Persisted profile with incremented version"},
+                        "400": {"description": "Invalid profile or request"},
+                        "401": {"description": "Missing or invalid candidate token"},
+                        "409": {"description": "Stale profile version"},
+                        "415": {"description": "Unsupported media type"},
+                        "500": {"description": "Sanitized storage failure"},
+                    },
+                },
+            }
+        },
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": {"type": "http", "scheme": "bearer"}
+            }
+        },
+    }
