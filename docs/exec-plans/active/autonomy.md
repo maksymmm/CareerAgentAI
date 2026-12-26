@@ -1,3 +1,5 @@
+Candidate profile persistence (MVP): added an authenticated owner-scoped `GET/PUT /v1/candidate/profile` vertical slice backed by SQLite. Reads are non-creating; writes are bounded, normalized, transactional and optimistic-versioned, so concurrent stale edits return conflict instead of overwriting newer data. This is backend/API groundwork; candidate dashboard profile editing and prefill integration remain the next unit.
+
 Relevance boundary follow-up: hyphens are separators between complete technology
 identifiers and location tokens, while letters, digits, underscore, plus, hash and
 period remain part of identifier boundaries. Java matches Java-based and New matches

@@ -75,6 +75,8 @@ It supports:
 - run summaries in memory
 
 A human-gated run pauses instead of performing the next external action automatically.
+The candidate sandbox exposes an authenticated, owner-scoped profile endpoint at `GET/PUT /v1/candidate/profile`. Profiles are persisted in SQLite with optimistic version checks; a stale editor receives `409` and must reload rather than overwrite newer candidate data. Reads do not create storage, and profile text is bounded and validated.
+
 The candidate sandbox also serializes each browser-side start request: its start
 control remains disabled and exposes a busy state until the authenticated request
 settles, preventing duplicate concurrent POSTs while stale results are discarded
