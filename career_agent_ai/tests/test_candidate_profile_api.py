@@ -186,3 +186,19 @@ def test_profile_get_from_existing_database_is_read_only(tmp_path):
     before = path.read_bytes()
     assert _request(_app(path))[2]["version"] == 0
     assert path.read_bytes() == before
+
+
+def test_profile_put_rejects_oversized_content_length_header_before_reading(tmp_path):
+    app = _app(tmp_path / "profiles.sqlite")
+    environ = {
+        "PATH_INFO": "/v1/candidate/profile", "REQUEST_METHOD": "PUT",
+        "QUERY_STRING": "", "HTTP_AUTHORIZATION": "Bearer candidate-token",
+        "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": "9999999",
+        "wsgi.input": BytesIO(b"{}"),
+    }
+    captured = {}
+    def start_response(status, headers):
+        captured["status"] = status
+    body = b"".join(app(environ, start_response))
+    assert json.loads(body) == {"error": "invalid_request"}
+    assert captured["status"] == "400 Bad Request"
