@@ -10,6 +10,7 @@ from career_agent_ai.application.storage.sqlite_candidate_schedule import SQLite
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
+from career_agent_ai.application.api.candidate_profile_api import CandidateProfileWSGIApp
 from career_agent_ai.application.api import (
     CandidateApprovalWSGIApp,
     OperationalApiService,
@@ -156,7 +157,12 @@ class RuntimeCandidateApp:
             ),
             resolve_bearer=self._resolve_bearer,
         )
-        return app(environ, start_response)
+        profile_app = CandidateProfileWSGIApp(
+            app,
+            database_path=self._database_path,
+            resolve_bearer=self._resolve_bearer,
+        )
+        return profile_app(environ, start_response)
 
     def start(
         self, request: CareerLoopRequest, *, run_id: str | None = None
