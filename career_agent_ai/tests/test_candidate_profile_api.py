@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
+
 from career_agent_ai.application.api.candidate_profile_api import CandidateProfileWSGIApp
 from career_agent_ai.application.storage.sqlite_candidate_profile import (
     CandidateProfileConflictError,
