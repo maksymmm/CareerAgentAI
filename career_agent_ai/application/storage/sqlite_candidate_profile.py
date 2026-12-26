@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
@@ -48,6 +49,8 @@ class SQLiteCandidateProfileRepository:
 
     def get(self, *, user_id: str) -> dict[str, object]:
         """Return the candidate's profile or a version-zero empty snapshot."""
+        if not self._database_path.startswith("file:") and not Path(self._database_path).exists():
+            return self._empty_snapshot()
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
             try:
