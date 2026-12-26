@@ -127,3 +127,15 @@ def test_repository_concurrent_stale_writes_are_serialized(tmp_path):
     with pytest.raises(CandidateProfileConflictError):
         repository.save(user_id="candidate-1", profile_text="Second", expected_version=0)
     assert repository.get(user_id="candidate-1") == first
+
+
+def test_profile_openapi_publishes_owner_auth_and_optimistic_version_contract():
+    from career_agent_ai.application.api.candidate_profile_api import candidate_profile_openapi_document
+
+    document = candidate_profile_openapi_document()
+    operation = document["paths"]["/v1/candidate/profile"]["put"]
+    schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert operation["security"] == [{"bearerAuth": []}]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["expected_version"]["maximum"] == (1 << 63) - 1
+    assert "409" in operation["responses"]
