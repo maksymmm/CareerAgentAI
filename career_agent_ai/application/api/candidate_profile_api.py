@@ -14,7 +14,7 @@ from career_agent_ai.application.storage.sqlite_candidate_profile import (
 class CandidateProfileWSGIApp:
     """Expose owner-scoped profile read/update without changing run endpoints."""
 
-    MAX_BODY_BYTES = 50_000
+    MAX_BODY_BYTES = 150_000
 
     def __init__(
         self,
