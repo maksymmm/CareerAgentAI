@@ -946,7 +946,10 @@ _HTML = r"""<!doctype html>
     }
     function invalidateSavedProfileContext() {
       profileRequestGeneration += 1;
+      profileOperationInFlight = false;
       savedProfileVersion = null;
+      byId('load-profile').disabled = false;
+      byId('profile').disabled = false;
       byId('profile').value = '';
       byId('profile-state').textContent = 'Credentials changed. Load the saved profile again.';
       byId('save-profile').disabled = true;
