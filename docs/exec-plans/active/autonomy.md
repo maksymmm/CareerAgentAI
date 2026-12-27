@@ -1,3 +1,5 @@
+Candidate profile UI integration: the existing candidate dashboard now loads and saves the authenticated user's durable SQLite profile through the versioned profile API. It validates response shape, binds each request to the current token/session generation, disables concurrent edits while saving, and requires a reload after a 409 conflict. A Chromium regression verifies the GET/PUT sequence and optimistic version binding. Next: continue product completeness review (resume/profile-to-run prefill, safe job discovery and onboarding), while preserving sandbox-only consequential-action boundaries.
+
 Candidate profile persistence (MVP): added an authenticated owner-scoped `GET/PUT /v1/candidate/profile` vertical slice backed by SQLite. Reads are non-creating; writes are bounded, normalized, transactional and optimistic-versioned, so concurrent stale edits return conflict instead of overwriting newer data. This is backend/API groundwork; candidate dashboard profile editing and prefill integration remain the next unit.
 
 Relevance boundary follow-up: hyphens are separators between complete technology
