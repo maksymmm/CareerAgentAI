@@ -1049,3 +1049,6 @@ floating-point JSON forms are checked for finiteness, integrality and range befo
 integer conversion, so extreme exponents cannot trigger unbounded integer
 materialization or reach a provider resolver. The OpenAPI request schemas publish the
 same maximum. Rejected observations leave provider and durable workflow state untouched.
+
+
+The candidate dashboard also includes a saved-profile editor: load the authenticated candidate's SQLite-backed profile, edit it in the existing run form, and save with optimistic version checking. A stale concurrent edit requires reloading the latest version; changing the bearer token clears the locally displayed profile.
