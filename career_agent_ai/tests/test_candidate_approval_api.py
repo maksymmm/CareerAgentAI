@@ -3194,7 +3194,7 @@ def test_candidate_profile_editor_loads_and_saves_with_optimistic_version(tmp_pa
                     }))
                 else:
                     route.fulfill(status=200, content_type="application/json", body=json.dumps({
-                        "schema_version": 1, "profile_text": "Senior Python engineer\\nBerlin",
+                        "schema_version": 1, "profile_text": "Senior Python engineer\nBerlin",
                         "version": 5, "updated_at": "2026-12-26T10:01:00+00:00",
                     }))
 
@@ -3206,15 +3206,15 @@ def test_candidate_profile_editor_loads_and_saves_with_optimistic_version(tmp_pa
             assert page.locator("#profile").input_value() == "Senior Python engineer"
             assert not page.locator("#save-profile").is_disabled()
 
-            page.locator("#profile").fill("Senior Python engineer\\nBerlin")
+            page.locator("#profile").fill("Senior Python engineer\nBerlin")
             page.locator("#save-profile").click()
             page.locator("#profile-state").get_by_text("Profile saved (version 5)").wait_for()
-            assert page.locator("#profile").input_value() == "Senior Python engineer\\nBerlin"
+            assert page.locator("#profile").input_value() == "Senior Python engineer\nBerlin"
             assert requests == [
                 {"method": "GET", "authorization": "Bearer valid", "body": None},
                 {"method": "PUT", "authorization": "Bearer valid", "body": {
                     "schema_version": 1, "expected_version": 4,
-                    "profile_text": "Senior Python engineer\\nBerlin",
+                    "profile_text": "Senior Python engineer\nBerlin",
                 }},
             ]
             browser.close()
