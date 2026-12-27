@@ -58,6 +58,11 @@ _HTML = r"""<!doctype html>
     <label>Job keywords <input id="keyword" required></label>
     <label>Location <input id="location"></label>
     <label>Candidate profile <textarea id="profile" required></textarea></label>
+    <div class="actions">
+      <button id="load-profile" type="button">Load saved profile</button>
+      <button id="save-profile" type="button" disabled>Save profile</button>
+    </div>
+    <p id="profile-state" role="status" aria-live="polite">Load the saved profile before saving changes.</p>
     <button id="start" type="button">Start run</button>
   </fieldset>
   <fieldset id="inspect-panel" tabindex="-1">
@@ -206,6 +211,9 @@ _HTML = r"""<!doctype html>
     let listGeneration = 0;
     let nextRunCursor = null;
     let selectedRunVersion = null;
+    let savedProfileVersion = null;
+    let profileRequestGeneration = 0;
+    let profileOperationInFlight = false;
     const byId = (id) => document.getElementById(id);
     const pageSummary = (count, singular, plural, hasMore, instruction = '') =>
       count + ' ' + (count === 1 ? singular : plural) + ' on this page. ' +
@@ -930,6 +938,93 @@ _HTML = r"""<!doctype html>
       invalidateMessageReconciliation();
       invalidateInterviewReconciliation();
     }
+    function setProfileBusy(busy) {
+      profileOperationInFlight = busy;
+      byId('load-profile').disabled = busy;
+      byId('save-profile').disabled = busy || savedProfileVersion === null;
+      byId('profile').disabled = busy;
+    }
+    function invalidateSavedProfileContext() {
+      profileRequestGeneration += 1;
+      savedProfileVersion = null;
+      byId('profile').value = '';
+      byId('profile-state').textContent = 'Credentials changed. Load the saved profile again.';
+      byId('save-profile').disabled = true;
+    }
+    function validProfileSnapshot(payload) {
+      return !!payload && typeof payload === 'object' && !Array.isArray(payload) &&
+        Object.keys(payload).length === 4 &&
+        Object.hasOwn(payload, 'schema_version') && payload.schema_version === 1 &&
+        Object.hasOwn(payload, 'profile_text') && typeof payload.profile_text === 'string' &&
+        Array.from(payload.profile_text).length <= 12000 &&
+        Object.hasOwn(payload, 'version') && Number.isSafeInteger(payload.version) &&
+        payload.version >= 0 &&
+        Object.hasOwn(payload, 'updated_at') &&
+        (payload.updated_at === null || (typeof payload.updated_at === 'string' && payload.updated_at.length <= 80));
+    }
+    async function requestSavedProfile(save) {
+      if (profileOperationInFlight) throw new Error('A profile request is already in progress.');
+      const token = byId('token').value;
+      if (!token) throw new Error('Bearer token is required.');
+      if (save && savedProfileVersion === null) {
+        throw new Error('Load the saved profile before saving changes.');
+      }
+      const generation = ++profileRequestGeneration;
+      const contextGeneration = inputContextGeneration;
+      const profileText = byId('profile').value;
+      setProfileBusy(true);
+      byId('profile-state').textContent = save ? 'Saving profile…' : 'Loading profile…';
+      try {
+        const response = await fetch('/v1/candidate/profile', {
+          method: save ? 'PUT' : 'GET',
+          headers: {
+            Authorization: 'Bearer ' + token,
+            ...(save ? {'Content-Type': 'application/json'} : {}),
+          },
+          ...(save ? {body: JSON.stringify({
+            schema_version: 1, expected_version: savedProfileVersion, profile_text: profileText,
+          })} : {}),
+        });
+        let payload;
+        try { payload = await response.json(); } catch (error) { payload = null; }
+        if (generation !== profileRequestGeneration ||
+            contextGeneration !== inputContextGeneration ||
+            token !== byId('token').value) return;
+        if (!response.ok) {
+          if (response.status === 409) {
+            savedProfileVersion = null;
+            byId('save-profile').disabled = true;
+            byId('profile-state').textContent = 'Profile changed elsewhere. Load the latest version before saving.';
+            return;
+          }
+          throw new Error('Profile request failed (HTTP ' + response.status + ').');
+        }
+        if (!validProfileSnapshot(payload)) {
+          throw new Error('Invalid profile response. Reload before continuing.');
+        }
+        if (save && payload.version !== savedProfileVersion + 1) {
+          throw new Error('Profile version did not advance as expected. Reload the saved profile.');
+        }
+        if (!save && payload.version < 0) {
+          throw new Error('Invalid saved profile version.');
+        }
+        byId('profile').value = payload.profile_text;
+        savedProfileVersion = payload.version;
+        byId('save-profile').disabled = false;
+        byId('profile-state').textContent = save
+          ? 'Profile saved (version ' + payload.version + ').'
+          : 'Profile loaded (version ' + payload.version + ').';
+      } catch (error) {
+        if (generation === profileRequestGeneration &&
+            contextGeneration === inputContextGeneration) {
+          byId('profile-state').textContent = String(error.message || 'Profile request failed.');
+        }
+      } finally {
+        if (generation === profileRequestGeneration) setProfileBusy(false);
+      }
+    }
+    byId('load-profile').addEventListener('click', () => requestSavedProfile(false));
+    byId('save-profile').addEventListener('click', () => requestSavedProfile(true));
     async function call(path, options = {}, safeError = null, preserveOverview = false) {
       if (!preserveOverview) clearOverview();
       const renderRaw = safeError === null;
@@ -1022,11 +1117,15 @@ _HTML = r"""<!doctype html>
       byId('result').textContent = 'Inputs changed. Reload the current state.';
     }
     byId('run-id').addEventListener('input', invalidateInputContext);
-    byId('token').addEventListener('input', invalidateInputContext);
+    byId('token').addEventListener('input', () => {
+      invalidateSavedProfileContext();
+      invalidateInputContext();
+    });
     for (const id of ['start-run-id', 'keyword', 'location', 'profile']) {
       byId(id).addEventListener('input', invalidateInputContext);
     }
     byId('clear-session').addEventListener('click', () => {
+      invalidateSavedProfileContext();
       for (const id of ['token', 'profile', 'keyword', 'location', 'run-id', 'start-run-id', 'run-phase', 'application-status', 'event-status']) byId(id).value = '';
       clearEvents(); clearApplications(); clearRunList(); invalidateInputContext();
       byId('result').textContent = 'Session cleared from this tab. Enter credentials again to continue.';
