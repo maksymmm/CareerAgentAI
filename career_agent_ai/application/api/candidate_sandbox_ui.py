@@ -968,9 +968,17 @@ _HTML = r"""<!doctype html>
     async function requestSavedProfile(save) {
       if (profileOperationInFlight) throw new Error('A profile request is already in progress.');
       const token = byId('token').value;
-      if (!token) throw new Error('Bearer token is required.');
+      if (!token) {
+        byId('profile-state').textContent = 'Enter a bearer token before loading or saving the profile.';
+        return;
+      }
       if (save && savedProfileVersion === null) {
-        throw new Error('Load the saved profile before saving changes.');
+        byId('profile-state').textContent = 'Load the saved profile before saving changes.';
+        return;
+      }
+      if (!save) {
+        savedProfileVersion = null;
+        byId('save-profile').disabled = true;
       }
       const generation = ++profileRequestGeneration;
       const contextGeneration = inputContextGeneration;
