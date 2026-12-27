@@ -1859,6 +1859,13 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert ("Referrer-Policy", "no-referrer") in headers
     assert any(name == "Content-Security-Policy" for name, _ in headers)
     assert "/v1/candidate/runs" in html
+    assert 'id="load-profile"' in html
+    assert 'id="save-profile" type="button" disabled' in html
+    assert 'id="profile-state" role="status"' in html
+    assert "async function requestSavedProfile(save)" in html
+    assert "expected_version: savedProfileVersion" in html
+    assert "response.status === 409" in html
+    assert "token !== byId('token').value" in html
     assert "const resultRequest = ++latestResultRequest" in html
     assert (
         "async function call(path, options = {}, safeError = null, preserveOverview = false)"
@@ -3154,3 +3161,64 @@ def test_post_approval_accepts_maximum_sqlite_state_version():
     assert status == "200 OK"
     assert response == {"run_id": "run-1", "phase": "message_approval"}
     assert loop.submission.state_version == (1 << 63) - 1
+
+
+def test_candidate_profile_editor_loads_and_saves_with_optimistic_version(tmp_path):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    from wsgiref.simple_server import make_server
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    requests = []
+    server = make_server("127.0.0.1", 0, app(Loop()), handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+
+            def profile_route(route):
+                request = route.request
+                requests.append({
+                    "method": request.method,
+                    "authorization": request.headers.get("authorization"),
+                    "body": request.post_data_json if request.method == "PUT" else None,
+                })
+                if request.method == "GET":
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                        "schema_version": 1, "profile_text": "Senior Python engineer",
+                        "version": 4, "updated_at": "2026-12-26T10:00:00+00:00",
+                    }))
+                else:
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                        "schema_version": 1, "profile_text": "Senior Python engineer\\nBerlin",
+                        "version": 5, "updated_at": "2026-12-26T10:01:00+00:00",
+                    }))
+
+            page.route("**/v1/candidate/profile", profile_route)
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("valid")
+            page.locator("#load-profile").click()
+            page.locator("#profile-state").get_by_text("Profile loaded (version 4)").wait_for()
+            assert page.locator("#profile").input_value() == "Senior Python engineer"
+            assert not page.locator("#save-profile").is_disabled()
+
+            page.locator("#profile").fill("Senior Python engineer\\nBerlin")
+            page.locator("#save-profile").click()
+            page.locator("#profile-state").get_by_text("Profile saved (version 5)").wait_for()
+            assert page.locator("#profile").input_value() == "Senior Python engineer\\nBerlin"
+            assert requests == [
+                {"method": "GET", "authorization": "Bearer valid", "body": None},
+                {"method": "PUT", "authorization": "Bearer valid", "body": {
+                    "schema_version": 1, "expected_version": 4,
+                    "profile_text": "Senior Python engineer\\nBerlin",
+                }},
+            ]
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
