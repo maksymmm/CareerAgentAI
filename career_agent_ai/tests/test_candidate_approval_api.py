@@ -2014,7 +2014,7 @@ def test_candidate_sandbox_ui_is_public_static_and_hardened():
     assert "byId('run-id').addEventListener('input'" in html
     assert "byId('token').addEventListener('input', () => {" in html
     token_handler = html.index("byId('token').addEventListener('input', () => {")
-    token_handler_end = html.index("    for (const id in", token_handler)
+    token_handler_end = html.index("    for (const id of ['start-run-id'", token_handler)
     assert "invalidateSavedProfileContext();" in html[token_handler:token_handler_end]
     assert "invalidateInputContext();" in html[token_handler:token_handler_end]
     for start_input in ("start-run-id", "keyword", "location", "profile"):
