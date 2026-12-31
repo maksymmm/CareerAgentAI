@@ -189,6 +189,8 @@ class SQLiteCandidateResumeRepository:
     def archive(self, *, user_id: str, resume_id: str, expected_version: object) -> None:
         self._validate_id(resume_id)
         version = self.validate_version(expected_version)
+        if version >= MAX_RESUME_VERSION:
+            raise ValueError("resume version limit reached.")
         database = SQLiteDatabase(self._database_path, timeout=0)
         connection = database.connection
         try:
