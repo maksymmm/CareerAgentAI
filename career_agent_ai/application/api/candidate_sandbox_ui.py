@@ -1168,10 +1168,10 @@ _HTML = r"""<!doctype html>
       });
     }
     async function loadResumeDetail(resumeId) {
+      resumeVersion = null;
+      byId('resume-title').value = '';
+      byId('resume-text').value = '';
       if (!resumeId) {
-        resumeVersion = null;
-        byId('resume-title').value = '';
-        byId('resume-text').value = '';
         setResumeBusy(false);
         return;
       }
