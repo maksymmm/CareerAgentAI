@@ -137,6 +137,34 @@ def test_resume_route_rejects_bad_method_query_and_identifier(tmp_path):
     assert _request(app, path="/v1/candidate/resumes/not-an-id")[0] == "204 No Content"
 
 
+def test_resume_write_requires_json_and_rejects_duplicate_members(tmp_path):
+    app = _app(tmp_path / "resumes.sqlite")
+    raw = b'{"schema_version":1,"title":"safe","title":"overwritten","resume_text":"Python"}'
+    environ = {
+        "PATH_INFO": "/v1/candidate/resumes", "REQUEST_METHOD": "POST",
+        "QUERY_STRING": "", "HTTP_AUTHORIZATION": "Bearer candidate-token",
+        "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(raw)),
+        "wsgi.input": BytesIO(raw),
+    }
+    captured = {}
+    def start_response(status, headers):
+        captured["status"] = status
+    body = b"".join(app(environ, start_response))
+    assert json.loads(body) == {"error": "invalid_request"}
+    assert captured["status"] == "400 Bad Request"
+    assert _request(app, method="POST", body={
+        "schema_version": 1, "title": "valid", "resume_text": "text",
+    })[0] == "201 Created"
+    raw = b'{"schema_version":1,"expected_version":1}'
+    environ.update({
+        "PATH_INFO": "/v1/candidate/resumes/" + "a" * 32,
+        "REQUEST_METHOD": "DELETE", "CONTENT_TYPE": "text/plain",
+        "CONTENT_LENGTH": str(len(raw)), "wsgi.input": BytesIO(raw),
+    })
+    body = b"".join(app(environ, start_response))
+    assert captured["status"] == "415 Unsupported Media Type"
+
+
 def test_resume_repository_validates_text_title_and_version(tmp_path):
     repository = SQLiteCandidateResumeRepository(str(tmp_path / "resumes.sqlite"))
     with pytest.raises(ValueError):
