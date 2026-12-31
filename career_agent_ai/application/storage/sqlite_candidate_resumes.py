@@ -168,12 +168,12 @@ class SQLiteCandidateResumeRepository:
             if int(row[0]) != version:
                 raise CandidateResumeConflictError()
             now = datetime.now(timezone.utc).isoformat()
-            connection.execute(
+            cursor = connection.execute(
                 "UPDATE candidate_resumes SET title = ?, resume_text = ?, version = ?, updated_at = ? "
                 "WHERE user_id = ? AND resume_id = ? AND version = ? AND archived = 0",
                 (clean_title, clean_text, version + 1, now, user_id, resume_id, version),
             )
-            if connection.total_changes < 1:
+            if cursor.rowcount != 1:
                 raise CandidateResumeConflictError()
             connection.commit()
             return {"schema_version": 1, "resume_id": resume_id, "title": clean_title,
