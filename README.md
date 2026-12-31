@@ -1052,3 +1052,27 @@ same maximum. Rejected observations leave provider and durable workflow state un
 
 
 The candidate dashboard also includes a saved-profile editor: load the authenticated candidate's SQLite-backed profile, edit it in the existing run form, and save with optimistic version checking. A stale concurrent edit requires reloading the latest version; changing the bearer token clears the locally displayed profile.
+
+
+## Candidate profile and resume manager
+
+The authenticated candidate sandbox dashboard includes a persistent candidate profile
+editor and a text-based resume manager. The profile is available through
+`GET/PUT /v1/candidate/profile`. Resume documents are available through:
+
+- `GET /v1/candidate/resumes` — list the authenticated candidate's active resume summaries.
+- `POST /v1/candidate/resumes` — create a resume with a title and text.
+- `GET /v1/candidate/resumes/{resume_id}` — read one owned resume.
+- `PUT /v1/candidate/resumes/{resume_id}` — update an owned resume with an expected version.
+- `DELETE /v1/candidate/resumes/{resume_id}` — archive an owned resume with an expected version.
+
+Resume records are stored in SQLite, isolated by the authenticated owner, limited to
+50 active documents, 120 characters per title and 50,000 characters per document.
+Updates and archives use optimistic version checks; stale writes return HTTP 409.
+Archived resumes are hidden from the active list and cannot be loaded through the
+candidate API. The dashboard can copy a selected saved resume into the candidate
+profile field used to start a sandbox run.
+
+This first manager stores text, not uploaded PDF/DOCX files, and does not claim to
+parse or format an uploaded document. The candidate sandbox still uses fake no-I/O
+providers and does not submit applications, send messages, or create calendar events.
