@@ -1091,7 +1091,7 @@ _HTML = r"""<!doctype html>
         payload.items.every(item => item && typeof item === 'object' &&
           Object.keys(item).length === 5 && typeof item.resume_id === 'string' &&
           /^[0-9a-f]{32}$/.test(item.resume_id) && typeof item.title === 'string' &&
-          item.title.length > 0 && item.title.length <= 120 &&
+          item.title.length > 0 && Array.from(item.title).length <= 120 &&
           Number.isSafeInteger(item.version) && item.version >= 1 &&
           typeof item.created_at === 'string' && typeof item.updated_at === 'string');
     }
@@ -1099,7 +1099,7 @@ _HTML = r"""<!doctype html>
       return !!payload && typeof payload === 'object' && !Array.isArray(payload) &&
         Object.keys(payload).length === 7 && payload.schema_version === 1 &&
         typeof payload.resume_id === 'string' && /^[0-9a-f]{32}$/.test(payload.resume_id) &&
-        typeof payload.title === 'string' && payload.title.length > 0 && payload.title.length <= 120 &&
+        typeof payload.title === 'string' && payload.title.length > 0 && Array.from(payload.title).length <= 120 &&
         typeof payload.resume_text === 'string' && payload.resume_text.length > 0 &&
         Array.from(payload.resume_text).length <= 50000 &&
         Number.isSafeInteger(payload.version) && payload.version >= 1 &&
