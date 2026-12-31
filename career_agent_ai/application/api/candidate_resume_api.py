@@ -16,7 +16,7 @@ from career_agent_ai.application.storage.sqlite_candidate_resumes import (
 class CandidateResumeWSGIApp:
     """Expose bounded resume CRUD without changing existing candidate routes."""
 
-    MAX_BODY_BYTES = 200_000
+    MAX_BODY_BYTES = 210_000
 
     def __init__(
         self, app: Callable[..., Iterable[bytes]], *, database_path: str,
@@ -61,6 +61,11 @@ class CandidateResumeWSGIApp:
             if method == "GET":
                 return self._respond(start_response, "200 OK",
                                      repository.get(user_id=user_id, resume_id=resume_id))
+            media_type = environ.get("CONTENT_TYPE", "")
+            if (not isinstance(media_type, str) or
+                    media_type.partition(";")[0].strip().casefold() != "application/json"):
+                return self._respond(start_response, "415 Unsupported Media Type",
+                                     {"error": "unsupported_media_type"})
             payload = self._read_json(environ)
             if method == "POST":
                 if set(payload) != {"schema_version", "title", "resume_text"}:
