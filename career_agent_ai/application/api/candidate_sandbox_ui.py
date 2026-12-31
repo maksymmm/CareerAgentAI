@@ -1148,6 +1148,11 @@ _HTML = r"""<!doctype html>
         if (generation === resumeRequestGeneration) setResumeBusy(false);
       }
     }
+    function renderResumeList(selected = '') {
+      byId('resume-list').replaceChildren(new Option('Select a saved resume', ''));
+      for (const item of resumeItems) byId('resume-list').add(new Option(item.title, item.resume_id));
+      if (resumeItems.some(item => item.resume_id === selected)) byId('resume-list').value = selected;
+    }
     async function loadResumeList() {
       await withResumeOperation('Loading saved resumes…', async (generation, context, token) => {
         const payload = await resumeRequest('/v1/candidate/resumes');
@@ -1155,12 +1160,7 @@ _HTML = r"""<!doctype html>
             token !== byId('token').value) return;
         if (!validResumeList(payload)) throw new Error('Invalid saved-resume list response.');
         resumeItems = payload.items;
-        const selected = byId('resume-list').value;
-        byId('resume-list').replaceChildren(new Option('Select a saved resume', ''));
-        for (const item of resumeItems) {
-          byId('resume-list').add(new Option(item.title, item.resume_id));
-        }
-        if (resumeItems.some(item => item.resume_id === selected)) byId('resume-list').value = selected;
+        renderResumeList(byId('resume-list').value);
         byId('resume-state').textContent = resumeItems.length +
           ' saved resume(s) loaded.' + (payload.truncated ? ' List is truncated.' : '');
       });
@@ -1225,11 +1225,15 @@ _HTML = r"""<!doctype html>
           throw new Error('Invalid resume save response. Reload saved resumes.');
         }
         resumeVersion = payload.version;
-        await loadResumeList();
-        byId('resume-list').value = payload.resume_id;
+        const summary = {resume_id: payload.resume_id, title: payload.title,
+          version: payload.version, created_at: payload.created_at, updated_at: payload.updated_at};
+        const existingIndex = resumeItems.findIndex(item => item.resume_id === payload.resume_id);
+        if (existingIndex < 0) resumeItems.unshift(summary);
+        else resumeItems[existingIndex] = summary;
+        resumeItems = resumeItems.slice(0, 50);
+        renderResumeList(payload.resume_id);
         byId('resume-title').value = payload.title;
         byId('resume-text').value = payload.resume_text;
-        resumeVersion = payload.version;
         byId('resume-state').textContent = 'Saved "' + payload.title + '" (version ' + payload.version + ').';
       }), true));
     byId('resume-archive').addEventListener('click', () => guarded(() => withResumeOperation(
@@ -1245,10 +1249,10 @@ _HTML = r"""<!doctype html>
         if (!payload || payload.schema_version !== 1 || payload.archived !== true ||
             Object.keys(payload).length !== 2) throw new Error('Invalid archive response.');
         resumeVersion = null;
+        resumeItems = resumeItems.filter(item => item.resume_id !== selectedId);
+        renderResumeList('');
         byId('resume-title').value = '';
         byId('resume-text').value = '';
-        await loadResumeList();
-        byId('resume-list').value = '';
         byId('resume-state').textContent = 'Resume archived.';
       }), true));
     async function call(path, options = {}, safeError = null, preserveOverview = false) {
