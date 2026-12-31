@@ -69,10 +69,10 @@ class CandidateResumeWSGIApp:
                 result = repository.create(user_id=user_id, title=payload["title"],
                                            resume_text=payload["resume_text"])
                 return self._respond(start_response, "201 Created", result)
-            if set(payload) != {"schema_version", "expected_version", "title", "resume_text"}:
-                raise ValueError("request fields are invalid.")
             self._schema(payload)
             if method == "PUT":
+                if set(payload) != {"schema_version", "expected_version", "title", "resume_text"}:
+                    raise ValueError("request fields are invalid.")
                 result = repository.update(
                     user_id=user_id, resume_id=resume_id, title=payload["title"],
                     resume_text=payload["resume_text"], expected_version=payload["expected_version"],
