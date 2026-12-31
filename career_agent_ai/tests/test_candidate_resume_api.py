@@ -174,3 +174,19 @@ def test_resume_openapi_documents_owner_auth_and_versioned_archive():
     document = candidate_resume_openapi_document()
     assert document["paths"]["/v1/candidate/resumes"]["get"]["security"] == [{"bearerAuth": []}]
     assert document["paths"]["/v1/candidate/resumes/{resume_id}"]["delete"]["operationId"] == "archiveCandidateResume"
+
+def test_candidate_dashboard_exposes_resume_manager_and_run_profile_prefill():
+    from career_agent_ai.application.api.candidate_sandbox_ui import candidate_sandbox_html
+
+    html = candidate_sandbox_html().decode("utf-8")
+    assert 'id="resume-manager"' in html
+    assert 'id="resume-list"' in html
+    assert 'id="resume-title"' in html
+    assert 'id="resume-text"' in html
+    assert 'id="resume-save"' in html
+    assert 'id="resume-archive"' in html
+    assert 'id="resume-use"' in html
+    assert "/v1/candidate/resumes" in html
+    assert "resumeContextGeneration" in html
+    assert "Credentials changed. Load saved resumes again." in html
+    assert "resumeVersion + 1" in html
