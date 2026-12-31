@@ -81,6 +81,7 @@ _HTML = r"""<!doctype html>
     <div class="actions">
       <button id="resume-save" type="button" disabled>Save new resume</button>
       <button id="resume-archive" type="button" disabled>Archive selected resume</button>
+      <button id="resume-use" type="button" disabled>Use in run profile</button>
     </div>
     <p id="resume-state" role="status" aria-live="polite">Load saved resumes or create a new one.</p>
   </fieldset>
@@ -1069,6 +1070,7 @@ _HTML = r"""<!doctype html>
       }
       byId('resume-save').disabled = busy || !byId('resume-title').value.trim() || !byId('resume-text').value.trim();
       byId('resume-archive').disabled = busy || resumeVersion === null;
+      byId('resume-use').disabled = busy || resumeVersion === null;
     }
     function clearResumeContext(message) {
       resumeRequestGeneration += 1;
@@ -1236,6 +1238,12 @@ _HTML = r"""<!doctype html>
         byId('resume-text').value = payload.resume_text;
         byId('resume-state').textContent = 'Saved "' + payload.title + '" (version ' + payload.version + ').';
       }), true));
+    byId('resume-use').addEventListener('click', () => {
+      if (resumeVersion === null) return;
+      byId('profile').value = byId('resume-text').value;
+      byId('profile').dispatchEvent(new Event('input', {bubbles: true}));
+      byId('profile-state').textContent = 'Selected resume copied into the run profile. Save it separately if you want to update the saved candidate profile.';
+    });
     byId('resume-archive').addEventListener('click', () => guarded(() => withResumeOperation(
       'Archiving resume…', async (generation, context, token) => {
         const selectedId = byId('resume-list').value;
