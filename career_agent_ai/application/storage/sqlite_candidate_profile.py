@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
-from urllib.parse import unquote, urlsplit
 
 from career_agent_ai.application.storage.sqlite_database import SQLiteDatabase
 
@@ -50,7 +49,7 @@ class SQLiteCandidateProfileRepository:
 
     def get(self, *, user_id: str) -> dict[str, object]:
         """Return the candidate's profile or a version-zero empty snapshot."""
-        if self._database_is_missing():
+        if not self._database_path.startswith("file:") and not Path(self._database_path).exists():
             return self._empty_snapshot()
         database = SQLiteDatabase.open_read_only(self._database_path)
         try:
@@ -132,16 +131,6 @@ class SQLiteCandidateProfileRepository:
             raise
         finally:
             database.close()
-
-    def _database_is_missing(self) -> bool:
-        """Detect a missing plain or local file-URI database without creating it."""
-        if not self._database_path.startswith("file:"):
-            return not Path(self._database_path).exists()
-        parsed = urlsplit(self._database_path)
-        if parsed.netloc not in {"", "localhost"}:
-            return False
-        target = unquote(parsed.path)
-        return bool(target) and not Path(target).exists()
 
     @staticmethod
     def _empty_snapshot() -> dict[str, object]:

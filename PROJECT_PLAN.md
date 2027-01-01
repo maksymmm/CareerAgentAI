@@ -2,70 +2,49 @@
 
 ## Current release boundary
 
-The eight autonomous-core units in `docs/exec-plans/active/autonomy.md` are implemented.
-That completion applies to the backend core, with fake application, communication,
-and calendar providers. It does not complete all phases of this long-term roadmap.
-`SPEC.md` defines the current release contract.
-
-Remaining product work includes a candidate-facing dashboard and approval interface,
-real application/email/calendar adapters and their sandbox verification, a deployable
-service composition, and public-beta validation. Web/mobile delivery and cloud
-operation are not established by a passing core test suite.
-
-The foundation checkboxes below now reflect the implemented backend. UI remains open.
+The autonomous core and candidate sandbox backend are implemented. The candidate
+dashboard now includes a persistent profile editor and a text-based resume manager.
+This is not yet a public production release: real provider adapters, live candidate
+job discovery, identity management, external secret management, production hosting,
+and beta validation remain separate release gates.
 
 ## Phase 1 — Foundation
-- [x] Create Git repository
-- [x] Connect GitHub
-- [x] Create project documentation
-- [x] Define AI architecture (deterministic agents and provider boundaries)
-- [x] Define database (SQLite repositories and versioned migrations)
-- [x] Define API (read-only operational API and OpenAPI contract)
-- [ ] Define UI
+- [x] Git repository and GitHub source control
+- [x] Architecture, database and API contracts
+- [x] Candidate dashboard and approval interface
+- [x] Persistent candidate profile
+- [x] Persistent text-based resume manager
+- [x] Docker candidate sandbox packaging
+- [ ] Production identity and TLS deployment configuration
 
----
+## Phase 2 — Candidate MVP
+- [x] Candidate profile
+- [x] Resume manager (text documents; upload/parsing remains open)
+- [x] Dashboard and workflow approval/reconciliation views
+- [ ] Candidate-facing live job search and saved jobs
+- [ ] Employer intelligence
+- [ ] Resume-to-vacancy tailoring and preview
+- [ ] Email provider integration with sandbox verification
 
-## Phase 2 — MVP
+## Phase 3 — Controlled integrations
+- [x] Deterministic decision engine and scheduler
+- [x] Application tracker and approval gates
+- [x] Sandbox communication and calendar providers
+- [ ] Real application, email and calendar provider adapters
+- [ ] Credential onboarding, scopes, revocation and provider contract tests
+- [ ] Human-approved production action enablement
 
-- User profile
-- Resume manager
-- Job Search Agent
-- Employer Intelligence
-- Dashboard
-- Email integration
+## Phase 4 — Release readiness
+- [ ] Backup and restore drill
+- [ ] Production observability and alerting
+- [ ] Deployment automation and rollback procedure
+- [ ] Security review and threat-model sign-off
+- [ ] Closed beta acceptance
+- [ ] Public beta
 
----
+## Delivery target
 
-## Phase 3 — Autonomous Agent
-
-- Decision Engine
-- Scheduler
-- Memory Engine
-- Communication Agent
-- Application Tracker
-
----
-
-## Phase 4 — AI Company
-
-- Multi-agent orchestration
-- Learning Engine
-- Analytics
-- Interview preparation
-- Career planning
-
----
-
-## Phase 5 — Public Release
-
-- Web application
-- Mobile application
-- Docker deployment
-- Cloud deployment
-- Public beta
-
----
-
-## Ultimate Goal
-
-CareerAgent AI becomes the world's most trusted AI career employee.
+Target: 31 January 2027 for a usable, documented candidate-sandbox MVP. This target
+does not imply that real external providers or public production hosting are ready;
+those remain explicitly gated until credentials, infrastructure, security review and
+human approval are available.

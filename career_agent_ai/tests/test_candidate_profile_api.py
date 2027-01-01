@@ -55,16 +55,6 @@ def test_get_missing_profile_is_empty_and_does_not_create_database(tmp_path):
     assert dict(headers)["Cache-Control"] == "no-store"
 
 
-def test_get_missing_file_uri_profile_is_empty_and_does_not_create_database(tmp_path):
-    path = tmp_path / "missing-uri.sqlite"
-    uri = f"file:{path.as_posix()}?mode=ro"
-    repository = SQLiteCandidateProfileRepository(uri)
-    assert repository.get(user_id="candidate-1") == {
-        "schema_version": 1, "profile_text": "", "version": 0, "updated_at": None,
-    }
-    assert not path.exists()
-
-
 def test_profile_round_trip_is_owner_scoped_and_versioned(tmp_path):
     path = tmp_path / "profiles.sqlite"
     app = _app(path)

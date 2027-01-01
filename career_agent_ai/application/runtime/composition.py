@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from career_agent_ai.application.api.candidate_profile_api import CandidateProfileWSGIApp
+from career_agent_ai.application.api.candidate_resume_api import CandidateResumeWSGIApp
 from career_agent_ai.application.api import (
     CandidateApprovalWSGIApp,
     OperationalApiService,
@@ -162,7 +163,12 @@ class RuntimeCandidateApp:
             database_path=self._database_path,
             resolve_bearer=self._resolve_bearer,
         )
-        return profile_app(environ, start_response)
+        resume_app = CandidateResumeWSGIApp(
+            profile_app,
+            database_path=self._database_path,
+            resolve_bearer=self._resolve_bearer,
+        )
+        return resume_app(environ, start_response)
 
     def start(
         self, request: CareerLoopRequest, *, run_id: str | None = None
