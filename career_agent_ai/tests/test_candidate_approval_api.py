@@ -3226,3 +3226,89 @@ def test_candidate_profile_editor_loads_and_saves_with_optimistic_version(tmp_pa
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+def test_candidate_resume_manager_browser_loads_updates_archives_and_prefills_run_profile():
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    resume_id = "a" * 32
+    requests = []
+
+    def resume_route(route):
+        request = route.request
+        path = request.url.split("127.0.0.1:" + str(server.server_port), 1)[-1]
+        requests.append({
+            "method": request.method,
+            "path": path,
+            "authorization": request.headers.get("authorization"),
+            "body": request.post_data_json if request.method in {"POST", "PUT", "DELETE"} else None,
+        })
+        if request.method == "GET" and path == "/v1/candidate/resumes":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "schema_version": 1, "truncated": False,
+                "items": [{"resume_id": resume_id, "title": "Backend engineer",
+                           "version": 1, "created_at": "2026-12-30T00:00:00+00:00",
+                           "updated_at": "2026-12-30T00:00:00+00:00"}],
+            }))
+        elif request.method == "GET":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "schema_version": 1, "resume_id": resume_id, "title": "Backend engineer",
+                "resume_text": "Python engineer", "version": 1,
+                "created_at": "2026-12-30T00:00:00+00:00",
+                "updated_at": "2026-12-30T00:00:00+00:00",
+            }))
+        elif request.method == "PUT":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "schema_version": 1, "resume_id": resume_id, "title": "Senior backend engineer",
+                "resume_text": "Python and SQLite engineer", "version": 2,
+                "created_at": "2026-12-30T00:00:00+00:00",
+                "updated_at": "2026-12-30T00:01:00+00:00",
+            }))
+        elif request.method == "DELETE":
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"schema_version": 1, "archived": True}))
+        else:
+            route.fulfill(status=500, content_type="application/json",
+                          body=json.dumps({"error": "unexpected_request"}))
+
+    server = make_server("127.0.0.1", 0, app(Loop()), handler_class=QuietHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.route("**/v1/candidate/resumes**", resume_route)
+            page.goto(f"http://127.0.0.1:{server.server_port}/sandbox/candidate")
+            page.locator("#token").fill("valid")
+            page.locator("#resume-refresh").click()
+            page.locator("#resume-state").get_by_text("1 saved resume(s) loaded.").wait_for()
+            page.locator("#resume-list").select_option(value=resume_id)
+            page.locator("#resume-state").get_by_text('Loaded "Backend engineer" (version 1).').wait_for()
+            assert page.locator("#resume-text").input_value() == "Python engineer"
+            page.locator("#resume-use").click()
+            assert page.locator("#profile").input_value() == "Python engineer"
+            page.locator("#resume-title").fill("Senior backend engineer")
+            page.locator("#resume-text").fill("Python and SQLite engineer")
+            page.locator("#resume-save").click()
+            page.locator("#resume-state").get_by_text('Saved "Senior backend engineer" (version 2).').wait_for()
+            page.locator("#resume-archive").click()
+            page.locator("#resume-state").get_by_text("Resume archived.").wait_for()
+            assert [item["method"] for item in requests] == ["GET", "GET", "PUT", "DELETE"]
+            assert requests[0]["path"] == "/v1/candidate/resumes"
+            assert requests[1]["path"] == f"/v1/candidate/resumes/{resume_id}"
+            assert requests[2]["body"] == {
+                "schema_version": 1, "expected_version": 1,
+                "title": "Senior backend engineer", "resume_text": "Python and SQLite engineer",
+            }
+            assert requests[3]["body"] == {"schema_version": 1, "expected_version": 2}
+            assert all(item["authorization"] == "Bearer valid" for item in requests)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()

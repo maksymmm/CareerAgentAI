@@ -65,6 +65,26 @@ _HTML = r"""<!doctype html>
     <p id="profile-state" role="status" aria-live="polite">Load the saved profile before saving changes.</p>
     <button id="start" type="button">Start run</button>
   </fieldset>
+  <fieldset id="resume-manager" tabindex="-1" aria-busy="false">
+    <legend>Resume manager</legend>
+    <p class="muted">Save multiple resume versions for different roles. These documents stay in your candidate database.</p>
+    <label for="resume-list">Saved resumes</label>
+    <select id="resume-list"><option value="">Select a saved resume</option></select>
+    <div class="actions">
+      <button id="resume-refresh" type="button">Load saved resumes</button>
+      <button id="resume-new" type="button">New resume</button>
+    </div>
+    <label for="resume-title">Resume title</label>
+    <input id="resume-title" maxlength="120" autocomplete="off" placeholder="e.g. Backend Engineer — Germany">
+    <label for="resume-text">Resume content</label>
+    <textarea id="resume-text" maxlength="50000" placeholder="Paste or write your resume text here"></textarea>
+    <div class="actions">
+      <button id="resume-save" type="button" disabled>Save new resume</button>
+      <button id="resume-archive" type="button" disabled>Archive selected resume</button>
+      <button id="resume-use" type="button" disabled>Use in run profile</button>
+    </div>
+    <p id="resume-state" role="status" aria-live="polite">Load saved resumes or create a new one.</p>
+  </fieldset>
   <fieldset id="inspect-panel" tabindex="-1">
     <legend>Inspect and continue</legend>
     <label for="run-phase">Phase</label>
@@ -1036,6 +1056,213 @@ _HTML = r"""<!doctype html>
     }
     byId('load-profile').addEventListener('click', () => requestSavedProfile(false));
     byId('save-profile').addEventListener('click', () => requestSavedProfile(true));
+
+    let resumeVersion = null;
+    let resumeRequestGeneration = 0;
+    let resumeContextGeneration = 0;
+    let resumeOperationInFlight = false;
+    let resumeItems = [];
+    function setResumeBusy(busy) {
+      resumeOperationInFlight = busy;
+      byId('resume-manager').setAttribute('aria-busy', String(busy));
+      for (const id of ['resume-list', 'resume-refresh', 'resume-new', 'resume-title', 'resume-text']) {
+        byId(id).disabled = busy;
+      }
+      byId('resume-save').disabled = busy || !byId('resume-title').value.trim() || !byId('resume-text').value.trim();
+      byId('resume-archive').disabled = busy || resumeVersion === null;
+      byId('resume-use').disabled = busy || resumeVersion === null;
+    }
+    function clearResumeContext(message) {
+      resumeRequestGeneration += 1;
+      resumeContextGeneration += 1;
+      resumeVersion = null;
+      resumeItems = [];
+      byId('resume-list').replaceChildren(new Option('Select a saved resume', ''));
+      byId('resume-title').value = '';
+      byId('resume-text').value = '';
+      byId('resume-state').textContent = message;
+      setResumeBusy(false);
+    }
+    function validResumeList(payload) {
+      return !!payload && typeof payload === 'object' && !Array.isArray(payload) &&
+        Object.keys(payload).length === 3 && payload.schema_version === 1 &&
+        Array.isArray(payload.items) && payload.items.length <= 50 &&
+        typeof payload.truncated === 'boolean' &&
+        payload.items.every(item => item && typeof item === 'object' &&
+          Object.keys(item).length === 5 && typeof item.resume_id === 'string' &&
+          /^[0-9a-f]{32}$/.test(item.resume_id) && typeof item.title === 'string' &&
+          item.title.length > 0 && Array.from(item.title).length <= 120 &&
+          Number.isSafeInteger(item.version) && item.version >= 1 &&
+          typeof item.created_at === 'string' && typeof item.updated_at === 'string');
+    }
+    function validResumeSnapshot(payload) {
+      return !!payload && typeof payload === 'object' && !Array.isArray(payload) &&
+        Object.keys(payload).length === 7 && payload.schema_version === 1 &&
+        typeof payload.resume_id === 'string' && /^[0-9a-f]{32}$/.test(payload.resume_id) &&
+        typeof payload.title === 'string' && payload.title.length > 0 && Array.from(payload.title).length <= 120 &&
+        typeof payload.resume_text === 'string' && payload.resume_text.length > 0 &&
+        Array.from(payload.resume_text).length <= 50000 &&
+        Number.isSafeInteger(payload.version) && payload.version >= 1 &&
+        typeof payload.created_at === 'string' && typeof payload.updated_at === 'string';
+    }
+    async function resumeRequest(path, options = {}) {
+      const token = byId('token').value;
+      if (!token) throw new Error('Enter a bearer token before managing resumes.');
+      const response = await fetch(path, {
+        ...options,
+        headers: {Authorization: 'Bearer ' + token, ...(options.headers || {})},
+      });
+      let payload;
+      try { payload = await response.json(); } catch (error) { payload = null; }
+      if (!response.ok) {
+        const failure = new Error('Resume request failed (HTTP ' + response.status + ').');
+        failure.status = response.status;
+        failure.code = payload && payload.error;
+        throw failure;
+      }
+      return payload;
+    }
+    async function withResumeOperation(message, operation) {
+      if (resumeOperationInFlight) throw new Error('A resume request is already in progress.');
+      const token = byId('token').value;
+      if (!token) {
+        byId('resume-state').textContent = 'Enter a bearer token before managing resumes.';
+        return;
+      }
+      const generation = ++resumeRequestGeneration;
+      const context = resumeContextGeneration;
+      setResumeBusy(true);
+      byId('resume-state').textContent = message;
+      try {
+        await operation(generation, context, token);
+      } catch (error) {
+        if (generation === resumeRequestGeneration && context === resumeContextGeneration &&
+            token === byId('token').value) {
+          if (error.status === 409) {
+            resumeVersion = null;
+            byId('resume-archive').disabled = true;
+            byId('resume-state').textContent = 'Resume changed elsewhere. Reload it before saving or archiving.';
+          } else {
+            byId('resume-state').textContent = String(error.message || 'Resume request failed.');
+          }
+        }
+      } finally {
+        if (generation === resumeRequestGeneration) setResumeBusy(false);
+      }
+    }
+    function renderResumeList(selected = '') {
+      byId('resume-list').replaceChildren(new Option('Select a saved resume', ''));
+      for (const item of resumeItems) byId('resume-list').add(new Option(item.title, item.resume_id));
+      if (resumeItems.some(item => item.resume_id === selected)) byId('resume-list').value = selected;
+    }
+    async function loadResumeList() {
+      await withResumeOperation('Loading saved resumes…', async (generation, context, token) => {
+        const payload = await resumeRequest('/v1/candidate/resumes');
+        if (generation !== resumeRequestGeneration || context !== resumeContextGeneration ||
+            token !== byId('token').value) return;
+        if (!validResumeList(payload)) throw new Error('Invalid saved-resume list response.');
+        resumeItems = payload.items;
+        renderResumeList(byId('resume-list').value);
+        byId('resume-state').textContent = resumeItems.length +
+          ' saved resume(s) loaded.' + (payload.truncated ? ' List is truncated.' : '');
+      });
+    }
+    async function loadResumeDetail(resumeId) {
+      resumeVersion = null;
+      byId('resume-title').value = '';
+      byId('resume-text').value = '';
+      if (!resumeId) {
+        setResumeBusy(false);
+        return;
+      }
+      await withResumeOperation('Loading resume…', async (generation, context, token) => {
+        const payload = await resumeRequest('/v1/candidate/resumes/' + encodeURIComponent(resumeId));
+        if (generation !== resumeRequestGeneration || context !== resumeContextGeneration ||
+            token !== byId('token').value) return;
+        if (!validResumeSnapshot(payload) || payload.resume_id !== resumeId) {
+          throw new Error('Invalid saved-resume response.');
+        }
+        byId('resume-title').value = payload.title;
+        byId('resume-text').value = payload.resume_text;
+        resumeVersion = payload.version;
+        byId('resume-state').textContent = 'Loaded "' + payload.title + '" (version ' + payload.version + ').';
+      });
+    }
+    byId('resume-refresh').addEventListener('click', () => guarded(() => loadResumeList(), true));
+    byId('resume-list').addEventListener('change', () => guarded(() => loadResumeDetail(byId('resume-list').value), true));
+    byId('resume-new').addEventListener('click', () => {
+      resumeVersion = null;
+      byId('resume-list').value = '';
+      byId('resume-title').value = '';
+      byId('resume-text').value = '';
+      byId('resume-state').textContent = 'Enter a title and resume content, then save.';
+      setResumeBusy(false);
+    });
+    byId('resume-title').addEventListener('input', () => setResumeBusy(false));
+    byId('resume-text').addEventListener('input', () => setResumeBusy(false));
+    byId('resume-save').addEventListener('click', () => guarded(() => withResumeOperation(
+      resumeVersion === null ? 'Creating resume…' : 'Saving resume…',
+      async (generation, context, token) => {
+        const creating = resumeVersion === null;
+        const selectedId = byId('resume-list').value;
+        const requestBody = {
+          schema_version: 1, title: byId('resume-title').value,
+          resume_text: byId('resume-text').value,
+        };
+        let payload;
+        if (creating) {
+          payload = await resumeRequest('/v1/candidate/resumes', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(requestBody),
+          });
+        } else {
+          requestBody.expected_version = resumeVersion;
+          payload = await resumeRequest('/v1/candidate/resumes/' + encodeURIComponent(selectedId), {
+            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(requestBody),
+          });
+        }
+        if (generation !== resumeRequestGeneration || context !== resumeContextGeneration ||
+            token !== byId('token').value) return;
+        if (!validResumeSnapshot(payload) || (!creating && payload.resume_id !== selectedId) ||
+            payload.version !== (creating ? 1 : resumeVersion + 1)) {
+          throw new Error('Invalid resume save response. Reload saved resumes.');
+        }
+        resumeVersion = payload.version;
+        const summary = {resume_id: payload.resume_id, title: payload.title,
+          version: payload.version, created_at: payload.created_at, updated_at: payload.updated_at};
+        const existingIndex = resumeItems.findIndex(item => item.resume_id === payload.resume_id);
+        if (existingIndex < 0) resumeItems.unshift(summary);
+        else resumeItems[existingIndex] = summary;
+        resumeItems = resumeItems.slice(0, 50);
+        renderResumeList(payload.resume_id);
+        byId('resume-title').value = payload.title;
+        byId('resume-text').value = payload.resume_text;
+        byId('resume-state').textContent = 'Saved "' + payload.title + '" (version ' + payload.version + ').';
+      }), true));
+    byId('resume-use').addEventListener('click', () => {
+      if (resumeVersion === null) return;
+      byId('profile').value = byId('resume-text').value;
+      byId('profile').dispatchEvent(new Event('input', {bubbles: true}));
+      byId('profile-state').textContent = 'Selected resume copied into the run profile. Save it separately if you want to update the saved candidate profile.';
+    });
+    byId('resume-archive').addEventListener('click', () => guarded(() => withResumeOperation(
+      'Archiving resume…', async (generation, context, token) => {
+        const selectedId = byId('resume-list').value;
+        if (!selectedId || resumeVersion === null) throw new Error('Load a saved resume first.');
+        const payload = await resumeRequest('/v1/candidate/resumes/' + encodeURIComponent(selectedId), {
+          method: 'DELETE', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({schema_version: 1, expected_version: resumeVersion}),
+        });
+        if (generation !== resumeRequestGeneration || context !== resumeContextGeneration ||
+            token !== byId('token').value) return;
+        if (!payload || payload.schema_version !== 1 || payload.archived !== true ||
+            Object.keys(payload).length !== 2) throw new Error('Invalid archive response.');
+        resumeVersion = null;
+        resumeItems = resumeItems.filter(item => item.resume_id !== selectedId);
+        renderResumeList('');
+        byId('resume-title').value = '';
+        byId('resume-text').value = '';
+        byId('resume-state').textContent = 'Resume archived.';
+      }), true));
     async function call(path, options = {}, safeError = null, preserveOverview = false) {
       if (!preserveOverview) clearOverview();
       const renderRaw = safeError === null;
@@ -1130,6 +1357,7 @@ _HTML = r"""<!doctype html>
     byId('run-id').addEventListener('input', invalidateInputContext);
     byId('token').addEventListener('input', () => {
       invalidateSavedProfileContext();
+      clearResumeContext('Credentials changed. Load saved resumes again.');
       invalidateInputContext();
     });
     for (const id of ['start-run-id', 'keyword', 'location', 'profile']) {
